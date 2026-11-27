@@ -1,38 +1,38 @@
 # jig
 
-Fabryka oprogramowania dla agentów CLI (OpenCode, Claude Code, Codex, Antigravity), niezależna od harnessu. Konfigurację fabryki stroi się jak algorytm ML: warianty, ablacje, porównania harnessów, a wszystko mierzone liczbami, bez treści.
+A harness-agnostic software factory for CLI coding agents (OpenCode, Claude Code, Codex, Antigravity). You tune the factory's configuration like an ML algorithm: variants, ablations, harness comparisons, all measured in numbers, never content.
 
-> Status: **PoC** (M1 + kawałek M2 z [PRD](docs/PRD.md)). Pakiet npm: `jig-cli`, komenda: `jig`.
+> Status: **PoC** (M1 and part of M2 from the [PRD](docs/PRD.md)). npm package: `jig-cli`, command: `jig`.
 
-## Jak to działa
+## How it works
 
 ```
-factory.yaml ──► jig plan   (rozwiązany config + fingerprint)
-             ──► jig check  (dry run na tej maszynie, zero tokenów; jig niczego nie instaluje)
-             ──► jig run    (etap po etapie)
-                   ├─ git worktree per etap, z commita poprzedniego etapu (commit = handoff)
-                   ├─ hermetyczna sesja ACP: izolowany config harnessu, tylko poświadczenia
-                   ├─ proxy MCP jig, składane z configu etapu:
-                   │    upstreamy w dowolnym języku, allowlista, budżety, checki jako narzędzia
-                   ├─ bramki po każdej turze → feedback do agenta, do max_rounds
-                   ├─ checki ukryte (visibility: hidden) na końcu: agent ich nie widzi
-                   └─ telemetria: tylko liczby i identyfikatory (zod, odrzuca resztę)
-             ──► jig report (per przebieg / per wariant)
+factory.yaml ──► jig plan   (resolved config + fingerprint)
+             ──► jig check  (dry run on this machine, zero tokens; jig installs nothing)
+             ──► jig run    (stage by stage)
+                   ├─ a git worktree per stage, from the previous stage's commit (the commit is the handoff)
+                   ├─ a hermetic ACP session: isolated harness config, credentials only
+                   ├─ the jig MCP proxy, composed from the stage config:
+                   │    upstreams in any language, allowlist, budgets, checks as tools
+                   ├─ gates after every turn → feedback to the agent, up to max_rounds
+                   ├─ hidden checks (visibility: hidden) at the end: the agent never sees them
+                   └─ telemetry: numbers and identifiers only (zod schema, everything else rejected)
+             ──► jig report (per run / per variant)
 ```
 
-Jądro nie woła LLM, nie ma własnej pętli narzędzi i nie zarządza kontekstem agenta (PRD 5.1). Kod jest funkcyjny: decyzje (uprawnienia, werdykt bramek, statystyki tury) to czyste funkcje danych, a IO zostaje na brzegach.
+The kernel never calls an LLM, has no tool loop of its own, and does not manage the agent's context (PRD 5.1). The code is functional: decisions (permissions, gate verdicts, turn statistics) are pure functions of data, and IO stays at the edges.
 
-## Szybki start
+## Quick start
 
 ```sh
-bun install                      # harnessy (OpenCode v2, claude-agent-acp, codex-acp) są przypięte w devDependencies
-bun run demo:init                # .demo/project: mały projekt TS z błędem typu
+bun install                      # harnesses (OpenCode v2, claude-agent-acp, codex-acp) are pinned in devDependencies
+bun run demo:init                # .demo/project: a tiny TS project with a type error
 bun run jig check examples/demo/factory.yaml --project .demo/project
 bun run jig run examples/demo/factory.yaml --project .demo/project --task "Resolve tracker issue ENG-1." --task-id ENG-1
 bun run jig report
 ```
 
-Eksperyment, czyli wszystkie warianty po kolei, z dry runem każdego przed startem:
+An experiment runs every variant in turn, with a dry run of each before anything starts:
 
 ```sh
 bun run jig experiment examples/demo/factory.yaml harness --project .demo/project --task "Resolve tracker issue ENG-1." --task-id ENG-1
@@ -41,28 +41,36 @@ bun run jig report --by-variant
 
 ## Demo (`examples/demo`)
 
-| Etap | Harness | Narzędzia | Bramki |
+| Stage | Harness | Tools | Gates |
 |---|---|---|---|
-| `plan` | OpenCode | `tracker__get_issue`, `tracker__search_issues` (serwer MCP w Pythonie; `delete_issue` nigdy nie jest wystawiony) | źródła nietknięte, `PLAN.md` istnieje, `require: tracker__get_issue` |
-| `implement` | OpenCode (wariant: Claude / Codex / Antigravity) | `check__deterministic_types` (tsc jako narzędzie) | tsc, banned-patterns, **ukryty** test wyniku |
+| `plan` | OpenCode | `tracker__get_issue`, `tracker__search_issues` (a Python MCP server; `delete_issue` is never exposed) | sources untouched, `PLAN.md` exists, `require: tracker__get_issue` |
+| `implement` | OpenCode (variants: Claude / Codex / Antigravity) | `check__deterministic_types` (tsc as a tool) | tsc, banned-patterns, a **hidden** result test |
 
-Eksperymenty: `harness` (4 harnessy na etapie implement) i `banned_ablation` (`banned=identity`).
+Experiments: `harness` (4 harnesses for the implement stage) and `banned_ablation` (`banned=identity`).
 
-## Pluginy
+## Plugins
 
-Manifest `plugins/<id>/plugin.yaml`: `requires` (tylko sprawdzane, z podpowiedzią instalacji), `run.cmd`, `output.format` (`tsc` | `lines` | `exit-code`), domyślne `role` (block/warn/shadow), `visibility` (agent/gate/hidden) i `renderer` (raw/top_n/summary). Wbudowane: `tsc`, `banned-patterns`, `command`. Każdy slot przyjmuje `plugin: identity`.
+A manifest is `plugins/<id>/plugin.yaml` with:
+- `requires`: only checked, with an install hint;
+- `run.cmd`;
+- `output.format`: `tsc`, `lines` or `exit-code`;
+- defaults for `role` (block/warn/shadow), `visibility` (agent/gate/hidden) and `renderer` (raw/top_n/summary).
 
-## Dane
+Built-in plugins are `tsc`, `banned-patterns` and `command`. Every slot also accepts `plugin: identity`.
 
-- `~/.jig/telemetry.jsonl`: tylko liczby i identyfikatory (`JIG_HOME` zmienia katalog).
-- `~/.jig/runs/<run>/<stage>/wt`: worktree etapu, zostaje po przebiegu; gałąź `jig/<run>/<stage>`.
-- `~/.jig/runs/<run>/run.json`: lokalny zapis przebiegu (ścieżki, gałęzie); nie trafia do telemetrii.
+## Data
 
-## Ograniczenia PoC
+- `~/.jig/telemetry.jsonl`: numbers and identifiers only (`JIG_HOME` changes the directory).
+- `~/.jig/runs/<run>/<stage>/wt`: the stage worktree, kept after the run, on branch `jig/<run>/<stage>`.
+- `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry.
 
-- workflow liniowy (bez grafu i krawędzi warunkowych); proza wstrzykiwana do promptu, a nie renderowana natywnie (F12a);
-- feedback tylko po turze (bez `_session/steering`); brak strażnika kontekstu (liczba `context_used` jest zbierana);
-- raport ze średnimi, bez przedziałów ufności i par (M4); brak laboratorium (M5);
-- Codex egzekwuje uprawnienia trybem sandboxa, nie pytaniem per wywołanie.
+## PoC limitations
 
-`spike/` zawiera skrypty ze spike'u technicznego (wyniki w PRD, sekcja 11).
+- The workflow is linear, with no graph or conditional edges.
+- Prose is injected into the prompt instead of being rendered natively per harness (F12a).
+- Feedback comes only after a turn; there is no `_session/steering` yet.
+- There is no context guard yet. `context_used` is collected.
+- Reports show means only. Confidence intervals and pairs are planned for M4, and there is no lab yet (M5).
+- Codex enforces permissions through its sandbox mode, not by asking on each call.
+
+`spike/` holds the scripts from the technical spike. Its results are in the PRD, section 11.

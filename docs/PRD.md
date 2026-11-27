@@ -1,158 +1,159 @@
-# PRD: jig (software factory dla agentów CLI)
+# PRD: jig (a software factory for CLI coding agents)
 
 | | |
 |---|---|
-| Status | szkic v0.1, po spike'u technicznym |
-| Data | 2026-11-27 |
-| Spike | `spike/` (wyniki w sekcji 11) |
-| PoC | `src/` (CLI `jig`, pakiet npm `jig-cli`) |
+| Status | draft v0.2, after the technical spike and the PoC |
+| Date | 2026-11-27 |
+| Spike | `spike/` (results in section 11) |
+| PoC | `src/` (CLI `jig`, npm package `jig-cli`) |
 
 ## 1. Problem
 
-Zespoły i pojedyncze osoby budują własne „software factories” wokół agentów CLI: łańcuchy agent → testy → review → PR, jak na diagramie Visdom (VirtusLab). Każda fabryka to dziesiątki decyzji: które lintery i z jakim configiem, jakie reguły architektury, jakie testy, jaki harness i model na którym kroku, ile kontekstu dać agentowi, kiedy uruchamiać checki. Dziś te decyzje podejmuje się na wyczucie. Nikt nie wie, który element faktycznie poprawia wynik, a który tylko kosztuje tokeny i czas.
+Teams and individuals build their own "software factories" around CLI coding agents: chains of agent → tests → review → PR, as in the Visdom diagram (VirtusLab). Every factory is dozens of decisions: which linters with which config, which architecture rules, which tests, which harness and model at which step, how much context to give the agent, when to run checks. Today these decisions are made by feel. Nobody knows which element actually improves the outcome and which one only costs tokens and time.
 
-Lauren Tan (poteto, „All Code Is Slop”) pokazuje, że działa **piramida checków**: deterministyczne reguły w kodzie (typy, lint, granice architektury, zakazane wzorce), weryfikacja (runtime, property-based, formalna) i proza (AGENTS.md, skille). Nie mówi jednak, *które* checki dają najwięcej w *danym* repo.
+Lauren Tan (poteto, "All Code Is Slop") shows that a **pyramid of checks** works: deterministic rules in code (types, lint, architecture boundaries, banned patterns), verification (runtime, property-based, formal) and prose (AGENTS.md, skills). It does not say *which* checks pay off most in a *given* repo.
 
-## 2. Wizja
+## 2. Vision
 
-**jig traktuje fabrykę jak algorytm ML, który operator stroi.** Cała fabryka to jeden deklaratywny plik `factory.yaml`, czyli hiperparametry. jig uruchamia workflow na różnych harnessach przez standardowy protokół (ACP), mierzy wszystko, co policzalne (bez treści), i pozwala prowadzić eksperymenty: A/B, ablacje, porównania harnessów. Celem jest znalezienie najlepszej konfiguracji dla konkretnego repozytorium.
+**jig treats the factory as an ML algorithm that the operator tunes.** The whole factory is one declarative file, `factory.yaml`: its hyperparameters. jig runs the workflow on different harnesses over a standard protocol (ACP), measures everything countable (without content), and supports experiments: A/B, ablations, harness comparisons. The goal is to find the best configuration for a specific repository.
 
-## 3. Cele i niecele
+## 3. Goals and non-goals
 
-**Cele**
-- G1. Deklaratywna, maksymalnie konfigurowalna fabryka: każdy element jest pluginem albo `identity`.
-- G2. Niezależność od harnessu: OpenCode v2 (priorytet), Claude Code, Codex, Antigravity CLI (następca Gemini CLI).
-- G3. Pomiar wszystkiego, co policzalne, per przebieg, węzeł i sesję.
-- G4. Eksperymenty (A/B, ablacje, shadow) z uczciwym porównaniem: fingerprint configu, te same zadania.
-- G5. Laboratorium odtwarzające przebiegi autonomicznie na innych maszynach, nie u operatora.
-- G6. Porównywanie fabryk między użytkownikami (tylko liczby).
+**Goals**
+- G1. A declarative, maximally configurable factory: every element is a plugin or `identity`.
+- G2. Harness independence: OpenCode v2 (priority), Claude Code, Codex, Antigravity CLI (Gemini CLI's successor).
+- G3. Measure everything countable, per run, node and session.
+- G4. Experiments (A/B, ablations, shadow) with fair comparison: config fingerprint, same tasks.
+- G5. A lab that replays runs autonomously on other machines, not on the operator's.
+- G6. Compare factories across users (numbers only).
 
-**Niecele**
-- N1. Własna pętla agenta: używamy harnessów, nie piszemy nowego (czerwone linie R1–R4, sekcja 5.1).
-- N2. Przechowywanie treści (promptów, kodu, argumentów narzędzi, outputów).
-- N3. Framework agentowy (LangGraph itp.).
-- N4. Hosting modeli lub proxy LLM.
-- N5. W v1: pełna obsługa trybu interaktywnego (człowiek pracuje sam w swoim agencie). Tam tylko pomiar pasywny.
-- N6. Instalacja narzędzi, serwerów MCP i harnessów: należy do środowiska (menedżer pakietów, obraz Dockera, opcjonalnie firmowy menedżer artefaktów). jig tylko weryfikuje i wskazuje źródło.
+**Non-goals**
+- N1. Our own agent loop: we use harnesses, we don't write a new one (red lines R1–R4, section 5.1).
+- N2. Storing content (prompts, code, tool arguments, outputs).
+- N3. An agent framework (LangGraph etc.).
+- N4. Hosting models or an LLM proxy.
+- N5. In v1: full support for interactive mode (a human working alone in their agent). Passive measurement only there.
+- N6. Installing tools, MCP servers or harnesses: that belongs to the environment (package manager, Docker image, optionally a company artifact manager). jig only verifies and points to the source.
 
-## 4. Użytkownicy
+## 4. Users
 
-- **Operator fabryki** (tech lead, platform engineer): stroi config, czyta raporty, decyduje o promocji wariantów.
-- **Developer**: zleca zadania fabryce i nie powinien odczuwać trackingu.
-- **Laboratorium** (zdalne runnery): odtwarza przebiegi z innymi configami.
+- **Factory operator** (tech lead, platform engineer): tunes the config, reads reports, decides which variants to promote.
+- **Developer**: hands tasks to the factory and should not notice the tracking.
+- **Lab** (remote runners): replays runs with other configs.
 
-## 5. Model pojęciowy: mikrokernel
+## 5. Conceptual model: a microkernel
 
-| Warstwa | Opis | Zmienność |
+| Layer | Description | Variability |
 |---|---|---|
-| **Kernel** | silnik workflow, klient ACP, uruchamianie pluginów, bramki, rejestrator, fingerprint | stały, żeby porównania były uczciwe |
-| **Szkielet** | sloty według piramidy: `deterministic` / `verification` / `prose` | wersjonowany (`skeleton: x@v1`) |
-| **Plugin** | narzędzie + wersja + config, albo `identity` | hiperparametr |
-| **Kontekst** | język, framework, styl architektury | parametr wolny: mierzony przed i po, nie A/B |
-| **Workflow** | graf węzłów (spec → plan → implement → verify → review → PR) | hiperparametr |
-| **Węzeł** | jedna sesja ACP: harness, model, narzędzia MCP, proza, uprawnienia, bramka, `max_rounds` | hiperparametr |
+| **Kernel** | workflow engine, ACP client, plugin runner, gates, recorder, fingerprint | fixed, so comparisons are fair |
+| **Skeleton** | slots following the pyramid: `deterministic` / `verification` / `prose` | versioned (`skeleton: x@v1`) |
+| **Plugin** | tool + version + config, or `identity` | hyperparameter |
+| **Context** | language, framework, architecture style | free parameter: measured before and after, not A/B |
+| **Workflow** | graph of nodes (spec → plan → implement → verify → review → PR) | hyperparameter |
+| **Node** | one ACP session: harness, model, MCP tools, prose, permissions, gate, `max_rounds` | hyperparameter |
 
-**Zasada minimum:** każdy węzeł dostaje tylko te narzędzia i ten kontekst, które deklaruje config. Samo „minimum” jest parametrem do strojenia.
+**Minimum principle:** each node gets only the tools and context that the config declares. The "minimum" itself is a parameter to tune.
 
-**Dwa źródła narzędzi agenta:**
-1. wbudowane narzędzia harnessu (read/edit/shell/search): ograniczane uprawnieniami i trybami sesji, obserwowane przez zdarzenia ACP;
-2. narzędzia fabryki dostarczane przez **serwer MCP jig** per sesja: checki z piramidy, feature map, sterowanie aplikacją. Liczone dokładnie po naszej stronie.
+**Two sources of agent tools:**
+1. the harness's built-in tools (read/edit/shell/search): limited by permissions and session modes, observed through ACP events;
+2. factory tools provided per session by the **jig MCP server**: pyramid checks, feature map, app control. Counted exactly on our side.
 
-### 5.1 Zasady architektury: orchestrator to nie harness
+### 5.1 Architecture principles: the orchestrator is not a harness
 
-W ACP są dwie role: **agent** (harness) i **klient** (np. edytor Zed). jig jest **klientem**, czyli „edytorem bez ekranu, który prowadzi proces”. Harness jest pętlą agenta, a jig pętlą procesu.
+ACP has two roles: the **agent** (harness) and the **client** (e.g. the Zed editor). jig is the **client**, an "editor without a screen that drives the process". The harness is the agent loop; jig is the process loop.
 
-| | Harness (OpenCode, Claude, Codex, Antigravity) | Orchestrator jig |
+| | Harness (OpenCode, Claude, Codex, Antigravity) | jig orchestrator |
 |---|---|---|
-| Woła model LLM | tak, w pętli | **nigdy** (w kernelu) |
-| Wykonuje narzędzia agenta (edit, shell) | tak | nie: udostępnia je przez MCP i pozwala albo odmawia |
-| Zarządza kontekstem (kompakcja, pamięć) | tak | nie |
-| Decyduje o następnym kroku | model (losowo) | config (deterministycznie) |
-| Jednostka pracy | tura, wywołanie narzędzia | węzeł, bramka, przebieg, wariant |
-| Odpowiednik | kompilator | CI / Kubernetes |
+| Calls an LLM | yes, in a loop | **never** (in the kernel) |
+| Executes agent tools (edit, shell) | yes | no: exposes them over MCP and allows or denies |
+| Manages context (compaction, memory) | yes | no |
+| Decides the next step | the model (stochastic) | the config (deterministic) |
+| Unit of work | turn, tool call | node, gate, run, variant |
+| Analogy | compiler | CI / Kubernetes |
 
-**Zasada nadrzędna:** kernel jest deterministyczny, a cała losowość mieszka w sesjach harnessów. Config to deterministyczny program, a agent to losowy komponent, który mierzymy. Gdyby orchestrator sam podejmował decyzje modelem, byłyby dwa źródła losowości i nie dałoby się przypisać zmiany wyniku do zmiany configu.
+**Overriding principle:** the kernel is deterministic, and all randomness lives in harness sessions. The config is a deterministic program and the agent is the stochastic component we measure. If the orchestrator made decisions with a model, there would be two sources of randomness and a change in outcome could not be attributed to a change in config.
 
-**Czerwone linie.** Przekroczenie którejkolwiek oznacza, że jig staje się harnessem. Każda zmiana, która by to zrobiła, wymaga świadomej decyzji i aktualizacji tego dokumentu.
+**Red lines.** Crossing any of them means jig becomes a harness. Any change that would do so needs a deliberate decision and an update to this document.
 
-- **R1. Brak wywołań modelu w kernelu.** Ocena przez LLM (np. jakość review) może istnieć tylko jako **plugin typu `check`** w slocie: mierzony, wersjonowany, wyłączalny przez `identity`. Nigdy nie jest częścią pętli sterowania.
-- **R2. Brak własnej pętli narzędzi.** Narzędzia w jig MCP to deterministyczne funkcje (checki, odczyt z Jiry, sterowanie aplikacją), a nie podagenci.
-- **R3. Brak zarządzania kontekstem agenta.** Kompakcję i pamięć robi harness. jig dostarcza na wejściu węzła tylko prozę ze slotów i jawny handoff z poprzedniego węzła (np. `plan.md`).
-- **R4. Brak dynamicznego planowania workflow.** Graf pochodzi z configu. Rozgałęzienia też są w configu (np. `on: gate.fail → węzeł`), a nie są wymyślane w trakcie przebiegu.
+- **R1. No model calls in the kernel.** LLM-based evaluation (e.g. review quality) may exist only as a **`check` plugin** in a slot: measured, versioned, switchable to `identity`. Never part of the control loop.
+- **R2. No tool loop of our own.** Tools in jig MCP are deterministic functions (checks, reading from Jira, app control), not subagents.
+- **R3. No agent context management.** Compaction and memory are the harness's job. At node entry jig provides only the prose from slots and an explicit handoff from the previous node (e.g. `PLAN.md`).
+- **R4. No dynamic workflow planning.** The graph comes from the config. Branches are in the config too (e.g. `on: gate.fail → node`), not invented during a run.
 
-**Napięcie z harnessami.** Harnessy same rozwijają orchestrację (podagenci w Claude, agenci w OpenCode, tryby planowania). Granica wygląda tak:
-- podagenci **wewnątrz jednego węzła** są dozwoleni: to decyzja harnessu, mierzona jako całość węzła;
-- **kolejność kroków, bramki i polityki** zawsze należą do jig. Gdyby workflow prowadził główny agent harnessu, proces byłby losowy i przypięty do jednego harnessu, bramki dałoby się obejść, nie dałoby się użyć różnych harnessów w różnych krokach, a pomiar ograniczałby się do tego, co pokazuje harness.
+**Tension with harnesses.** Harnesses are growing their own orchestration (subagents in Claude, agents in OpenCode, planning modes). The boundary:
+- subagents **inside one node** are allowed: that is the harness's decision, measured as the node as a whole;
+- **step order, gates and policies** always belong to jig. If the harness's main agent drove the workflow, the process would be stochastic and tied to one harness, gates could be bypassed, different harnesses could not be used for different steps, and measurement would be limited to what the harness reports.
 
-### 5.2 Przepływ pracy z jig
+### 5.2 Working with jig
 
 ```
-1. szablon       mikrokernel = szablon workflowu (szkielet slotów + domyślne węzły)
-2. config        operator wybiera config każdego kroku: harness, model, artefakty, narzędzia,
-                 uprawnienia, bramki. Tracing jest zawsze włączony i nie jest opcją
-3. dry run       jig sprawdza, czy config da się zastosować na TEJ maszynie (bez tokenów)
+1. template      microkernel = workflow template (slot skeleton + default nodes)
+2. config        the operator chooses each step's config: harness, model, artifacts, tools,
+                 permissions, gates. Tracing is always on and is not an option
+3. dry run       jig checks whether the config is applicable on THIS machine (no tokens)
                  ├─ OK → 4
-                 └─ problem → raport: co nie działa, skąd to zainstalować (z manifestu),
-                    sugerowana komenda. Naprawa należy do operatora/środowiska, nie do jig
-4. przebieg      dla każdego kroku hermetyczne środowisko etapu → sesja ACP → bramki → handoff
-5. pomiar        liczby z kernela (ACP, bramki, kroki po etapie) i z proxy MCP (wywołania narzędzi)
+                 └─ problem → report: what does not work, where to install it from (manifest),
+                    suggested command. Fixing it is the operator's/environment's job, not jig's
+4. run           for each step: hermetic stage environment → ACP session → gates → handoff
+5. measurement   numbers from the kernel (ACP, gates, post-stage steps) and the MCP proxy (tool calls)
 ```
 
-**jig nie instaluje** narzędzi, serwerów MCP ani harnessów. Instalacja należy do środowiska: menedżera pakietów projektu, devcontainera, obrazu Dockera albo firmowego menedżera artefaktów, jeśli jest używany (np. aart-cli). jig **weryfikuje**, że config jest wykonalny, i **wskazuje** źródło instalacji (komenda albo nazwa źródła z manifestu). **jig nie ma zależności od żadnego menedżera artefaktów** i działa bez nich.
+**jig does not install** tools, MCP servers or harnesses. Installation belongs to the environment: the project's package manager, a devcontainer, a Docker image, or a company artifact manager if one is used (e.g. aart-cli). jig **verifies** that the config is executable and **points** to the install source (a command or a source name from the manifest). **jig depends on no artifact manager** and works without one.
 
-**Co sprawdza dry run** (wszystko bez promptu, czyli bez tokenów; potwierdzone w spike'u, sekcja 11.2):
-- harness: obecny, w przypiętej wersji, zalogowany (ACP `initialize` + stan autoryzacji);
-- sesja hermetyczna da się otworzyć z izolowanym configiem (`session/new` z profilem etapu);
-- proxy MCP: harness się z nim łączy i pobiera listę narzędzi; każdy upstream startuje i ma zadeklarowane narzędzia (`initialize` + `tools/list`);
-- wymagane CLI (lintery, testy) są dostępne w wymaganych wersjach, a wykryte wersje trafiają do fingerprintu;
-- poświadczenia: referencje dają się rozwiązać (np. wpis w Keychain istnieje), bez odczytu wartości do jig;
-- polityki blokujące: managed settings harnessów, osiągalność zdalnych MCP, opcjonalnie polityka firmowego menedżera artefaktów, jeśli jest używany.
+**What the dry run checks** (all without a prompt, so without tokens; confirmed in the spike, section 11.2, and implemented in the PoC as `jig check`):
+- harness: present, pinned version, logged in (ACP `initialize` + successful `session/new`);
+- a hermetic session can be opened with the isolated config (`session/new` with the stage profile);
+- session mode and config options (model, effort) exist and accept the configured values;
+- MCP proxy: the harness connects to it and lists tools; every upstream starts and has the declared tools (`initialize` + `tools/list`);
+- required CLIs (linters, tests) are available in the required versions, and the detected versions go into the fingerprint;
+- credentials: references can be resolved (e.g. the Keychain entry exists) without reading the value into jig;
+- blocking policies: harness managed settings, reachability of remote MCP servers, optionally the policy of a company artifact manager if one is used.
 
-### 5.3 Hermetyczny etap i proxy MCP
+### 5.3 Hermetic stage and MCP proxy
 
-Skoro szukamy najlepszej konfiguracji, **kontekst agenta nie może zawierać niczego spoza configu**. Pomiar to potwierdził: domyślnie Claude startował z 21,6k tokenów kontekstu, a w trybie hermetycznym z 13,7k. Różnica 7,9k (36%) to artefakty użytkownika (pluginy, skille, MCP), których nie ma w configu fabryki. To byłby confounder w każdym eksperymencie.
+Since we are searching for the best configuration, **the agent's context must contain nothing outside the config**. Measurement confirmed it: by default Claude started with 21.6k tokens of context, in hermetic mode with 13.7k. The 7.9k difference (36%) is user artifacts (plugins, skills, MCP) that are not in the factory config. That would be a confounder in every experiment.
 
 ```
-kontekst etapu = rdzeń harnessu (stały dla wersji, w fingerprincie)
-               + artefakty zadeklarowane dla etapu
-               + nic więcej
+stage context = harness core (fixed per version, in the fingerprint)
+              + artifacts declared for the stage
+              + nothing else
 ```
 
-- **Worktree per etap,** utworzony z commita poprzedniego etapu. Commit jest handoffem. Worktree zostaje po przebiegu, więc etap można obejrzeć i odtworzyć ręcznie. Wyrenderowane pliki trafiają do `.git/info/exclude`.
-- **Izolowany config harnessu** (`.jig/home/` w worktree) zawiera tylko poświadczenia plus artefakty etapu. Mechanizmy per harness są w sekcji 11.2.
-- **Minimalny kontekst:** ścieżka projektu + narzędzia etapu + uprawnienia etapu + proza etapu + handoff.
-- **Proxy MCP jig** jest komponowane dynamicznie z configu etapu. Uruchamia serwery upstream w dowolnym języku (stdio: Python, Go, Java, Docker; albo zdalny HTTP), wystawia tylko dozwolone narzędzia jako `<serwer>__<narzędzie>` i liczy każde wywołanie (serwer, narzędzie, czas, status, rozmiar odpowiedzi w bajtach). Źródłem definicji serwerów jest domyślnie wpis w `factory.yaml` (komenda, argumenty, referencje do sekretów). Opcjonalne adaptery katalogu mogą importować definicje z istniejących configów harnessów (jako źródło, nie ładowane przez harness) albo z zewnętrznego menedżera artefaktów (np. aart-cli). Adapter jest rozszerzeniem, a nie zależnością kernela.
-- **Dlaczego proxy, a nie natywny config MCP harnessu:**
-  - jeden, niezależny od harnessu sposób grupowania narzędzi dla etapu (cztery harnessy mają cztery formaty configu MCP);
-  - dokładny tracing po nazwie narzędzia (w ACP wywołania MCP są widoczne tylko jako `other`/`execute`);
-  - allowlista i budżety per etap;
-  - sekrety trafiają tylko do procesu upstreamu, nigdy do agenta;
-  - jedno logowanie OAuth dla wszystkich harnessów (OpenCode w trybie ACP nie obsługuje OAuth dla MCP).
+- **Worktree per stage,** created from the previous stage's commit. The commit is the handoff. The worktree stays after the run, so a stage can be inspected and reproduced by hand.
+- **Isolated harness config** (`home/` next to the worktree, outside it) contains only credentials plus the stage's artifacts. Per-harness mechanisms are in section 11.2.
+- **Minimal context:** project path + stage tools + stage permissions + stage prose + handoff.
+- **The jig MCP proxy** is composed dynamically from the stage config. It starts upstream servers in any language (stdio: Python, Go, Java, Docker; or remote HTTP), exposes only allowed tools as `<server>__<tool>`, and counts every call (server, tool, time, status, response size in bytes). Server definitions come by default from `factory.yaml` (command, arguments, secret references). Optional catalog adapters can import definitions from existing harness configs (as a source, not loaded by the harness) or from an external artifact manager (e.g. aart-cli). An adapter is an extension, not a kernel dependency.
+- **Why a proxy and not the harness's native MCP config:**
+  - one harness-independent way to group tools for a stage (four harnesses have four MCP config formats);
+  - exact tracing by tool name (in ACP, MCP calls show up only as `other`/`execute`);
+  - per-stage allowlist and budgets;
+  - secrets reach only the upstream process, never the agent;
+  - a single OAuth login for all harnesses (OpenCode in ACP mode does not support OAuth for MCP).
 
-  Alternatywa na później: MCP-over-ACP (Claude i Codex zgłaszają `mcpCapabilities.acp`, OpenCode nie), czyli to samo bez osobnego procesu.
-- **Kroki poza agentem** (bramki, checki po etapie) uruchamia i traceuje sam kernel, bez MCP.
-- **Sekrety jako referencje:** worktree i config zawierają tylko `ref:…`. Wartość rozwiązuje proxy przy starcie upstreamu z wbudowanego magazynu (systemowy keychain, zmienne środowiskowe, później vault). Poświadczenia ustawia się raz na maszynę i serwis, nie per etap.
-- **Strażnik kontekstu:** jig zna oczekiwany rozmiar kontekstu startowego (`usage_update.used`) dla danego fingerprintu. Odchylenie ponad próg oznacza flagę „kontekst zanieczyszczony” i wyłączenie przebiegu z porównań. Działa bez czytania treści.
+  A later alternative: MCP-over-ACP (Claude and Codex report `mcpCapabilities.acp`, OpenCode does not), i.e. the same without a separate process.
+- **Steps outside the agent** (gates, post-stage checks) are run and traced by the kernel itself, without MCP.
+- **Secrets as references:** worktree and config contain only `ref:…`. The proxy resolves the value when starting the upstream, from a built-in store (system keychain, environment variables, later a vault). Credentials are set once per machine and service, not per stage.
+- **Context guard:** jig knows the expected starting context size (`usage_update.used`) for a fingerprint. A deviation beyond a threshold flags the run as "context polluted" and excludes it from comparisons. Works without reading content.
 
-### 5.4 Szablon pluginu: atrybuty
+### 5.4 Plugin template: attributes
 
-Oprócz piramidy poteto i etapów z Visdom szablon przejmuje kilka pomysłów z publicznie opisanych fabryk (StrongDM, OpenAI harness engineering). Wszystkie mieszczą się w obecnym designie i nie wymagają zmian w kernelu.
+Besides poteto's pyramid and the Visdom stages, the template adopts a few ideas from publicly described factories (StrongDM, OpenAI harness engineering). All fit the current design and need no kernel changes.
 
-| Atrybut | Wartości | Po co |
+| Attribute | Values | Purpose |
 |---|---|---|
-| `kind` | context · tool · check · env · renderer · outcome | który kontrakt kernela implementuje plugin |
-| `determinism` | deterministic · stochastic | czujniki losowe (LLM-judge, review innym agentem) wymagają powtórzeń, a ich wyniki są raportowane z rozrzutem |
-| `visibility` | agent · gate · hidden | `agent`: agent może go wywołać przez proxy MCP; `gate`: agent widzi wynik po turze; `hidden`: agent nie widzi ani treści, ani wyniku |
-| `trigger` | on_edit · on_turn_end · on_stage_end · post_merge · scheduled | kiedy plugin działa |
-| `role` | block · warn · shadow | wpływ na przebieg (F9) |
-| `emits` | nazwy metryk | jedyne, co plugin oddaje do telemetrii |
+| `kind` | context · tool · check · env · renderer · outcome | which kernel contract the plugin implements |
+| `determinism` | deterministic · stochastic | stochastic sensors (LLM judge, review by another agent) need repetitions, and their results are reported with spread |
+| `visibility` | agent · gate · hidden | `agent`: the agent can call it through the MCP proxy; `gate`: the agent sees the result after the turn; `hidden`: the agent sees neither content nor result |
+| `trigger` | on_edit · on_turn_end · on_stage_end · post_merge · scheduled | when the plugin runs |
+| `role` | block · warn · shadow | effect on the run (F9) |
+| `emits` | metric names | the only thing the plugin hands to telemetry |
 
-- **Ukryte czujniki** (`visibility: hidden`, za StrongDM: scenariusze trzymane poza repo jak zbiór holdout) to odpowiednik zbioru testowego w ML. Agent nie może się dopasować do bramki, której nie widzi. Pliki takiego checku leżą poza worktree etapu.
-- **Cyfrowe bliźniaki usług** (plugin `kind: env`, za StrongDM): zachowująca się jak prawdziwa atrapa usługi (Jira, Okta, Spark History Server…). Proxy MCP kieruje do niej ten sam serwer upstream, więc agent widzi identyczne narzędzia, a przebieg w laboratorium jest powtarzalny i nie dotyka prawdziwych systemów.
-- **Renderer feedbacku** (`kind: renderer`, za OpenAI: komunikaty lintera uczą agenta, jak naprawić błąd): ten sam wynik checku można podać jako surowy output, jako wskazówkę naprawy albo jako top-N. Wariant renderera to zmienna eksperymentu.
-- **Zadania cykliczne** (`trigger: scheduled`, za OpenAI „doc gardening”): to zwykłe workflowy na tym samym kernelu, uruchamiane według harmonogramu, a nie osobny mechanizm. Przykład: promocja reguły w dół piramidy. Zadanie liczy, jak często agent łamie regułę z prozy, i proponuje A/B z regułą jako checkiem.
+- **Hidden sensors** (`visibility: hidden`, after StrongDM: scenarios kept outside the repo like a holdout set) are the ML test set. The agent cannot fit a gate it cannot see. Such a check's files live outside the stage worktree.
+- **Digital twins of services** (`kind: env` plugin, after StrongDM): a stand-in that behaves like the real service (Jira, Okta, Spark History Server…). The MCP proxy routes the same upstream to it, so the agent sees identical tools, and a lab run is reproducible and never touches real systems.
+- **Feedback renderer** (`kind: renderer`, after OpenAI: linter messages that teach the agent how to fix the error): the same check result can be given as raw output, a fix hint, or top-N. The renderer variant is an experiment variable.
+- **Scheduled jobs** (`trigger: scheduled`, after OpenAI's "doc gardening"): ordinary workflows on the same kernel, run on a schedule, not a separate mechanism. Example: promoting a rule down the pyramid. The job counts how often the agent breaks a prose rule and proposes an A/B with the rule as a check.
 
-Przykład manifestu:
+Example manifest:
 
 ```yaml
 id: eslint
@@ -165,89 +166,91 @@ run: { cmd: [eslint, --format, json, "{files}"], timeout_ms: 60000 }
 output: { format: eslint-json }          # sarif | eslint-json | junit | exit-code | json-metrics
 emits: [findings_total, findings_by_rule, files_checked, ms]
 defaults: { trigger: on_turn_end, role: block, visibility: gate, renderer: fix_hint }
-params: { max_warnings: { type: integer, default: 0 } }   # przestrzeń hiperparametrów
+params: { max_warnings: { type: integer, default: 0 } }   # hyperparameter space
 ```
 
-## 6. Wymagania funkcjonalne
+## 6. Functional requirements
 
 ### Config
-- F1. `factory.yaml` opisuje: szkielet, kontekst, sloty i pluginy, workflow (węzły, krawędzie, bramki), eksperymenty.
-- F2. Każdy slot przyjmuje `plugin: identity`.
-- F3. Manifest pluginu (YAML): id, wersja, `requires` (wymagania środowiska, np. `eslint>=9`), wskazanie źródła instalacji (np. współrzędne aart-cli albo komenda do pokazania operatorowi), komenda, `applies_to`, format wyników (SARIF lub liczby). jig niczego nie instaluje.
-- F4. Walidacja configu schematem (JSON Schema) i `jig plan`, który pokazuje rozwiązany config i fingerprint.
-- F4a. **Dry run** (`jig check`): weryfikacja wykonalności configu na tej maszynie bez zużycia tokenów (sekcja 5.2). Dla każdego problemu: co nie działa, źródło instalacji, sugerowana komenda. Przebieg nie startuje, dopóki dry run nie przejdzie.
-- F4b. Tracing jest zawsze włączony i nie jest opcją configu.
-- F5. **Fingerprint** to hash rozwiązanego configu, wersji pluginów, harnessu, adaptera, modelu i serwerów MCP.
+- F1. `factory.yaml` describes: skeleton, context, slots and plugins, workflow (nodes, edges, gates), experiments.
+- F2. Every slot accepts `plugin: identity`.
+- F3. Plugin manifest (YAML): id, version, `requires` (environment requirements, e.g. `eslint>=9`), install source (e.g. a command to show the operator, or artifact-manager coordinates), command, `applies_to`, result format (SARIF or numbers). jig installs nothing.
+- F4. Config validated against a schema, and `jig plan` shows the resolved config and fingerprint.
+- F4a. **Dry run** (`jig check`): verifies the config is executable on this machine without spending tokens (section 5.2). For every problem: what fails, the install source, a suggested command. A run does not start until the dry run passes.
+- F4b. Tracing is always on and is not a config option.
+- F5. The **fingerprint** is a hash of the resolved config, plugin versions, harness, adapter, model and MCP servers.
 
-### Wykonanie
-- F6. Każdy węzeł to sesja ACP otwarta przez kernel, z serwerami MCP przekazanymi w `session/new`.
-- F7. Kernel odpowiada na `session/request_permission` zgodnie z polityką węzła (allow/deny per rodzaj narzędzia) i to rejestruje.
-- F8. Po każdej turze bramka (deterministyczne pluginy). Przy `fail` feedback wraca jako kolejny prompt, do `max_rounds`.
-- F9. Role checków: `block` (bramka), `warn` (feedback bez blokady), `shadow` (tylko pomiar).
-- F9a. Widoczność checków: `agent`, `gate`, `hidden` (sekcja 5.4). Dane checku `hidden` nie trafiają do worktree etapu.
-- F9b. Czujniki `stochastic` są uruchamiane wielokrotnie (parametr `repeats`), a raport pokazuje rozrzut.
-- F10. Wymagania użycia narzędzi per węzeł: `require` (narzędzie musi zostać użyte) i `budget` (limit wywołań danego rodzaju).
-- F11. **Hermetyczny etap** (sekcja 5.3): worktree per etap (z commita poprzedniego etapu, zostaje po przebiegu) albo kontener w laboratorium; izolowany config harnessu (tylko poświadczenia + artefakty etapu).
-- F11a. Proxy MCP komponowane per etap z configu: upstreamy w dowolnym języku, allowlista narzędzi, tracing każdego wywołania, sekrety tylko jako referencje.
-- F11b. Strażnik kontekstu: porównanie kontekstu startowego z oczekiwanym dla fingerprintu; przebiegi z zanieczyszczonym kontekstem nie wchodzą do porównań.
-- F12. Przypisanie sesja ↔ węzeł ↔ przebieg ↔ wariant dla każdego zdarzenia.
-- F12a. Adapter harnessu renderuje slot `prose` (CLAUDE.md vs AGENTS.md vs system prompt) i politykę uprawnień (tryb sesji vs plik configu) w natywnej formie harnessu (sekcja 11.1).
-- F12b. Szybki feedback w trakcie tury przez `_session/steering`, gdy harness go zgłasza, a w przeciwnym razie feedback po turze.
-- F12c. Kernel normalizuje wynik węzła (np. „zablokowany przez politykę”) niezależnie od `stopReason` harnessu.
+### Execution
+- F6. Each node is an ACP session opened by the kernel, with MCP servers passed in `session/new`.
+- F7. The kernel answers `session/request_permission` according to the node's policy (allow/deny per tool kind) and records it.
+- F8. A gate (deterministic plugins) after every turn. On `fail`, feedback goes back as the next prompt, up to `max_rounds`.
+- F9. Check roles: `block` (gate), `warn` (feedback without blocking), `shadow` (measurement only).
+- F9a. Check visibility: `agent`, `gate`, `hidden` (section 5.4). A `hidden` check's data never enters the stage worktree.
+- F9b. `stochastic` sensors run multiple times (`repeats`), and the report shows the spread.
+- F10. Per-node tool-use requirements: `require` (the tool must be used) and `budget` (call limit per tool).
+- F11. **Hermetic stage** (section 5.3): a worktree per stage (from the previous stage's commit, kept after the run) or a container in the lab; isolated harness config (credentials + stage artifacts only).
+- F11a. MCP proxy composed per stage from the config: upstreams in any language, tool allowlist, tracing of every call, secrets only as references.
+- F11b. Context guard: compare the starting context with the expected one for the fingerprint; runs with polluted context are excluded from comparisons.
+- F12. Session ↔ node ↔ run ↔ variant attribution for every event.
+- F12a. The harness adapter renders the `prose` slot (CLAUDE.md vs AGENTS.md vs system prompt) and the permission policy (session mode vs config file) in the harness's native form (section 11.1).
+- F12b. Fast mid-turn feedback via `_session/steering` when the harness supports it, otherwise after the turn.
+- F12c. The kernel normalizes the node outcome (e.g. "blocked by policy") regardless of the harness's `stopReason`.
 
-### Pomiar
-- F13. Rejestrator zapisuje **tylko liczby i identyfikatory**: rodzaje i statusy wywołań narzędzi, nazwy narzędzi jig, tokeny, koszt, czasy, rundy, wyniki bramek (liczba findings per reguła), decyzje uprawnień, `stopReason`.
-- F14. Wynik zadania: PR, merge lub revert w ciągu N dni (etykiety opóźnione).
-- F15. Metryki zdrowia repo w czasie: liczba `eslint-disable`, `@ts-ignore`, zakazanych wzorców itp.
-- F16. Raport per przebieg, węzeł i wariant (`jig report`).
-- F17. Test „braku treści” w CI: telemetria nie może zawierać kodu, ścieżek ani outputu narzędzi.
+### Measurement
+- F13. The recorder stores **numbers and identifiers only**: tool call kinds and statuses, jig tool names, tokens, cost, timings, rounds, gate results (findings per rule), permission decisions, `stopReason`.
+- F14. Task outcome: PR, merge or revert within N days (delayed labels).
+- F15. Repo health metrics over time: counts of `eslint-disable`, `@ts-ignore`, banned patterns, etc.
+- F16. Report per run, node and variant (`jig report`).
+- F17. A "no content" test in CI: telemetry must not contain code, paths or tool output.
 
-### Eksperymenty
-- F18. `experiments:` w configu: warianty jako nadpisania configu bazowego (A/B, ablacja przez `identity`, porównanie harnessów).
-- F19. Tryb shadow: check liczony bez wpływu na agenta (ablacja kontrfaktyczna bez ponownego uruchamiania).
-- F20. Benchmark z historii repo: zadania odtworzone z historycznych PR-ów (kapsuła = ticket, SHA bazowy, obraz środowiska).
-- F21. Porównanie wariantów na tych samych zadaniach (pary), z przedziałami ufności, nie samymi średnimi.
+### Experiments
+- F18. `experiments:` in the config: variants as overrides of the base config (A/B, ablation via `identity`, harness comparison).
+- F19. Shadow mode: a check computed without affecting the agent (counterfactual ablation without rerunning).
+- F20. Benchmark from repo history: tasks rebuilt from historical PRs (capsule = ticket, base SHA, environment image).
+- F21. Variant comparison on the same tasks (paired), with confidence intervals, not just means.
 
-### Laboratorium
-- F22. Zdalne runnery (Docker / ssh, później chmura) wykonują kapsuły z wybranym wariantem.
-- F23. Kapsuła zawiera wskaźniki, nie treść: ticket id, SHA, hash lockfile, obraz, fingerprint, flaga `replayable`.
+### Lab
+- F22. Remote runners (Docker / ssh, later cloud) execute capsules with the chosen variant.
+- F23. A capsule holds pointers, not content: ticket id, SHA, lockfile hash, image, fingerprint, `replayable` flag.
 
-## 7. Wymagania niefunkcjonalne
+## 7. Non-functional requirements
 
-- NF1. **Prywatność:** zero treści w telemetrii (F13, F17). Treść (np. błędy kompilatora) trafia wyłącznie do agenta.
-- NF2. **Niezależność od harnessu:** jedyny kontrakt z harnessem to ACP + MCP. Różnice harnessów są zamknięte w tabeli możliwości (capability matrix).
-- NF3. **Powtarzalność:** przypięte wersje harnessów, adapterów i pluginów. Brak auto-aktualizacji (OpenCode domyślnie aktualizuje pluginy co 24 h, trzeba to wyłączyć).
-- NF4. **Lokalność danych:** telemetria lokalnie (JSONL → DuckDB/Parquet). Wysyłka do porównań między użytkownikami opt-in i tylko w postaci zagregowanych liczb. **Serwer telemetrii jig (koordynator laboratorium) jest całkowicie osobny:** własny kontrakt i własny kod, bez zależności od innych systemów telemetrii (np. aart-cli-telemetry-server).
-- NF7. **Brak twardych zależności od narzędzi zewnętrznych** poza harnessami i git. Integracje (menedżery artefaktów, vaulty, OTLP) są opcjonalnymi rozszerzeniami.
-- NF5. **Niewidoczność dla developera:** narzut kernela pomijalny wobec czasu agenta i testów.
-- NF6. **Stack:** TypeScript + Bun, dystrybucja jako jedna binarka. Analiza opcjonalnie w Pythonie na tych samych plikach.
+- NF1. **Privacy:** zero content in telemetry (F13, F17). Content (e.g. compiler errors) goes only to the agent.
+- NF2. **Harness independence:** the only contract with a harness is ACP + MCP. Harness differences are contained in a capability matrix.
+- NF3. **Reproducibility:** pinned versions of harnesses, adapters and plugins. No auto-updates (OpenCode updates plugins every 24 h by default; this must be disabled).
+- NF4. **Data locality:** telemetry stays local (JSONL → DuckDB/Parquet). Sending data for cross-user comparison is opt-in and aggregated numbers only. **The jig telemetry server (lab coordinator) is fully separate:** its own contract and its own code, no dependency on other telemetry systems (e.g. aart-cli-telemetry-server).
+- NF5. **Invisible to the developer:** kernel overhead negligible compared to agent and test time.
+- NF6. **Stack:** TypeScript + Bun, distributed as a single binary, written in a functional style (no classes; pure decisions, IO at the edges). Analysis optionally in Python over the same files.
+- NF7. **No hard dependencies on external tools** besides harnesses and git. Integrations (artifact managers, vaults, OTLP) are optional extensions.
 
-## 8. Architektura
+## 8. Architecture
 
 ```
- factory.yaml ──► jig plan (walidacja, fingerprint)
+ factory.yaml ──► jig plan (validation, fingerprint) ──► jig check (dry run, zero tokens)
                      │
  ┌───────────────────▼──────────────────────────────────────────┐
  │ KERNEL                                                       │
- │  workflow engine (graf z YAML, stan w SQLite; ew. XState)    │
- │  ACP client ── per węzeł: session/new(cwd, mcpServers)       │
- │  polityka uprawnień · bramki (pluginy) · feedback loop       │
- │  rejestrator (same liczby) ──► telemetry.jsonl / DuckDB      │
+ │  workflow engine (graph from YAML)                           │
+ │  ACP client ── per node: session/new(cwd, mcpServers)        │
+ │  permission policy · gates (plugins) · feedback loop         │
+ │  recorder (numbers only) ──► telemetry.jsonl / DuckDB        │
  └───────┬───────────────────────────────┬──────────────────────┘
-         │ ACP (stdio JSON-RPC)          │ uruchamia
+         │ ACP (stdio JSON-RPC)          │ starts
          ▼                               ▼
-  OpenCode v2 · claude-agent-acp ·   serwer MCP jig (per sesja)
-  codex-acp · agy acp           narzędzia fabryki, liczone u nas
+  OpenCode v2 · claude-agent-acp ·   jig MCP proxy (per session)
+  codex-acp · agy acp                factory tools + upstreams, counted on our side
          │
-         └─ wbudowane narzędzia harnessu (widoczne jako ACP tool_call kind/status)
+         └─ harness built-in tools (visible as ACP tool_call kind/status)
 
- laboratorium: te same komponenty na zdalnych runnerach + kapsuły
- analiza: jig report (SQL na DuckDB) · opcjonalnie notebooki Python
+ lab: the same components on remote runners + capsules
+ analysis: jig report (later SQL on DuckDB) · optionally Python notebooks
 ```
 
-Silnik workflow: własny runner albo XState. Bez LangGraph, bo nie widzi wnętrza harnessu, a jego tracing zapisuje treść. Temporal lub Restate dopiero przy dużej skali laboratorium. Herdr (`hc`) jest opcjonalnym runtime'em i podglądem dla człowieka, nie fundamentem.
+Workflow engine: our own runner or XState. No LangGraph: it cannot see inside the harness, and its tracing records content. Temporal or Restate only at large lab scale. Herdr (`hc`) is an optional runtime and human viewer, not a foundation.
 
-## 9. Przykład `factory.yaml` (kierunkowy)
+## 9. Example `factory.yaml` (directional)
+
+The PoC's working example is `examples/demo/factory.yaml`. The directional target:
 
 ```yaml
 skeleton: ts-app@v1
@@ -293,156 +296,160 @@ experiments:
     repeats: 3
 ```
 
-## 10. Schemat telemetrii (v0, z spike'u)
+## 10. Telemetry schema
 
-Każdy rekord: `ts, run, variant, fp, node, harness, source (kernel|mcp), span`, plus pola liczbowe zależne od `span`.
+Every record: `v, ts, run, variant, fp, task, stage, harness, source (kernel|proxy), span`, plus numeric fields depending on `span`. In the PoC the schema is a zod discriminated union (`src/telemetry.ts`): string fields accept only short identifiers (no spaces, no slashes), unknown fields are rejected, and a rejected record is dropped, never written.
 
-| span | pola |
+| span | fields |
 |---|---|
-| `node.start` / `node.end` | `agent_version`, `status`, `rounds`, `ms`, inwarianty (bool) |
-| `turn` | `round`, `ms`, `stop_reason`, `tool_calls_by_kind`, `tool_calls_final` (kind:status), `permissions`, `usage` (tokeny), `usage_update` (used/size/cost) |
-| `tool` (source=mcp) | `tool`, `ms`, liczby wyniku (np. `errors_in_file`) |
-| `gate` | `slot`, `plugin`, `role`, `round`, `status`, `findings`, `ms` |
-| `permission` | `decision`, `tool_kind` |
+| `run.start` / `run.end` | `stages_total` / `status`, `ms`, `tokens_total` |
+| `stage.start` / `stage.end` | `agent_version` / `status`, `rounds`, `ms`, `tokens_total`, `files_changed`, `lines_added`, `lines_deleted` |
+| `turn` | `round`, `ms`, `stop_reason`, `tool_calls_by_kind`, `tool_calls_final` (kind:status), `permissions` (kind:decision), tokens (in/out/total/cached), `context_used`, `context_size`, `cost_micro_usd` |
+| `gate` | `slot`, `plugin`, `role`, `visibility`, `round`, `status`, `findings`, `ms` |
+| `tool` (proxy) | `server`, `tool`, `status` (ok, error, tool_error, denied_not_exposed, denied_budget), `ms`, `bytes`, `findings` |
+| `upstream` (proxy) | `server`, `status`, `ms`, `tools_total`, `tools_exposed` |
+| `harness_connected`, `tools_listed` (proxy) | – / `tools_exposed` |
 
-Przykład (z prawdziwego przebiegu):
+## 11. Spike results (2026-11-27)
 
-```json
-{"run":"r_mwz3uvwe_opencode","node":"implement","harness":"opencode","source":"kernel","span":"turn","round":1,"ms":12444,"stop_reason":"end_turn","tool_calls_by_kind":{"read":2,"edit":1,"other":1},"permissions":0,"usage":{"inputTokens":9235,"outputTokens":186,"totalTokens":37634,"cachedReadTokens":28160},"usage_update":{"used":9546,"size":200000,"cost":{"amount":0,"currency":"USD"}}}
-```
+**Scenario:** an `implement` node on a repo with a type error. The kernel opens an ACP session with the jig MCP server (`check_file`), the agent fixes the error, a `tsc` gate decides, and an invariant ensures `math.ts` is unchanged. Code: `spike/orchestrator.ts`, `spike/mcp-server.ts`, `spike/report.ts`.
 
-## 11. Wyniki spike'u (2026-11-27)
-
-**Scenariusz:** węzeł `implement` na repo z błędem typów. Kernel otwiera sesję ACP z serwerem MCP jig (`check_file`), agent naprawia błąd, bramka `tsc` decyduje, a inwariant pilnuje, żeby `math.ts` nie był zmieniony. Kod: `spike/orchestrator.ts`, `spike/mcp-server.ts`, `spike/report.ts`.
-
-| Harness (wersja) | Wynik | Rundy | Czas | Wywołania ACP wg rodzaju | `check_file` (nasze MCP) | Tokeny | Koszt w `usage_update` |
+| Harness (version) | Result | Rounds | Time | ACP calls by kind | `check_file` (our MCP) | Tokens | Cost in `usage_update` |
 |---|---|---|---|---|---|---|---|
-| OpenCode v2 (2.4.2) | pass | 1 | 13 s | read 2, edit 1, other 1 | 1 | 37,6k | 0 (darmowy model) |
-| Claude (adapter 0.113.0) | pass | 1 | 20 s | execute 1, other 2, edit 1 | 1 | 95,9k | $0.145 |
-| Codex (adapter 2.12.1) | pass | 1 | 26 s | execute 4, think 1 | 1 | 79,8k | brak |
-| OpenCode v2, wymuszona porażka 1. tury | pass | 2 | 21 s | read 2, edit 1, other 1 | 1 | 58,0k | 0 |
-| Claude, tryb `default` (pyta o zgody) | pass | 1 | 8 s | read 2, other 2, edit 1 | 1 | 69,4k | $0.143 |
-| Antigravity CLI (`agy` 1.5.18, gemini-3.8-flash) | pass | 1 | 21 s | other 6, read 2, edit 1 | 2 (sprawdził przed i po edycji) | 59,0k | brak |
+| OpenCode v2 (2.4.2) | pass | 1 | 13 s | read 2, edit 1, other 1 | 1 | 37.6k | 0 (free model) |
+| Claude (adapter 0.113.0) | pass | 1 | 20 s | execute 1, other 2, edit 1 | 1 | 95.9k | $0.145 |
+| Codex (adapter 2.12.1) | pass | 1 | 26 s | execute 4, think 1 | 1 | 79.8k | none |
+| OpenCode v2, forced failure of turn 1 | pass | 2 | 21 s | read 2, edit 1, other 1 | 1 | 58.0k | 0 |
+| Claude, `default` mode (asks for permission) | pass | 1 | 8 s | read 2, other 2, edit 1 | 1 | 69.4k | $0.143 |
+| Antigravity CLI (`agy` 1.5.18, gemini-3.8-flash) | pass | 1 | 21 s | other 6, read 2, edit 1 | 2 (checked before and after editing) | 59.0k | none |
 
-**Potwierdzone:**
-- ✅ Jeden klient ACP prowadzi trzy różne harnessy bez kodu specyficznego dla harnessu (poza komendą startową).
-- ✅ Serwer MCP przekazany per sesja działa we wszystkich trzech, a jego wywołania liczymy po naszej stronie.
-- ✅ Pętla bramka → feedback → poprawka (bramka `fail(1)` w r1, potem `pass` w r2).
-- ✅ Polityka uprawnień: Claude w trybie `default` zapytał 2 razy (edit, MCP), kernel odpowiedział `allow_once` i zarejestrował to.
-- ✅ Telemetria bez treści: automatyczny test nie znalazł kodu, ścieżek ani outputu kompilatora.
-- ✅ Subskrypcje działają lokalnie (Claude Pro, ChatGPT Plus wykryte automatycznie).
+**Confirmed:**
+- ✅ One ACP client drives different harnesses with no harness-specific code (besides the start command).
+- ✅ An MCP server passed per session works in all of them, and its calls are counted on our side.
+- ✅ The gate → feedback → fix loop (gate `fail(1)` in r1, then `pass` in r2).
+- ✅ Permission policy: Claude in `default` mode asked twice (edit, MCP), the kernel answered `allow_once` and recorded it.
+- ✅ Content-free telemetry: an automated test found no code, paths or compiler output.
+- ✅ Subscriptions work locally (Claude Pro, ChatGPT Plus detected automatically).
 
-**Wnioski projektowe ze spike'u:**
-1. **Rodzaje narzędzi w ACP nie są spójne między harnessami.** Codex edytuje plik przez shell (`execute`), a nie `edit`. Narzędzia MCP raportowane są jako `other` albo `execute`. Wniosek: liczniki ACP służą tylko do porównań w obrębie jednego harnessu. Między harnessami porównujemy efekty (bramki, rundy, tokeny, czas, wynik), a nasze narzędzia liczymy wyłącznie po stronie MCP.
-2. **Tokeny trzeba normalizować.** `totalTokens` zawiera odczyty z cache, a `usage_update.used` to stan okna kontekstu. Potrzebny jest wspólny model: input / output / cached / reasoning.
-3. **Koszt raportuje tylko Claude**, nawet na subskrypcji (jako ekwiwalent API). Koszt w dolarach liczymy sami z tokenów i cennika.
-4. **Domyślne uprawnienia się różnią:** OpenCode i Codex w domyślnym configu nie pytały wcale. Polityka uprawnień musi być ustawiana jawnie per harness (tryb sesji lub config harnessu), inaczej F7 nie działa.
-5. **Wynik pojedynczego przebiegu niewiele mówi.** Wszystkie trzy harnessy rozwiązały trywialne zadanie. Różnice widać dopiero na benchmarku i przy powtórzeniach.
+**Design conclusions from the spike:**
+1. **ACP tool kinds are not consistent across harnesses.** Codex edits files through the shell (`execute`), not `edit`. MCP tools are reported as `other` or `execute`. So ACP counters are for comparisons within one harness only. Across harnesses we compare effects (gates, rounds, tokens, time, outcome), and we count our own tools only on the MCP side.
+2. **Tokens need normalizing.** `totalTokens` includes cache reads, and `usage_update.used` is the context window state. We need a common model: input / output / cached / reasoning.
+3. **Only Claude reports cost**, even on a subscription (as an API equivalent). We compute dollar cost ourselves from tokens and a price list.
+4. **Default permissions differ:** OpenCode and Codex did not ask at all with the default config. The permission policy must be set explicitly per harness (session mode or harness config), otherwise F7 does not work.
+5. **A single run says little.** All harnesses solved the trivial task. Differences show only on a benchmark and with repetitions.
 
-### 11.1 Spike, część 2: scenariusze brzegowe
+### 11.1 Spike, part 2: edge cases
 
-Kod: `spike/checks.ts` (`bun spike/checks.ts <harness> [scenariusz...]`). Tanie ustawienia: Claude haiku/effort low, Codex reasoning low, OpenCode darmowy model.
+Code: `spike/checks.ts` (`bun spike/checks.ts <harness> [scenario...]`). Cheap settings: Claude haiku/effort low, Codex reasoning low, OpenCode free model.
 
-| Scenariusz | OpenCode v2 | Claude | Codex | Antigravity CLI |
+| Scenario | OpenCode v2 | Claude | Codex | Antigravity CLI |
 |---|---|---|---|---|
-| **Proza:** który plik instrukcji trafia do kontekstu (AGENTS.md vs CLAUDE.md w repo) | AGENTS.md | **tylko CLAUDE.md** | AGENTS.md | AGENTS.md |
-| **Steering** (`_session/steering` w trakcie tury) | `injected`, wykonane | `injected`, wykonane | `injected`, wykonane | ❌ brak (`Method not found`) |
-| **Odmowa uprawnień** (`reject_once` na wszystko) | plik nietknięty, `stopReason: cancelled` | plik nietknięty, agent kończy `end_turn` | plik nietknięty, `stopReason: cancelled` | plik nietknięty, `end_turn` |
-| Jak wymusić pytanie o zgodę | `opencode.json` w repo: `permission: {edit: ask, bash: ask}` | tryb sesji `default` | tryb sesji `read-only` (pyta o `execute`) | tryb `default` (pyta nawet w `auto`) |
-| **Anulowanie** (`session/cancel`) | `cancelled` po 12 ms | `cancelled` po 19 ms | `cancelled` po 14 ms | `cancelled` po 6 ms |
-| **2 sesje równolegle na 1 procesie** | ✅ | ✅ | ✅ | ✅ |
-| **2. prompt do zajętej sesji** | błąd „active ACP prompt” | kolejkowany | kolejkowany | kolejkowany |
-| Ładowanie configu użytkownika | config OpenCode | `settingSources: user, project, local` (jak TUI) | model i effort z `~/.codex/config.toml` | konto Google (Antigravity), modele Gemini + Claude + gpt-oss |
+| **Prose:** which instruction file reaches the context (AGENTS.md vs CLAUDE.md in the repo) | AGENTS.md | **CLAUDE.md only** | AGENTS.md | AGENTS.md |
+| **Steering** (`_session/steering` mid-turn) | `injected`, done | `injected`, done | `injected`, done | ❌ none (`Method not found`) |
+| **Permission denial** (`reject_once` for everything) | file untouched, `stopReason: cancelled` | file untouched, agent ends with `end_turn` | file untouched, `stopReason: cancelled` | file untouched, `end_turn` |
+| How to force a permission prompt | `opencode.json`: `permission: {edit: ask, bash: ask}` | session mode `default` | session mode `read-only` (asks for `execute`) | mode `default` (asks even in `auto`) |
+| **Cancellation** (`session/cancel`) | `cancelled` after 12 ms | `cancelled` after 19 ms | `cancelled` after 14 ms | `cancelled` after 6 ms |
+| **2 parallel sessions on 1 process** | ✅ | ✅ | ✅ | ✅ |
+| **2nd prompt to a busy session** | error "active ACP prompt" | queued | queued | queued |
+| User config loading | OpenCode config | `settingSources: user, project, local` (like the TUI) | model and effort from `~/.codex/config.toml` | Google account (Antigravity), Gemini + Claude + gpt-oss models |
 
-**Gemini → Antigravity CLI:** Gemini CLI 0.71.1 (`gemini --acp`) przechodzi handshake, ale nie ma steeringu, a bez klucza API lub płatnego planu nie otwiera sesji (od 18.06.2026 darmowy plan i Google One przeszły na Antigravity CLI). **Antigravity CLI (`agy acp`, 1.5.18) przyjmujemy jako harness Google:** natywne ACP, logowanie kontem Google, wszystkie scenariusze poza steeringiem przechodzą. Ma własną telemetrię (wyłączalną przez `--disable-telemetry`; w laboratorium warto ją wyłączać) i tryb `--process-per-session` do izolacji sesji.
+**Gemini → Antigravity CLI:** Gemini CLI 0.71.1 (`gemini --acp`) passes the handshake but has no steering, and without an API key or a paid plan it does not open a session (since 2026-06-18 the free plan and Google One moved to Antigravity CLI). **We adopt Antigravity CLI (`agy acp`, 1.5.18) as the Google harness:** native ACP, Google account login, all scenarios pass except steering. It has its own telemetry (can be disabled with `--disable-telemetry`; worth disabling in the lab) and a `--process-per-session` mode for session isolation.
 
-**Wnioski z części 2:**
-6. **Prozę trzeba renderować per harness.** Claude nie czyta AGENTS.md, a OpenCode i Codex nie czytają CLAUDE.md, gdy jest AGENTS.md. Slot `prose` w kernelu musi generować właściwy plik albo wstrzykiwać prozę przez prompt lub system prompt (Claude i Codex mają `sessionCapabilities.systemPrompt`).
-7. **Steering działa na trzech głównych harnessach.** To daje szybki feedback w trakcie tury (np. wynik checku po edycji) bez natywnych hooków. To nie jest standard ACP, tylko rozszerzenie. Antigravity i Gemini go nie mają, więc fallback „feedback po turze” jest obowiązkowy.
-8. **Semantyka odmowy się różni:** OpenCode i Codex kończą turę jako `cancelled`, Claude kontynuuje i kończy `end_turn`. Kernel musi normalizować wynik węzła („zablokowany przez politykę”) niezależnie od `stopReason`.
-9. **Wymuszanie uprawnień jest specyficzne dla harnessu** (config pliku vs tryb sesji). To element tabeli możliwości i adaptera renderującego config.
-10. **Kolejkowanie promptów się różni.** Kernel nie powinien na nim polegać: jedna tura na sesję naraz, a dodatkowe wiadomości tylko przez steering.
-11. **Jeden proces ACP obsługuje wiele sesji równolegle,** więc warianty jednego eksperymentu mogą dzielić proces (z osobnymi `cwd`).
+**Conclusions from part 2:**
+6. **Prose must be rendered per harness.** Claude does not read AGENTS.md, and OpenCode and Codex do not read CLAUDE.md when AGENTS.md exists. The kernel's `prose` slot must generate the right file or inject prose through the prompt or system prompt (Claude and Codex have `sessionCapabilities.systemPrompt`). The PoC injects prose into the first prompt.
+7. **Steering works on the three main harnesses.** It enables fast mid-turn feedback (e.g. a check result after an edit) without native hooks. It is an extension, not an ACP standard. Antigravity and Gemini lack it, so the "feedback after the turn" fallback is mandatory.
+8. **Denial semantics differ:** OpenCode and Codex end the turn as `cancelled`, Claude continues and ends with `end_turn`. The kernel must normalize the node outcome ("blocked by policy") regardless of `stopReason`.
+9. **Permission enforcement is harness-specific** (config file vs session mode). It belongs to the capability matrix and the adapter that renders the config.
+10. **Prompt queueing differs.** The kernel must not rely on it: one turn per session at a time, extra messages only via steering.
+11. **One ACP process handles many sessions in parallel,** so the variants of one experiment can share a process (with separate `cwd`).
 
-### 11.2 Spike, część 3: hermetyczny etap, proxy MCP, dry run
+### 11.2 Spike, part 3: hermetic stage, MCP proxy, dry run
 
-Kod: `spike/baseline.ts`, `spike/mcp-proxy.ts`, `spike/upstream_tracker.py`, `spike/proxytest.ts`, `spike/hooktest.ts`.
+Code: `spike/baseline.ts`, `spike/mcp-proxy.ts`, `spike/upstream_tracker.py`, `spike/proxytest.ts`, `spike/hooktest.ts`.
 
-**Izolacja configu użytkownika** (kontekst startowy, prompt bez narzędzi):
+**Isolating the user's config** (starting context, prompt without tools):
 
-| Harness | Mechanizm | Domyślnie | Hermetycznie | Logowanie | Znacznik w izolowanym configu widoczny |
+| Harness | Mechanism | Default | Hermetic | Login | Marker in isolated config visible |
 |---|---|---|---|---|---|
-| Claude | `session/new._meta.claudeCode.options.settingSources: []` + `extraArgs` (`strict-mcp-config`, `plugin-dir`, `settings`) | 21,6k | 13,7k | subskrypcja działa | n/d (wstrzyknięcie przez `plugin-dir`, patrz niżej) |
-| Codex | `CODEX_HOME` = katalog z samym `auth.json` | 18,0k | 16,5k | subskrypcja działa | ✅ (`AGENTS.md`, `skills/`) |
-| OpenCode v2 | `XDG_CONFIG_HOME` | 9,1k | 9,1k | działa | ✅ (`opencode/AGENTS.md`) |
-| Antigravity | `--gemini-dir` | 9,5k | 9,5k | działa | ✅ (`GEMINI.md`/`AGENTS.md`) |
+| Claude | `session/new._meta.claudeCode.options.settingSources: []` + `extraArgs` (`strict-mcp-config`, `plugin-dir`, `settings`) | 21.6k | 13.7k | subscription works | n/a (injection via `plugin-dir`, see below) |
+| Codex | `CODEX_HOME` = a directory with only `auth.json` | 18.0k | 16.5k | subscription works | ✅ (`AGENTS.md`, `skills/`) |
+| OpenCode v2 | `XDG_CONFIG_HOME` | 9.1k | 9.1k | works | ✅ (`opencode/AGENTS.md`) |
+| Antigravity | `--gemini-dir` | 9.5k | 9.5k | works | ✅ (`GEMINI.md`/`AGENTS.md`) |
 
-**Stabilność kontekstu startowego** (3 powtórzenia, hermetycznie): Claude 13 744–13 752, Codex 16 472 ×3, Antigravity 9 494–9 499, OpenCode 8 201 / 9 134 / 9 131. Strażnik kontekstu potrzebuje progu tolerancji (OpenCode miał jeden odstający pierwszy przebieg), nie równości.
+**Starting context stability** (3 repetitions, hermetic): Claude 13,744–13,752, Codex 16,472 ×3, Antigravity 9,494–9,499, OpenCode 8,201 / 9,134 / 9,131. The context guard needs a tolerance threshold (OpenCode had one outlying first run), not equality.
 
-**Selektywne wstrzykiwanie artefaktów** w trybie hermetycznym:
-- Claude: plugin przez `--plugin-dir` (skill widoczny, hook z pluginu wykonany) i hook przez `--settings` (wykonany) ✅;
-- Codex: skill przez `CODEX_HOME/skills` ✅. Hooków nie testowano.
+**Selective artifact injection** in hermetic mode:
+- Claude: a plugin via `--plugin-dir` (skill visible, plugin hook executed) and a hook via `--settings` (executed) ✅;
+- Codex: a skill via `CODEX_HOME/skills` ✅. Hooks not tested.
 
-**Proxy MCP** (upstream w Pythonie z 3 narzędziami, etap dopuszcza 2):
+**MCP proxy** (a Python upstream with 3 tools, the stage allows 2):
 
 | | OpenCode v2 | Claude | Codex | Antigravity |
 |---|---|---|---|---|
-| Dry run bez tokenów: harness łączy się z proxy i pobiera narzędzia już przy `session/new` | ✅ 2 narzędzia | ✅ | ✅ | ✅ |
-| Dozwolone narzędzie użyte, zliczone przez proxy | ✅ | ✅ | ✅ | ✅ |
-| Niedozwolone narzędzie (`delete_issue`) niewidoczne dla agenta | ✅ | ✅ | ✅ | ✅ |
-| Treść odpowiedzi upstreamu w telemetrii | brak | brak | brak | brak |
+| Zero-token dry run: the harness connects to the proxy and lists tools already at `session/new` | ✅ 2 tools | ✅ | ✅ | ✅ |
+| Allowed tool used and counted by the proxy | ✅ | ✅ | ✅ | ✅ |
+| Disallowed tool (`delete_issue`) invisible to the agent | ✅ | ✅ | ✅ | ✅ |
+| Upstream response content in telemetry | none | none | none | none |
 
-**Wnioski z części 3:**
-12. **Hermetyczny etap jest wykonalny na wszystkich czterech harnessach z zachowaniem logowania,** z jednym wyjątkiem poniżej.
-13. **Claude na subskrypcji przecieka skille synchronizowane z kontem claude.ai** (np. `dataviz`, z `~/.claude/plugins/synced`). `settingSources: []` ich nie odcina. Izolowany `CLAUDE_CONFIG_DIR` je odcina, ale traci logowanie (`Authentication required`), bo poświadczenia subskrypcji w Keychain są powiązane z domyślnym katalogiem configu. Opcje: klucz API (laboratorium; w pełni hermetyczne, także z `--bare`) albo `claude setup-token` + `CLAUDE_CODE_OAUTH_TOKEN` z izolowanym `CLAUDE_CONFIG_DIR` lokalnie (**do sprawdzenia**).
-14. **Wbudowane skille Claude Code** (np. `code-review`, `security-review`, `claude-api`) należą do rdzenia harnessu: są stałe dla wersji i trafiają do fingerprintu. `--disable-slash-commands` wyłącza wszystkie skille (−3,6k), łącznie z wstrzykniętymi. To zmienna eksperymentu, a nie przeciek.
-15. **Dry run bez tokenów obejmuje cały łańcuch** harness → proxy → upstream, bo wszystkie harnessy łączą się z MCP i pobierają listę narzędzi już przy `session/new`.
-16. **aart-cli:** sekrety w macOS Keychain, zainstalowany MCP ma własny launcher, firmowa polityka w `/Library/Application Support/aart-cli/policy.json`. Na tej maszynie nie ma podłączonego rejestru, więc plan instalacji (`consume install --json` bez `--yes`) nie został sprawdzony end-to-end.
+**Conclusions from part 3:**
+12. **A hermetic stage is feasible on all four harnesses while keeping the login,** with one exception below.
+13. **Claude on a subscription leaks skills synced from the claude.ai account** (e.g. `dataviz`, from `~/.claude/plugins/synced`). `settingSources: []` does not cut them. An isolated `CLAUDE_CONFIG_DIR` does, but loses the login (`Authentication required`), because subscription credentials in the Keychain are tied to the default config directory. Options: an API key (lab; fully hermetic, also with `--bare`), or `claude setup-token` + `CLAUDE_CODE_OAUTH_TOKEN` with an isolated `CLAUDE_CONFIG_DIR` locally (**to be verified**). The PoC uses `--disable-slash-commands`, which removes all skills including synced ones.
+14. **Claude Code's built-in skills** (e.g. `code-review`, `security-review`, `claude-api`) belong to the harness core: fixed per version and part of the fingerprint. `--disable-slash-commands` turns off all skills (−3.6k), including injected ones. That is an experiment variable, not a leak.
+15. **The zero-token dry run covers the whole chain** harness → proxy → upstream, because all harnesses connect to MCP and list tools already at `session/new`.
+16. **aart-cli:** secrets in the macOS Keychain, an installed MCP has its own launcher, company policy in `/Library/Application Support/aart-cli/policy.json`. No registry is connected on this machine, so the install plan (`consume install --json` without `--yes`) was not verified end to end.
 
-**Nadal niesprawdzone:**
-- `claude setup-token` + izolowany `CLAUDE_CONFIG_DIR` (hermetyczny Claude na subskrypcji);
-- hooki w Codexie, OpenCode i Antigravity w trybie hermetycznym;
-- długie zadania: kompakcja, `max_tokens`, limity okna kontekstu (kosztowne, do zrobienia w M2 na prawdziwym zadaniu);
-- działanie na zdalnym runnerze (Docker / ssh) z kluczami API.
+**Still unverified:**
+- `claude setup-token` + isolated `CLAUDE_CONFIG_DIR` (hermetic Claude on a subscription);
+- hooks in Codex, OpenCode and Antigravity in hermetic mode;
+- long tasks: compaction, `max_tokens`, context window limits (expensive; to do in M2 on a real task);
+- running on a remote runner (Docker / ssh) with API keys.
 
-## 12. Ryzyka
+### 11.3 PoC (2026-11-27)
 
-| Ryzyko | Wpływ | Mitigacja |
+`jig plan`, `jig check`, `jig run`, `jig experiment`, `jig report` on `examples/demo` (stages plan → implement, a Python tracker MCP server, tsc as an agent tool, banned patterns, a hidden result check):
+- `jig check` passes on all four harnesses with zero tokens (version, auth, mode, options, proxy, upstream, plugin requirements);
+- end-to-end runs: OpenCode (plan 2 rounds after gate feedback, implement 1 round, 150k tokens, 54 s) and implement on Claude haiku (1 round, 70k tokens, 17 s); the hidden check passed in both; `delete_issue` was never exposed;
+- a permission request for a jig proxy tool is recognized and allowed (`jig:allow`); a shell attempt in the plan stage was rejected by policy (`execute:reject`);
+- telemetry from the runs contains no code, paths, issue text or compiler output; 19 zero-token tests cover the pure kernel functions, the telemetry schema and the proxy end to end.
+
+## 12. Risks
+
+| Risk | Impact | Mitigation |
 |---|---|---|
-| Zbyt mała moc statystyczna eksperymentów | wnioski z szumu | benchmark z historii, pary, powtórzenia, przedziały ufności, raport „brak rozstrzygnięcia” |
-| Koszty i limity subskrypcji w laboratorium | laboratorium staje | klucze API w laboratorium, budżety per eksperyment, tanie modele do wstępnej selekcji |
-| Zasady Anthropic: logowanie claude.ai w produktach firm trzecich wymaga zgody | blokada dystrybucji z subskrypcją | w produkcie domyślnie klucze API; wcześnie wyjaśnić z Anthropic; sprawdzić zasady OpenAI i Google |
-| Szybkie zmiany OpenCode v2, ACP v2 i adapterów | regresje, nieporównywalne wyniki | przypięte wersje w fingerprincie, testy kontraktowe na każdy harness |
-| Niespójna semantyka zdarzeń między harnessami | błędne porównania | wnioski 1–2 z sekcji 11; tabela możliwości per harness |
-| Goodhart (agent optymalizuje pod bramki) | lepsze metryki, gorszy kod | metryki wyniku (revert rate, merge), zadania hold-out, ukryte czujniki (`visibility: hidden`), metryki zdrowia repo |
-| Rozjazd adapter ACP ↔ TUI | wyniki z laboratorium nie przenoszą się na zwykłą pracę | test zgodności configów; pomiar pasywny trybu interaktywnego jako punkt odniesienia |
-| Zanieczyszczenie kontekstu artefaktami spoza configu (config użytkownika, skille z konta) | confounder w eksperymentach | hermetyczny etap (5.3), strażnik kontekstu, w laboratorium klucze API i pełna izolacja |
+| Too little statistical power in experiments | conclusions from noise | benchmark from history, pairs, repetitions, confidence intervals, a "no decision" report |
+| Subscription costs and limits in the lab | the lab stalls | API keys in the lab, per-experiment budgets, cheap models for pre-selection |
+| Anthropic policy: claude.ai login in third-party products needs approval | distribution with subscriptions blocked | API keys by default in the product; clarify with Anthropic early; check OpenAI and Google policies |
+| Fast changes in OpenCode v2, ACP v2 and adapters | regressions, incomparable results | pinned versions in the fingerprint, contract tests per harness |
+| Inconsistent event semantics across harnesses | wrong comparisons | conclusions 1–2 in section 11; per-harness capability matrix |
+| Goodhart (the agent optimizes for the gates) | better metrics, worse code | outcome metrics (revert rate, merge), hold-out tasks, hidden sensors (`visibility: hidden`), repo health metrics |
+| ACP adapter ↔ TUI drift | lab results do not transfer to everyday work | config parity test; passive measurement of interactive mode as a reference |
+| Context polluted by artifacts outside the config (user config, account skills) | confounder in experiments | hermetic stage (5.3), context guard, API keys and full isolation in the lab |
 
-## 13. Plan (kamienie milowe)
+## 13. Plan (milestones)
 
-| M | Zakres | Kryterium ukończenia |
+| M | Scope | Done when |
 |---|---|---|
-| **M0** ✅ | spike: ACP × 3 harnessy, MCP per sesja, bramka, feedback, uprawnienia, telemetria bez treści | sekcja 11 |
-| **M0.5** ✅ | spike część 2–3: steering, odmowy, równoległość, Antigravity, hermetyczny etap, proxy MCP, dry run bez tokenów | sekcje 11.1–11.2 |
-| **M1** | szkielet `jig` (TS/Bun): schemat `factory.yaml`, `jig plan` + fingerprint, schemat telemetrii, normalizacja tokenów, **`jig check` (dry run)** | `jig check` raportuje wykonalność przykładu z sekcji 9 na 4 harnessach |
-| **M2** | silnik workflow (wiele węzłów, krawędzie, `max_rounds`), hermetyczny etap (worktree per etap, izolowany config), proxy MCP, polityka uprawnień per harness, `require`/`budget`, strażnik kontekstu | 4-węzłowy workflow na OpenCode v2 end-to-end |
-| **M3** | pluginy piramidy: tsc, eslint, dependency-cruiser, banned-patterns, vitest, `identity`; role block/warn/shadow; manifesty | ablacja `lint=identity` daje raport |
-| **M4** | benchmark z historii repo (kapsuły) + `jig experiment` (A/B na parach) + `jig report` z przedziałami ufności | pierwszy A/B na ≥30 zadaniach |
-| **M5** | laboratorium: runnery Docker/ssh, kolejka, budżety | eksperyment wykonany zdalnie bez maszyny operatora |
-| **M6** | porównania między fabrykami (opt-in, zagregowane liczby), tryb interaktywny (pomiar pasywny) | dwie fabryki porównane w jednym raporcie |
+| **M0** ✅ | spike: ACP × 3 harnesses, MCP per session, gate, feedback, permissions, content-free telemetry | section 11 |
+| **M0.5** ✅ | spike parts 2–3: steering, denials, parallelism, Antigravity, hermetic stage, MCP proxy, zero-token dry run | sections 11.1–11.2 |
+| **M1** ◐ PoC | `jig` skeleton (TS/Bun): `factory.yaml` schema, `jig plan` + fingerprint, telemetry schema, **`jig check` (dry run)**; still missing: token normalization | `jig check` reports applicability on 4 harnesses (done for the demo) |
+| **M2** ◐ PoC | workflow engine (linear in the PoC; edges still missing), hermetic stage (worktree per stage, isolated config), MCP proxy, per-harness permission policy, `require`/`budget`; still missing: context guard, steering, native prose rendering | a 4-node workflow on OpenCode v2 end to end (2 nodes in the PoC) |
+| **M3** | pyramid plugins: tsc ✅, banned-patterns ✅, command ✅, eslint, dependency-cruiser, vitest, `identity` ✅; roles block/warn/shadow ✅; manifests ✅ | a `lint=identity` ablation produces a report |
+| **M4** | benchmark from repo history (capsules) + `jig experiment` (paired A/B) + `jig report` with confidence intervals | first A/B on ≥30 tasks |
+| **M5** | lab: Docker/ssh runners, queue, budgets | an experiment executed remotely without the operator's machine |
+| **M6** | cross-factory comparison (opt-in, aggregated numbers), interactive mode (passive measurement) | two factories compared in one report |
 
-## 14. Metryki sukcesu produktu
+## 14. Product success metrics
 
-- **North star:** odsetek zadań zamkniętych przez fabrykę bez revertu w 14 dni, przy kosztach (tokeny, czas) nie gorszych niż baseline.
-- Wspierające: rundy do zielonej bramki, koszt feedbacku (tokeny od pierwszego `fail` do `pass`), odsetek PR bez poprawek człowieka, trend metryk zdrowia repo.
-- Produktowe: czas od instalacji do pierwszego raportu A/B; liczba eksperymentów, które dały rozstrzygnięcie.
+- **North star:** share of tasks closed by the factory without a revert within 14 days, at costs (tokens, time) no worse than baseline.
+- Supporting: rounds to a green gate, feedback cost (tokens from the first `fail` to `pass`), share of PRs without human fixes, repo health trend.
+- Product: time from install to the first A/B report; number of experiments that reached a decision.
 
-## 15. Otwarte pytania
+## 15. Open questions
 
-1. Własny runner czy XState jako silnik workflow (decyzja w M2)?
-2. Jak definiować zadania benchmarku z historii (kryterium „zadanie rozwiązane” bez treści w telemetrii)?
-3. Czy tryb interaktywny w v1 ma mieć choćby pasywny pomiar (git + logi sesji)?
-4. Model dystrybucji: narzędzie open source, produkt, czy oba? Od tego zależy temat logowania subskrypcją.
-5. Format wymiany do porównań między fabrykami (agregaty, anonimizacja fingerprintów).
-6. Czy i kiedy dodać opcjonalny adapter katalogu dla aart-cli (nie jest wymagany; jig działa bez niego)?
-7. Hermetyczny Claude na subskrypcji lokalnie: `setup-token` czy zaakceptować przeciek skilli z konta (mierzony strażnikiem)?
+1. Our own runner or XState as the workflow engine (decision in M2)?
+2. How to define benchmark tasks from history (a "task solved" criterion without content in telemetry)?
+3. Should interactive mode in v1 have at least passive measurement (git + session logs)?
+4. Distribution model: open-source tool, product, or both? The subscription login question depends on it.
+5. Exchange format for cross-factory comparison (aggregates, fingerprint anonymization).
+6. Whether and when to add an optional catalog adapter for aart-cli (not required; jig works without it)?
+7. Hermetic Claude on a subscription locally: `setup-token`, or accept the account skill leak (measured by the guard)?
