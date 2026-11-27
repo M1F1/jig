@@ -1,0 +1,13 @@
+id: command
+version: 1
+kind: check
+description: Any command; passes on exit code 0. For invariants, scenario scripts and hidden checks.
+determinism: deterministic
+run:
+  cmd: ["{params.cmd}"]
+  timeout_ms: 120000
+output: { format: exit-code }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: summary }
+params:
+  cmd: { type: "string[]" }

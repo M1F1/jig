@@ -1,0 +1,122 @@
+// `jig check`: is this config applicable on THIS machine? Zero tokens: no prompt is sent.
+// jig does not install anything; every problem comes with an install hint where one is known.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { type Loaded, type Stage, parseHarness } from "./config.ts";
+import { HARNESSES } from "./harness.ts";
+import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
+import { type Upstream, resolveSecret } from "./proxy.ts";
+import { type StageChecks, openSession, stageChecks, upstreamsFor } from "./session.ts";
+import { readEvents } from "./telemetry.ts";
+import { JIG_ROOT, binDirs, satisfies, which } from "./util.ts";
+
+export type Finding = { stage: string; item: string; ok: boolean; detail: string };
+
+const finding = (stage: string) => (item: string, ok: boolean, detail = ""): Finding => ({ stage, item, ok, detail });
+
+const attempt = <T>(f: () => T): { ok: true; value: T } | { ok: false; error: string } => {
+  try {
+    return { ok: true, value: f() };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+};
+
+/** Static checks: binaries, plugins, prose, MCP commands, secret refs. */
+function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, Plugin>, dirs: string[]) {
+  const f = finding(id);
+  const { id: hid } = parseHarness(stage.harness);
+  const a = HARNESSES[hid];
+  if (!a) return { findings: [f("harness", false, `unknown harness ${hid} (known: ${Object.keys(HARNESSES).join(", ")})`)], live: null };
+  const bin = which(a.bin, [...dirs, join(process.env.HOME ?? "", ".local/bin")]);
+  const checks = attempt(() => stageChecks(l.cfg, plugins, stage, l.dir));
+  const ups = attempt(() => upstreamsFor(l.cfg, stage, l.dir));
+
+  const findings: Finding[] = [
+    f(`harness ${hid}`, !!bin, bin ? "" : `${a.bin} not found (install: ${a.hint})`),
+    ...(stage.prose ? [f("prose", existsSync(resolve(l.dir, stage.prose)), `file ${stage.prose}`)] : []),
+    ...(checks.ok
+      ? [...checks.value.gates, ...checks.value.hidden].map((c) => {
+          const problems = c.plugin === "identity" ? [] : checkRequires(c, dirs);
+          return f(`gate ${c.slot} (${c.plugin}, ${c.visibility})`, problems.length === 0, problems.join("; "));
+        })
+      : [f("gates", false, checks.error)]),
+    ...(ups.ok
+      ? ups.value.flatMap((u) => [
+          f(`mcp ${u.name} command`, !!which(u.command, dirs), which(u.command, dirs) ? "" : `${u.command} not found`),
+          ...Object.entries(u.env)
+            .filter(([, v]) => v.startsWith("ref:"))
+            .map(([k, v]) => {
+              const r = attempt(() => void resolveSecret(v)); // the value is discarded
+              return f(`mcp ${u.name} secret ${k}`, r.ok, r.ok ? "" : r.error);
+            }),
+        ])
+      : [f("mcp", false, ups.error)]),
+  ];
+  return { findings, live: bin && checks.ok && ups.ok ? { checks: checks.value, ups: ups.value } : null };
+}
+
+/** Live checks, zero tokens: initialize + session/new with the hermetic profile and the composed proxy. */
+async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[]): Promise<Finding[]> {
+  const f = finding(id);
+  const { id: hid, pin } = parseHarness(stage.harness);
+  const tmp = mkdtempSync(join(tmpdir(), "jig-check-"));
+  const cwd = join(tmp, "cwd");
+  mkdirSync(cwd);
+  const tel = join(tmp, "telemetry.jsonl");
+  const report = join(tmp, "proxy-report.json");
+  try {
+    const ctx = { run: "check", variant: "check", fp: "check", task: "check", stage: id, harness: hid };
+    const s = await openSession({ stage, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
+    // harnesses connect to MCP and list tools during session/new; give the proxy a moment
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline && !readEvents(tel).some((e) => e.span === "tools_listed")) await Bun.sleep(250);
+    await s.conn.close();
+    const ev = readEvents(tel);
+    const listed = ev.find((e) => e.span === "tools_listed");
+    const upstreamReport: { server: string; ok: boolean; missing: string[]; error?: string }[] = existsSync(report) ? JSON.parse(readFileSync(report, "utf8")) : [];
+    return [
+      f("acp initialize", true, s.agentVersion ? `version ${s.agentVersion}` : ""),
+      ...(pin ? [f(`harness pin ${pin}`, !!s.agentVersion && satisfies(s.agentVersion, `=${pin}`), `agent reports ${s.agentVersion ?? "no version"}`)] : []),
+      f("session/new (hermetic, authenticated)", true),
+      ...(s.modes.length && hidMode(s.adapter.id, stage) ? [f(`mode ${hidMode(s.adapter.id, stage)}`, s.modes.includes(hidMode(s.adapter.id, stage)!), `available: ${s.modes.join(", ")}`)] : []),
+      ...Object.entries(stage.options).map(([k, v]) => {
+        const o = s.configOptions.find((x) => x.id === k);
+        const values = o?.options?.map((x) => x.value) ?? [];
+        return f(`option ${k}=${v}`, !!o && (values.length === 0 || values.includes(v)), o ? `allowed: ${values.slice(0, 8).join(", ")}${values.length > 8 ? ", ..." : ""}` : `harness has no option ${k}`);
+      }),
+      f("proxy: harness connected", ev.some((e) => e.span === "harness_connected")),
+      f("proxy: tools listed by harness", !!listed, listed?.span === "tools_listed" ? `${listed.tools_exposed} tool(s)` : "harness did not list tools"),
+      ...upstreamReport.map((r) => f(`mcp ${r.server} upstream`, r.ok, r.error ?? (r.missing.length ? `missing tools: ${r.missing.join(", ")}` : ""))),
+    ];
+  } catch (e) {
+    return [f("acp session", false, (e as Error).message)];
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// the mode the adapter will set at run time, if any (pure: plan() has no side effects)
+const hidMode = (hid: string, stage: Stage) => HARNESSES[hid]?.plan("/nonexistent", stage, []).launch.modeId;
+
+export async function dryRun(l: Loaded, project: string, opts: { live?: boolean } = {}): Promise<Finding[]> {
+  const plugins = loadPlugins(l.cfg, l.dir);
+  const dirs = binDirs(resolve(project), JIG_ROOT);
+  const forStage = async (id: string, stage: Stage) => {
+    const st = staticChecks(l, id, stage, plugins, dirs);
+    const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs) : [];
+    return [...st.findings, ...live];
+  };
+  // sequential on purpose: live checks start agent processes
+  return Object.entries(l.cfg.workflow).reduce<Promise<Finding[]>>(async (acc, [id, stage]) => [...(await acc), ...(await forStage(id, stage))], Promise.resolve([]));
+}
+
+export function printFindings(fs: Finding[]) {
+  const stages = [...new Set(fs.map((x) => x.stage))];
+  const lines = stages.flatMap((s) => [`\n${s}`, ...fs.filter((x) => x.stage === s).map((x) => `  ${x.ok ? "✓" : "✗"} ${x.item}${x.detail ? `  — ${x.detail}` : ""}`)]);
+  const bad = fs.filter((x) => !x.ok).length;
+  console.log(
+    [...lines, bad ? `\n${bad} problem(s). jig does not install anything: fix the environment and run jig check again.` : "\nconfig is applicable on this machine"].join("\n"),
+  );
+}

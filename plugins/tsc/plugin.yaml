@@ -1,0 +1,13 @@
+id: tsc
+version: 1
+kind: check
+description: TypeScript type check of the whole project (tsc --noEmit).
+determinism: deterministic
+requires:
+  - { bin: tsc, version: ">=5", hint: "bun add -d typescript@5" }
+run:
+  cmd: [tsc, --noEmit, --pretty, "false", -p, "{cwd}"]
+  timeout_ms: 120000
+output: { format: tsc }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }

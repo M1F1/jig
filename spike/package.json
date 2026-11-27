@@ -1,0 +1,13 @@
+{
+  "name": "lsf-spike",
+  "private": true,
+  "type": "module",
+  "description": "Spike: ACP-driven workflow node with per-session MCP tool, numbers-only telemetry and a tsc gate",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "^0.113.0",
+    "@agentclientprotocol/codex-acp": "^2.12.1",
+    "@google/gemini-cli": "^0.71.1",
+    "@opencode/cli": "^2.4.2",
+    "typescript": "^5.9.3"
+  }
+}

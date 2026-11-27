@@ -1,0 +1,121 @@
+// Numbers-only telemetry. Every record is validated before it is written: string fields
+// accept only short identifiers (no spaces, no slashes), so code, paths, prompts and tool
+// output cannot be recorded. Invalid records are dropped and counted, never written.
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { z } from "zod";
+
+export const Id = z.string().regex(/^[A-Za-z0-9_.:@+\-\[\]]{1,96}$/, "not an identifier");
+const N = z.number().int().nonnegative();
+const Counts = z.record(Id, N);
+const Status = Id;
+
+const base = {
+  v: z.literal(1),
+  ts: N,
+  run: Id,
+  variant: Id,
+  fp: Id,
+  task: Id,
+  source: z.enum(["kernel", "proxy"]),
+  stage: Id.optional(),
+  harness: Id.optional(),
+};
+
+export const TelemetryEvent = z.discriminatedUnion("span", [
+  z.object({ ...base, span: z.literal("run.start"), stages_total: N }).strict(),
+  z.object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N }).strict(),
+  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional() }).strict(),
+  z
+    .object({
+      ...base,
+      span: z.literal("stage.end"),
+      status: Status,
+      rounds: N,
+      ms: N,
+      tokens_total: N,
+      files_changed: N,
+      lines_added: N,
+      lines_deleted: N,
+    })
+    .strict(),
+  z
+    .object({
+      ...base,
+      span: z.literal("turn"),
+      round: N,
+      ms: N,
+      stop_reason: Status,
+      tool_calls_by_kind: Counts,
+      tool_calls_final: Counts,
+      permissions: Counts,
+      tokens_in: N.optional(),
+      tokens_out: N.optional(),
+      tokens_total: N.optional(),
+      tokens_cached_read: N.optional(),
+      context_used: N.optional(),
+      context_size: N.optional(),
+      cost_micro_usd: N.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...base,
+      span: z.literal("gate"),
+      slot: Id,
+      plugin: Id,
+      role: z.enum(["block", "warn", "shadow"]),
+      visibility: z.enum(["agent", "gate", "hidden"]),
+      round: N,
+      status: z.enum(["pass", "fail", "error", "identity"]),
+      findings: N,
+      ms: N,
+    })
+    .strict(),
+  z.object({ ...base, span: z.literal("harness_connected") }).strict(),
+  z.object({ ...base, span: z.literal("tools_listed"), tools_exposed: N }).strict(),
+  z
+    .object({ ...base, span: z.literal("upstream"), server: Id, status: Status, ms: N, tools_total: N, tools_exposed: N })
+    .strict(),
+  z
+    .object({
+      ...base,
+      span: z.literal("tool"),
+      server: Id,
+      tool: Id,
+      status: z.enum(["ok", "error", "tool_error", "denied_not_exposed", "denied_budget"]),
+      ms: N,
+      bytes: N,
+      findings: N.optional(),
+    })
+    .strict(),
+]);
+export type TelemetryEvent = z.infer<typeof TelemetryEvent>;
+
+export type Ctx = { run: string; variant: string; fp: string; task: string; stage?: string; harness?: string };
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+export type EventBody = DistributiveOmit<TelemetryEvent, keyof Ctx | "v" | "ts" | "source">;
+
+export type Sink = { emit: (ctx: Ctx, body: EventBody) => void; rejected: () => number };
+
+/** Validate-then-append sink. Rejected records are counted, never written and never echoed. */
+export function createSink(file: string, source: "kernel" | "proxy"): Sink {
+  mkdirSync(dirname(file), { recursive: true });
+  let rejected = 0;
+  const emit = (ctx: Ctx, body: EventBody) => {
+    const parsed = TelemetryEvent.safeParse({ v: 1, ts: Date.now(), source, ...ctx, ...body });
+    if (parsed.success) return appendFileSync(file, JSON.stringify(parsed.data) + "\n");
+    rejected++;
+    process.stderr.write(`jig: telemetry record rejected (${parsed.error.issues.map((i) => i.path.join(".")).join(", ")})\n`);
+  };
+  return { emit, rejected: () => rejected };
+}
+
+export function readEvents(file: string): TelemetryEvent[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as TelemetryEvent);
+}

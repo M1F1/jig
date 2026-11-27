@@ -1,0 +1,49 @@
+# jig demo: two stages (plan → implement) on a tiny TypeScript project.
+# Run: bun run demo:init && bun run jig run examples/demo/factory.yaml --project .demo/project --task "Resolve tracker issue ENG-1." --task-id ENG-1
+version: 1
+skeleton: sdlc@1
+
+slots:
+  deterministic:
+    types:  { plugin: tsc, visibility: agent }   # also exposed to the agent as an MCP tool
+    banned: { plugin: banned-patterns, params: { patterns: ["as any", "@ts-ignore", "@ts-expect-error"] } }
+  policy:
+    sources_untouched: { plugin: command, params: { cmd: [git, -C, "{cwd}", diff, --quiet, HEAD, --, src] } }
+    plan_written:      { plugin: command, params: { cmd: [test, -s, "{cwd}/PLAN.md"] } }
+  verification:
+    result: { plugin: command, visibility: hidden, params: { cmd: [bun, "{factory_dir}/hidden/result.ts", "{cwd}"] } }
+
+mcp:
+  tracker: { command: python3, args: ["{factory_dir}/upstreams/tracker.py"] }
+
+workflow:
+  plan:
+    harness: opencode
+    prose: prose/plan.md
+    prompt: "{task}"
+    mcp: { tracker: [get_issue, search_issues] }   # delete_issue is never exposed
+    allow_kinds: [read, search, edit]
+    gate: [policy.sources_untouched, policy.plan_written]
+    require: [tracker__get_issue]
+    max_rounds: 2
+  implement:
+    harness: opencode
+    prose: prose/implement.md
+    prompt: "Implement the plan."
+    allow_kinds: [read, search, edit, execute]
+    gate: [deterministic.types, deterministic.banned, verification.result]
+    require: [check__deterministic_types]
+    budget: { check__deterministic_types: 5 }
+    max_rounds: 3
+
+experiments:
+  harness:
+    variants:
+      opencode: {}
+      claude: { workflow.implement.harness: claude, workflow.implement.options: { model: haiku, effort: low } }
+      codex: { workflow.implement.harness: codex, workflow.implement.options: { reasoning_effort: low } }
+      antigravity: { workflow.implement.harness: antigravity, workflow.implement.options: { model: gemini-3.8-flash, thought_level: low } }
+  banned_ablation:
+    variants:
+      on: {}
+      off: { slots.deterministic.banned.plugin: identity }

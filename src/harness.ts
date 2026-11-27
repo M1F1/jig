@@ -1,0 +1,117 @@
+// Harness adapters: how to start each agent hermetically (isolated config dir with
+// credentials only) and how to map the stage's permission policy onto it.
+// Isolation mechanisms were verified in spike/baseline.ts and spike/hooktest.ts.
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Stage } from "./config.ts";
+import { which } from "./util.ts";
+
+export type Launch = {
+  cmd: string;
+  args: string[];
+  env: Record<string, string>;
+  sessionMeta?: unknown; // session/new _meta
+  modeId?: string; // session/set_mode
+};
+
+/** What a stage's isolated home must contain. Pure data; `materialize` writes it. */
+export type HomeSetup = { dirs: string[]; files: { path: string; content: string }[]; links: { target: string; path: string }[] };
+
+export type HarnessAdapter = {
+  id: string;
+  bin: string;
+  hint: string; // shown by `jig check` when the binary is missing
+  /** Pure: how to start the agent and what its isolated home (credentials only) must contain. */
+  plan: (home: string, stage: Stage, binDirs: string[]) => { launch: Launch; home: HomeSetup };
+};
+
+const HOME = homedir();
+const canEdit = (s: Stage) => s.allow_kinds.includes("edit") || s.allow_kinds.includes("execute");
+const noHome: HomeSetup = { dirs: [], files: [], links: [] };
+
+const opencode: HarnessAdapter = {
+  id: "opencode",
+  bin: "opencode2",
+  hint: "bun add -d @opencode/cli@2.4.2",
+  plan: (home, _stage, dirs) => ({
+    // XDG_CONFIG_HOME isolates config, rules and MCP; auth lives in XDG_DATA_HOME and is kept
+    launch: { cmd: which("opencode2", dirs) ?? "opencode2", args: ["acp"], env: { XDG_CONFIG_HOME: join(home, "config") } },
+    home: {
+      dirs: [join(home, "config/opencode")],
+      // ask for everything; the kernel answers from the stage policy
+      files: [{ path: join(home, "config/opencode/opencode.json"), content: JSON.stringify({ permission: { edit: "ask", bash: "ask", webfetch: "ask" } }) }],
+      links: [],
+    },
+  }),
+};
+
+const claude: HarnessAdapter = {
+  id: "claude",
+  bin: "claude-agent-acp",
+  hint: "bun add -d @agentclientprotocol/claude-agent-acp@0.113.0 (and Claude Code: `claude` on PATH)",
+  plan: (_home, _stage, dirs) => ({
+    launch: {
+      cmd: which("claude-agent-acp", dirs) ?? "claude-agent-acp",
+      args: [],
+      env: { CLAUDE_CODE_EXECUTABLE: which("claude", [join(HOME, ".local/bin")]) ?? "claude" },
+      // no user/project settings, CLAUDE.md, plugins or user MCP; no skills (this also cuts account-synced skills)
+      sessionMeta: { claudeCode: { options: { settingSources: [], extraArgs: { "strict-mcp-config": null, "disable-slash-commands": null } } } },
+      modeId: "default", // asks before edits and shell: the kernel decides
+    },
+    home: noHome,
+  }),
+};
+
+const codex: HarnessAdapter = {
+  id: "codex",
+  bin: "codex-acp",
+  hint: "bun add -d @agentclientprotocol/codex-acp@2.12.1",
+  plan: (home, stage, dirs) => ({
+    launch: {
+      cmd: which("codex-acp", dirs) ?? "codex-acp",
+      args: [],
+      env: { CODEX_HOME: home, NO_BROWSER: "1" },
+      // codex enforces coarsely: a sandbox mode instead of per-call asks
+      modeId: canEdit(stage) ? "agent" : "read-only",
+    },
+    // CODEX_HOME with credentials only
+    home: { dirs: [home], files: [], links: [{ target: join(HOME, ".codex/auth.json"), path: join(home, "auth.json") }] },
+  }),
+};
+
+const antigravity: HarnessAdapter = {
+  id: "antigravity",
+  bin: "agy",
+  hint: "install Antigravity CLI (https://antigravity.google), `agy` on PATH",
+  plan: (home, _stage, dirs) => ({
+    launch: { cmd: which("agy", [...dirs, join(HOME, ".local/bin")]) ?? "agy", args: ["acp", "--gemini-dir", join(home, "gemini")], env: {}, modeId: "default" },
+    home: { dirs: [join(home, "gemini")], files: [], links: [] },
+  }),
+};
+
+/** Edge: create the isolated home. */
+export function materialize(h: HomeSetup) {
+  h.dirs.forEach((d) => mkdirSync(d, { recursive: true }));
+  h.files.forEach((f) => writeFileSync(f.path, f.content));
+  h.links.filter((l) => existsSync(l.target) && !existsSync(l.path)).forEach((l) => symlinkSync(l.target, l.path));
+}
+
+export const HARNESSES: Record<string, HarnessAdapter> = { opencode, claude, codex, antigravity };
+
+export function adapter(id: string): HarnessAdapter {
+  const a = HARNESSES[id];
+  if (!a) throw new Error(`unknown harness ${id} (known: ${Object.keys(HARNESSES).join(", ")})`);
+  return a;
+}
+
+// Only what an agent needs to run and authenticate. Everything else in the operator's
+// environment (tokens for other services, etc.) is not passed to the agent.
+const ENV_KEEP = [
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
+  "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+];
+export const hermeticEnv = (extra: Record<string, string>, passThrough: string[] = []): Record<string, string> => ({
+  ...Object.fromEntries([...ENV_KEEP, ...passThrough].flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]!]]))),
+  ...extra,
+});

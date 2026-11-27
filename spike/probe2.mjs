@@ -1,0 +1,16 @@
+import { spawn } from "node:child_process";
+const [cwd, cmd, ...args] = process.argv.slice(2);
+const c = spawn(cmd, args, { cwd, stdio: ["pipe","pipe","pipe"], env: { ...process.env, CLAUDE_CODE_EXECUTABLE: process.env.HOME + "/.local/bin/claude", NO_BROWSER: "1" } });
+let buf = "", id = 0; const p = new Map(); let err = "";
+c.stderr.on("data", d => err += d);
+c.stdout.on("data", d => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); try { const m = JSON.parse(l); if (m.id !== undefined && p.has(m.id)) { p.get(m.id)(m); p.delete(m.id); } } catch {} } });
+const call = (method, params) => new Promise(r => { const i = ++id; p.set(i, r); c.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: i, method, params }) + "\n"); setTimeout(() => r({ timeout: true }), 60000); });
+const init = await call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+console.log("agent:", JSON.stringify(init.result?.agentInfo), "auth:", JSON.stringify(init.result?.authMethods?.map(a => a.id)), "steering:", JSON.stringify(init.result?._meta?.steering ?? null));
+const s = await call("session/new", { cwd, mcpServers: [] });
+if (s.error) console.log("session/new ERROR:", JSON.stringify(s.error).slice(0, 400));
+const r = s.result ?? {};
+console.log("modes:", JSON.stringify(r.modes?.availableModes?.map(m => m.id)), "current:", r.modes?.currentModeId);
+console.log("models:", JSON.stringify(r.models?.availableModels?.map(m => m.modelId)?.slice(0, 12)), "current:", r.models?.currentModelId);
+for (const o of r.configOptions ?? []) console.log("option", o.id, "current:", o.currentValue, "values:", JSON.stringify((o.options ?? []).map(x => x.value).slice(0, 10)));
+c.stdin.end(); setTimeout(() => { c.kill(); if (s.error || init.error) console.log("stderr:", err.slice(-500)); process.exit(0); }, 1000);

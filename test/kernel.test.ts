@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { loadFactory } from "../src/config.ts";
+import type { Check, CheckResult } from "../src/plugins.ts";
+import { loadPlugins } from "../src/plugins.ts";
+import { decidePermission, diffStats, evaluateGates, finalStatus, fingerprint, summarizeTurn, toEvents } from "../src/run.ts";
+import { TelemetryEvent } from "../src/telemetry.ts";
+import { expandArgs, satisfies } from "../src/util.ts";
+
+const DEMO = join(import.meta.dir, "../examples/demo/factory.yaml");
+const check = (over: Partial<Check> = {}): Check => ({
+  slot: "deterministic.types", plugin: "tsc", role: "block", visibility: "gate", renderer: "top_n",
+  cmd: [], format: "tsc", timeout_ms: 1000, pluginDir: "", params: {}, requires: [], ...over,
+});
+const res = (status: CheckResult["status"], findings = 0): CheckResult => ({ status, findings, ms: 1, lines: ["x"], output: "x" });
+
+describe("config", () => {
+  test("demo factory parses and variants override by dotted path", () => {
+    const base = loadFactory(DEMO);
+    const off = loadFactory(DEMO, "banned_ablation/off");
+    const claude = loadFactory(DEMO, "harness/claude");
+    expect(base.cfg.slots.deterministic.banned.plugin).toBe("banned-patterns");
+    expect(off.cfg.slots.deterministic.banned.plugin).toBe("identity");
+    expect(claude.cfg.workflow.implement.harness).toBe("claude");
+    expect(claude.cfg.workflow.implement.options).toEqual({ model: "haiku", effort: "low" });
+    expect(base.cfg.workflow.implement.harness).toBe("opencode"); // overrides are not shared
+  });
+  test("fingerprint is stable and changes with the config", () => {
+    const a = loadFactory(DEMO);
+    const p = loadPlugins(a.cfg, a.dir);
+    expect(fingerprint(a, p)).toBe(fingerprint(loadFactory(DEMO), p));
+    expect(fingerprint(a, p)).not.toBe(fingerprint(loadFactory(DEMO, "banned_ablation/off"), p));
+  });
+  test("unknown variant fails", () => expect(() => loadFactory(DEMO, "harness/nope")).toThrow());
+});
+
+describe("gates", () => {
+  test("blocking failure retries with feedback, then fails at max_rounds", () => {
+    const r = [{ c: check(), r: res("fail", 2) }];
+    expect(evaluateGates(r, 1, 3, false)).toMatchObject({ next: "retry", status: "fail_gate" });
+    expect(evaluateGates(r, 3, 3, false)).toEqual({ next: "done", status: "fail_gate" });
+  });
+  test("shadow never blocks or gives feedback; warn gets one round", () => {
+    expect(evaluateGates([{ c: check({ role: "shadow" }), r: res("fail") }], 1, 3, false)).toEqual({ next: "done", status: "pass" });
+    expect(evaluateGates([{ c: check({ role: "warn" }), r: res("fail") }], 1, 3, false)).toMatchObject({ next: "retry", status: "pass" });
+    expect(evaluateGates([{ c: check({ role: "warn" }), r: res("fail") }], 2, 3, true)).toEqual({ next: "done", status: "pass" });
+  });
+  test("a blocking check that cannot run stops the stage", () =>
+    expect(evaluateGates([{ c: check(), r: res("error") }], 1, 3, false)).toEqual({ next: "done", status: "gate_error" }));
+  test("hidden and require decide the final status", () => {
+    const hidden = [{ c: check({ visibility: "hidden" }), r: res("fail") }];
+    expect(finalStatus("pass", hidden, [], new Set())).toBe("fail_hidden");
+    expect(finalStatus("pass", [], ["tracker__get_issue"], new Set())).toBe("fail_require");
+    expect(finalStatus("pass", [], ["tracker__get_issue"], new Set(["tracker__get_issue"]))).toBe("pass");
+    expect(finalStatus("fail_gate", hidden, [], new Set())).toBe("fail_gate");
+  });
+});
+
+describe("permissions", () => {
+  const opts = [{ kind: "allow_once", optionId: "a" }, { kind: "reject_once", optionId: "r" }];
+  test("allowed kind is allowed, others rejected", () => {
+    expect(decidePermission(["read", "edit"], [], { toolCall: { kind: "edit" }, options: opts })).toEqual({ key: "edit:allow", outcome: { outcome: "selected", optionId: "a" } });
+    expect(decidePermission(["read"], [], { toolCall: { kind: "execute" }, options: opts }).key).toBe("execute:reject");
+  });
+  test("calls to jig proxy tools are allowed regardless of kind", () =>
+    expect(decidePermission(["read"], ["tracker__get_issue"], { toolCall: { kind: "execute", title: "mcp__jig__tracker__get_issue" }, options: opts }).key).toBe("jig:allow"));
+});
+
+describe("turn summary", () => {
+  test("reduces the event log", () => {
+    const ev = [
+      ...toEvents({ sessionUpdate: "tool_call", toolCallId: "1", kind: "read", status: "pending" }),
+      ...toEvents({ sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed" }),
+      ...toEvents({ sessionUpdate: "tool_call", toolCallId: "2", kind: "edit" }),
+      ...toEvents({ sessionUpdate: "tool_call_update", toolCallId: "2", status: "failed" }),
+      ...toEvents({ sessionUpdate: "usage_update", used: 100, size: 1000, cost: { amount: 0.01, currency: "USD" } }),
+      ...toEvents({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "secret" } }),
+      { t: "permission" as const, key: "edit:allow" },
+    ];
+    expect(summarizeTurn(ev)).toEqual({
+      kinds: { read: 1, edit: 1 }, final: { "read:completed": 1, "edit:failed": 1 }, permissions: { "edit:allow": 1 }, used: 100, size: 1000, cost: 10000,
+    });
+  });
+});
+
+describe("telemetry schema", () => {
+  const base = { v: 1, ts: 1, run: "r1", variant: "base", fp: "abc", task: "ENG-1", source: "kernel", stage: "implement", harness: "opencode" };
+  test("accepts numbers and identifiers", () =>
+    expect(TelemetryEvent.safeParse({ ...base, span: "gate", slot: "deterministic.types", plugin: "tsc", role: "block", visibility: "gate", round: 1, status: "fail", findings: 2, ms: 10 }).success).toBe(true));
+  test("rejects anything that looks like content", () => {
+    const gate = { ...base, span: "gate", plugin: "tsc", role: "block", visibility: "gate", round: 1, status: "fail", findings: 2, ms: 10 };
+    expect(TelemetryEvent.safeParse({ ...gate, slot: "src/index.ts" }).success).toBe(false); // path
+    expect(TelemetryEvent.safeParse({ ...gate, slot: "error TS2345: Argument" }).success).toBe(false); // compiler output
+    expect(TelemetryEvent.safeParse({ ...gate, slot: "deterministic.types", message: "x" }).success).toBe(false); // unknown field
+  });
+});
+
+describe("util", () => {
+  test("version ranges", () => {
+    expect(satisfies("Version 5.9.3", ">=5")).toBe(true);
+    expect(satisfies("9.12.0", ">=9 <10")).toBe(true);
+    expect(satisfies("10.0.0", ">=9 <10")).toBe(false);
+    expect(satisfies("2.4.2", "=2.4.2")).toBe(true);
+  });
+  test("array params expand into several arguments", () =>
+    expect(expandArgs(["{params.cmd}"], { params: { cmd: ["test", "-s", "{cwd}/PLAN.md"] }, cwd: "/w" })).toEqual(["test", "-s", "/w/PLAN.md"]));
+  test("diff stats", () => expect(diffStats("1\t2\tsrc/a.ts\n3\t0\tb.ts")).toEqual({ files: 2, added: 4, deleted: 2 }));
+});
