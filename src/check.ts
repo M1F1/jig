@@ -7,7 +7,7 @@ import { type Loaded, type Stage, parseHarness } from "./config.ts";
 import { HARNESSES } from "./harness.ts";
 import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
 import { type Upstream, resolveSecret } from "./proxy.ts";
-import { type StageChecks, openSession, stageChecks, upstreamsFor } from "./session.ts";
+import { type StageChecks, openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { readEvents } from "./telemetry.ts";
 import { JIG_ROOT, binDirs, satisfies, which } from "./util.ts";
 
@@ -69,9 +69,11 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
   try {
     const ctx = { run: "check", variant: "check", fp: "check", task: "check", stage: id, harness: hid };
     const s = await openSession({ stage, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
-    // harnesses connect to MCP and list tools during session/new; give the proxy a moment
+    // most harnesses connect to MCP and list tools during session/new; some only connect (tools come at the first prompt)
+    const lazy = s.adapter.listsToolsAtSessionNew === false;
+    const ready = () => (lazy ? readEvents(tel).some((e) => e.span === "harness_connected") && (ups.length === 0 || existsSync(report)) : readEvents(tel).some((e) => e.span === "tools_listed"));
     const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline && !readEvents(tel).some((e) => e.span === "tools_listed")) await Bun.sleep(250);
+    while (Date.now() < deadline && !ready()) await Bun.sleep(250);
     await s.conn.close();
     const ev = readEvents(tel);
     const listed = ev.find((e) => e.span === "tools_listed");
@@ -87,7 +89,9 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
         return f(`option ${k}=${v}`, !!o && (values.length === 0 || values.includes(v)), o ? `allowed: ${values.slice(0, 8).join(", ")}${values.length > 8 ? ", ..." : ""}` : `harness has no option ${k}`);
       }),
       f("proxy: harness connected", ev.some((e) => e.span === "harness_connected")),
-      f("proxy: tools listed by harness", !!listed, listed?.span === "tools_listed" ? `${listed.tools_exposed} tool(s)` : "harness did not list tools"),
+      lazy
+        ? f("proxy: tools listed by harness", true, `deferred: ${s.adapter.id} lists tools on the first prompt; ${proxyToolNames(checks, ups).length} tool(s) will be exposed`)
+        : f("proxy: tools listed by harness", !!listed, listed?.span === "tools_listed" ? `${listed.tools_exposed} tool(s)` : "harness did not list tools"),
       ...upstreamReport.map((r) => f(`mcp ${r.server} upstream`, r.ok, r.error ?? (r.missing.length ? `missing tools: ${r.missing.join(", ")}` : ""))),
     ];
   } catch (e) {

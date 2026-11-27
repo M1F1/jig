@@ -1,5 +1,6 @@
 // Opening a hermetic agent session for a stage: composed proxy + isolated harness config.
 // Shared by `jig check` (no prompt, zero tokens) and `jig run`.
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Factory, type Stage, parseHarness } from "./config.ts";
@@ -20,6 +21,10 @@ export function stageChecks(cfg: Factory, plugins: Map<string, Plugin>, stage: S
     hidden: all.filter((c) => c.visibility === "hidden"),
   };
 }
+
+/** Edge: `<cmd> ...args` → first version-looking token, for agents that do not report one over ACP. */
+const cliVersion = (cmd: string, args: string[]) =>
+  spawnSync(cmd, args, { encoding: "utf8", timeout: 10_000 }).stdout?.match(/\d+\.\d+(\.\d+)?(-[\w.]+)?/)?.[0];
 
 export function upstreamsFor(cfg: Factory, stage: Stage, factoryDir: string): Upstream[] {
   return Object.entries(stage.mcp).map(([name, allow]) => {
@@ -115,5 +120,6 @@ export async function openSession(p: {
     );
   }
   const exposedProxyTools = proxyToolNames(p.checks, p.upstreams);
-  return { conn, sessionId, agentVersion: init?.agentInfo?.version, adapter: a, pin, configOptions, modes, exposedProxyTools };
+  const agentVersion: string | undefined = init?.agentInfo?.version ?? (a.versionArgs ? cliVersion(launch.cmd, a.versionArgs) : undefined);
+  return { conn, sessionId, agentVersion, adapter: a, pin, configOptions, modes, exposedProxyTools };
 }

@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { loadFactory } from "../src/config.ts";
 import type { Check, CheckResult } from "../src/plugins.ts";
 import { loadPlugins } from "../src/plugins.ts";
-import { decidePermission, diffStats, evaluateGates, finalStatus, fingerprint, summarizeTurn, toEvents } from "../src/run.ts";
+import { adapter } from "../src/harness.ts";
+import { decidePermission, diffStats, evaluateGates, finalStatus, fingerprint, isHarnessFailure, summarizeTurn, toEvents } from "../src/run.ts";
 import { TelemetryEvent } from "../src/telemetry.ts";
 import { expandArgs, satisfies } from "../src/util.ts";
 
@@ -81,6 +82,26 @@ describe("turn summary", () => {
       kinds: { read: 1, edit: 1 }, final: { "read:completed": 1, "edit:failed": 1 }, permissions: { "edit:allow": 1 }, used: 100, size: 1000, cost: 10000,
     });
   });
+});
+
+describe("harness adapters", () => {
+  const stage = loadFactory(DEMO, "harness/cursor").cfg.workflow.implement;
+  test("cursor: hermetic config dir, kernel decides every permission, project config ignored", () => {
+    const { launch, home } = adapter("cursor").plan("/h", stage, []);
+    expect(launch.args).toEqual(["--disable-project-configs", "acp"]);
+    expect(launch.env).toEqual({ CURSOR_CONFIG_DIR: "/h/cursor" });
+    expect(launch.modeId).toBe("agent");
+    expect(JSON.parse(home.files[0].content).permissions).toEqual({ allow: [], deny: [] });
+  });
+  test("a harness failure in the reply text becomes a status, not a gate failure", () => {
+    const cls = adapter("cursor").replyStatus!;
+    expect(cls("\n\nUpgrade your plan to continue")).toBe("harness_quota");
+    expect(cls("Fixed the type error in src/index.ts.")).toBeUndefined();
+    expect(isHarnessFailure("harness_quota")).toBe(true);
+    expect(isHarnessFailure("fail_gate")).toBe(false);
+  });
+  test("reply text stays out of turn statistics", () =>
+    expect(summarizeTurn(toEvents({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "secret" } }))).toEqual({ kinds: {}, final: {}, permissions: {}, used: undefined, size: undefined, cost: undefined }));
 });
 
 describe("telemetry schema", () => {

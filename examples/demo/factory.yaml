@@ -43,6 +43,7 @@ experiments:
       claude: { workflow.implement.harness: claude, workflow.implement.options: { model: haiku, effort: low } }
       codex: { workflow.implement.harness: codex, workflow.implement.options: { reasoning_effort: low } }
       antigravity: { workflow.implement.harness: antigravity, workflow.implement.options: { model: gemini-3.8-flash, thought_level: low } }
+      cursor: { workflow.implement.harness: cursor, workflow.implement.options: { model: "composer-2.5[fast=true]" } }
   banned_ablation:
     variants:
       on: {}

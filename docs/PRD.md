@@ -21,7 +21,7 @@ Lauren Tan (poteto, "All Code Is Slop") shows that a **pyramid of checks** works
 
 **Goals**
 - G1. A declarative, maximally configurable factory: every element is a plugin or `identity`.
-- G2. Harness independence: OpenCode v2 (priority), Claude Code, Codex, Antigravity CLI (Gemini CLI's successor). Candidate: Cursor CLI (`agent acp`, section 11.4).
+- G2. Harness independence: OpenCode v2 (priority), Claude Code, Codex, Antigravity CLI (Gemini CLI's successor). Cursor CLI (`agent acp`) has an adapter since 2026-11-28 (sections 11.4–11.5).
 - G3. Measure everything countable, per run, node and session.
 - G4. Experiments (A/B, ablations, shadow) with fair comparison: config fingerprint, same tasks.
 - G5. A lab that replays runs autonomously on other machines, not on the operator's.
@@ -432,7 +432,15 @@ Code: `spike/permissions.ts`. The same policy is rendered natively for each harn
 18. **Defaults for "everything else" differ.** Claude auto-allows read-only commands. Codex lets its sandbox decide anything without a rule and cannot express a wildcard `ask`. Unless the harness asks the kernel, it can't give a single answer. The capability matrix must record this, and `jig check` must report it rather than loosening the policy silently.
 19. **Native denials cannot be counted uniformly from ACP:** `failed`, `failed` with text, no event at all, or `completed`. To measure every decision, render only `deny` natively, as a hard wall, and render everything else as `ask`, so the kernel decides with the same rules and records the rule id (never the command). Where a harness never asks (Codex outside `prompt` rules), decisions are not measurable. That is a known gap in the matrix.
 20. **Codex `agent` mode puts an LLM (Guardian) into the permission path.** That is a second stochastic component outside jig's control. The adapter uses `workspace-write` for stages that edit, which sends approvals to the client.
-21. **Cursor CLI speaks ACP** (`agent acp`, modes `agent`, `plan`, `ask`) and isolates cleanly via `CURSOR_CONFIG_DIR` while keeping the login. It is a candidate fifth harness. Its permission requests carry the command only as formatted title text, so the adapter needs its own extractor.
+21. **Cursor CLI speaks ACP** (`agent acp`, modes `agent`, `plan`, `ask`) and isolates cleanly via `CURSOR_CONFIG_DIR` while keeping the login. It became the fifth harness (section 11.5). Its permission requests carry the command only as formatted title text, so per-command decisions in the kernel need a Cursor-specific extractor.
+
+### 11.5 Cursor adapter (2026-11-28)
+
+- Launch: `cursor-agent --disable-project-configs acp` with `CURSOR_CONFIG_DIR` = the stage home. That home holds a `cli-config.json` with an empty allowlist, `approvalMode: allowlist` and the sandbox off, so every command and edit asks the kernel. Modes: `agent` for stages that edit, `ask` otherwise. Options: `model` (e.g. `composer-2.5[fast=true]`).
+- Cursor sends no `agentInfo` in `initialize`, so the version comes from `cursor-agent --version`, both for the fingerprint and for pins.
+- **Cursor initializes MCP at `session/new` but calls `tools/list` only at the first prompt.** The zero-token dry run therefore confirms the connection and the upstreams, and reports the tool list as deferred.
+- **An exhausted plan comes back as a normal reply with `stopReason: end_turn`** ("Upgrade your plan to continue"). Before the fix, jig spent all `max_rounds` and recorded `fail_gate`, which would count as a variant failure. Fix: an adapter can declare a pure `replyStatus(reply)`. It sees the reply text in memory only and returns a code (`harness_quota`). Harness failures (`harness_*`, `timeout`, `agent_error`, `refusal`) end the stage, and `jig report --by-variant` keeps them out of the comparison in a separate `harness-fail` column.
+- `jig check` passes on Cursor. A full run of the demo is still pending: the account on this machine is on the Free tier and out of quota.
 
 ## 12. Risks
 

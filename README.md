@@ -1,6 +1,6 @@
 # jig
 
-A harness-agnostic software factory for CLI coding agents (OpenCode, Claude Code, Codex, Antigravity). You tune the factory's configuration like an ML algorithm: variants, ablations, harness comparisons, all measured in numbers, never content.
+A harness-agnostic software factory for CLI coding agents (OpenCode, Claude Code, Codex, Antigravity, Cursor). You tune the factory's configuration like an ML algorithm: variants, ablations, harness comparisons, all measured in numbers, never content.
 
 > Status: **PoC** (M1 and part of M2 from the [PRD](docs/PRD.md)). npm package: `jig-cli`, command: `jig`.
 
@@ -44,9 +44,9 @@ bun run jig report --by-variant
 | Stage | Harness | Tools | Gates |
 |---|---|---|---|
 | `plan` | OpenCode | `tracker__get_issue`, `tracker__search_issues` (a Python MCP server; `delete_issue` is never exposed) | sources untouched, `PLAN.md` exists, `require: tracker__get_issue` |
-| `implement` | OpenCode (variants: Claude / Codex / Antigravity) | `check__deterministic_types` (tsc as a tool) | tsc, banned-patterns, a **hidden** result test |
+| `implement` | OpenCode (variants: Claude / Codex / Antigravity / Cursor) | `check__deterministic_types` (tsc as a tool) | tsc, banned-patterns, a **hidden** result test |
 
-Experiments: `harness` (4 harnesses for the implement stage) and `banned_ablation` (`banned=identity`).
+Experiments: `harness` (5 harnesses for the implement stage) and `banned_ablation` (`banned=identity`).
 
 ## Plugins
 

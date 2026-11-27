@@ -22,6 +22,15 @@ export type HarnessAdapter = {
   id: string;
   bin: string;
   hint: string; // shown by `jig check` when the binary is missing
+  /** For agents that do not report agentInfo.version over ACP: `<bin> ...versionArgs` prints it. */
+  versionArgs?: string[];
+  /** false: the agent connects to MCP at session/new but lists tools only on the first prompt. */
+  listsToolsAtSessionNew?: boolean;
+  /**
+   * Pure: classify the agent's reply text for harness-level failures that arrive as a normal
+   * `end_turn` (e.g. an exhausted plan). Read in memory only; only the returned code is recorded.
+   */
+  replyStatus?: (reply: string) => string | undefined;
   /** Pure: how to start the agent and what its isolated home (credentials only) must contain. */
   plan: (home: string, stage: Stage, binDirs: string[]) => { launch: Launch; home: HomeSetup };
 };
@@ -92,6 +101,35 @@ const antigravity: HarnessAdapter = {
   }),
 };
 
+const cursor: HarnessAdapter = {
+  id: "cursor",
+  bin: "cursor-agent",
+  hint: "install Cursor CLI (curl https://cursor.com/install -fsS | bash), `cursor-agent` on PATH",
+  versionArgs: ["--version"], // Cursor sends no agentInfo in ACP initialize
+  listsToolsAtSessionNew: false, // MCP initialize happens at session/new, tools/list only at the first prompt
+  // an exhausted plan comes back as a normal reply with stopReason end_turn
+  replyStatus: (reply) => (/upgrade your plan|usage limit|out of (credits|usage)/i.test(reply) ? "harness_quota" : undefined),
+  plan: (home, stage, dirs) => ({
+    launch: {
+      cmd: which("cursor-agent", [...dirs, join(HOME, ".local/bin")]) ?? "cursor-agent",
+      // ignore the project's .cursor/cli.json: the stage config is the only source of policy
+      args: ["--disable-project-configs", "acp"],
+      // CURSOR_CONFIG_DIR isolates config, rules, MCP and permissions; the login is kept (spike/permissions.ts)
+      env: { CURSOR_CONFIG_DIR: join(home, "cursor") },
+      modeId: canEdit(stage) ? "agent" : "ask",
+    },
+    home: {
+      dirs: [join(home, "cursor")],
+      // empty allowlist and no sandbox: every command and edit asks, and the kernel decides
+      files: [{
+        path: join(home, "cursor/cli-config.json"),
+        content: JSON.stringify({ version: 1, permissions: { allow: [], deny: [] }, approvalMode: "allowlist", sandbox: { mode: "disabled" } }),
+      }],
+      links: [],
+    },
+  }),
+};
+
 /** Edge: create the isolated home. */
 export function materialize(h: HomeSetup) {
   h.dirs.forEach((d) => mkdirSync(d, { recursive: true }));
@@ -99,7 +137,7 @@ export function materialize(h: HomeSetup) {
   h.links.filter((l) => existsSync(l.target) && !existsSync(l.path)).forEach((l) => symlinkSync(l.target, l.path));
 }
 
-export const HARNESSES: Record<string, HarnessAdapter> = { opencode, claude, codex, antigravity };
+export const HARNESSES: Record<string, HarnessAdapter> = { opencode, claude, codex, antigravity, cursor };
 
 export function adapter(id: string): HarnessAdapter {
   const a = HARNESSES[id];

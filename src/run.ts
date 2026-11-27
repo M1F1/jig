@@ -34,7 +34,8 @@ export type AgentEvent =
   | { t: "tool_call"; id: string; kind: string; status: string }
   | { t: "tool_update"; id: string; status: string }
   | { t: "usage"; used?: number; size?: number; cost?: number }
-  | { t: "permission"; key: string };
+  | { t: "permission"; key: string }
+  | { t: "reply"; text: string }; // agent message text: in memory only, never recorded
 
 const inc = (o: Record<string, number>, k: string) => ({ ...o, [k]: (o[k] ?? 0) + 1 });
 
@@ -58,6 +59,7 @@ const stripUndefined = <T extends object>(o: T) => Object.fromEntries(Object.ent
 export function toEvents(u: any): AgentEvent[] {
   if (u?.sessionUpdate === "tool_call") return [{ t: "tool_call", id: u.toolCallId, kind: u.kind ?? "other", status: u.status ?? "pending" }];
   if (u?.sessionUpdate === "tool_call_update" && u.status) return [{ t: "tool_update", id: u.toolCallId, status: u.status }];
+  if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") return [{ t: "reply", text: u.content.text }];
   if (u?.sessionUpdate === "usage_update")
     return [{
       t: "usage",
@@ -67,6 +69,9 @@ export function toEvents(u: any): AgentEvent[] {
     }];
   return [];
 }
+
+/** Stage statuses that mean the harness, not the config, failed: they end the stage and are kept out of comparisons. */
+export const isHarnessFailure = (status: string) => ["timeout", "agent_error", "refusal"].includes(status) || status.startsWith("harness_");
 
 /** Permission policy: allow the stage's tool kinds; calls to jig proxy tools are already allowlisted by the proxy. */
 export function decidePermission(allowKinds: string[], proxyTools: string[], params: any) {
@@ -162,20 +167,23 @@ async function runStage(p: StageInput): Promise<StageResult> {
       .then((x: any) => ({ stop: String(x?.stopReason ?? "unknown"), usage: (x?.usage ?? {}) as Record<string, number> }))
       .catch((e: Error) => ({ stop: /timeout/.test(e.message) ? "timeout" : "agent_error", usage: {} as Record<string, number> }));
     if (r.stop === "timeout") s.conn.notify("session/cancel", { sessionId: s.sessionId });
-    const t = summarizeTurn(log.slice(start));
+    const events = log.slice(start);
+    const reply = events.flatMap((e) => (e.t === "reply" ? [e.text] : [])).join("");
+    const stop = s.adapter.replyStatus?.(reply) ?? r.stop;
+    const t = summarizeTurn(events);
     sink.emit(ctx, {
-      span: "turn", round, ms: Date.now() - tt, stop_reason: r.stop, tool_calls_by_kind: t.kinds, tool_calls_final: t.final, permissions: t.permissions,
+      span: "turn", round, ms: Date.now() - tt, stop_reason: stop, tool_calls_by_kind: t.kinds, tool_calls_final: t.final, permissions: t.permissions,
       ...num("tokens_in", r.usage.inputTokens), ...num("tokens_out", r.usage.outputTokens), ...num("tokens_total", r.usage.totalTokens),
       ...num("tokens_cached_read", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_size", t.size), ...num("cost_micro_usd", t.cost),
     });
-    return { stop: r.stop, tokens: r.usage.totalTokens ?? 0 };
+    return { stop, tokens: r.usage.totalTokens ?? 0 };
   };
 
   // rounds: prompt → gates → feedback, recursively, until done or max_rounds
   const rounds = async (round: number, text: string, warnUsed: boolean, tokens: number): Promise<{ status: string; rounds: number; tokens: number }> => {
     const r = await turn(round, text);
     const total = tokens + r.tokens;
-    if (["timeout", "agent_error", "refusal"].includes(r.stop)) return { status: r.stop, rounds: round, tokens: total };
+    if (isHarnessFailure(r.stop)) return { status: r.stop, rounds: round, tokens: total };
     const results = checks.gates.map((c) => ({ c, r: runCheck(c, wt, dirs) }));
     results.forEach(gate(round));
     const v = evaluateGates(results, round, stage.max_rounds, warnUsed);
