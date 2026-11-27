@@ -71,6 +71,6 @@ Built-in plugins are `tsc`, `banned-patterns` and `command`. Every slot also acc
 - Feedback comes only after a turn; there is no `_session/steering` yet.
 - There is no context guard yet. `context_used` is collected.
 - Reports show means only. Confidence intervals and pairs are planned for M4, and there is no lab yet (M5).
-- Codex enforces permissions through its sandbox mode, not by asking on each call.
+- Permissions are per tool kind (`allow_kinds`). Native per-command rules work in all harnesses (PRD 11.4), but are not rendered from `factory.yaml` yet.
 
 `spike/` holds the scripts from the technical spike. Its results are in the PRD, section 11.

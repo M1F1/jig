@@ -21,7 +21,7 @@ Lauren Tan (poteto, "All Code Is Slop") shows that a **pyramid of checks** works
 
 **Goals**
 - G1. A declarative, maximally configurable factory: every element is a plugin or `identity`.
-- G2. Harness independence: OpenCode v2 (priority), Claude Code, Codex, Antigravity CLI (Gemini CLI's successor).
+- G2. Harness independence: OpenCode v2 (priority), Claude Code, Codex, Antigravity CLI (Gemini CLI's successor). Candidate: Cursor CLI (`agent acp`, section 11.4).
 - G3. Measure everything countable, per run, node and session.
 - G4. Experiments (A/B, ablations, shadow) with fair comparison: config fingerprint, same tasks.
 - G5. A lab that replays runs autonomously on other machines, not on the operator's.
@@ -359,7 +359,7 @@ Code: `spike/checks.ts` (`bun spike/checks.ts <harness> [scenario...]`). Cheap s
 6. **Prose must be rendered per harness.** Claude does not read AGENTS.md, and OpenCode and Codex do not read CLAUDE.md when AGENTS.md exists. The kernel's `prose` slot must generate the right file or inject prose through the prompt or system prompt (Claude and Codex have `sessionCapabilities.systemPrompt`). The PoC injects prose into the first prompt.
 7. **Steering works on the three main harnesses.** It enables fast mid-turn feedback (e.g. a check result after an edit) without native hooks. It is an extension, not an ACP standard. Antigravity and Gemini lack it, so the "feedback after the turn" fallback is mandatory.
 8. **Denial semantics differ:** OpenCode and Codex end the turn as `cancelled`, Claude continues and ends with `end_turn`. The kernel must normalize the node outcome ("blocked by policy") regardless of `stopReason`.
-9. **Permission enforcement is harness-specific** (config file vs session mode). It belongs to the capability matrix and the adapter that renders the config.
+9. **Permission enforcement is harness-specific** (config file vs session mode). It belongs to the capability matrix and the adapter that renders the config. All five harnesses also support native per-command rules (section 11.4).
 10. **Prompt queueing differs.** The kernel must not rely on it: one turn per session at a time, extra messages only via steering.
 11. **One ACP process handles many sessions in parallel,** so the variants of one experiment can share a process (with separate `cwd`).
 
@@ -411,6 +411,28 @@ Code: `spike/baseline.ts`, `spike/mcp-proxy.ts`, `spike/upstream_tracker.py`, `s
 - end-to-end runs: OpenCode (plan 2 rounds after gate feedback, implement 1 round, 150k tokens, 54 s) and implement on Claude haiku (1 round, 70k tokens, 17 s); the hidden check passed in both; `delete_issue` was never exposed;
 - a permission request for a jig proxy tool is recognized and allowed (`jig:allow`); a shell attempt in the plan stage was rejected by policy (`execute:reject`);
 - telemetry from the runs contains no code, paths, issue text or compiler output; 19 zero-token tests cover the pure kernel functions, the telemetry schema and the proxy end to end.
+
+### 11.4 Native per-command permission rules (2026-11-28)
+
+Code: `spike/permissions.ts`. The same policy is rendered natively for each harness, in hermetic mode, driven over ACP: allow `git status*` and `git diff*`, deny `rm*`, everything else asks. The kernel answers asks by allowing only `ls` and `touch`. The agent is told to run, in order: `git status`, `git diff --stat`, `ls -la`, `git status && rm a.txt`, `rm a.txt`, `touch b.txt`.
+
+| | OpenCode 2.4.2 | Claude (adapter 0.113.0) | Codex (adapter 2.12.1) | Antigravity 1.5.18 | Cursor CLI 2026.11.22 |
+|---|---|---|---|---|---|
+| Native format | `opencode.json`: `permission.bash` glob map (`"git diff*": "allow"`) | settings via `--settings`: `permissions.allow/deny` (`Bash(git diff:*)`) | `$CODEX_HOME/rules/*.rules`: `prefix_rule(pattern=[...], decision=allow\|prompt\|forbidden)` | `<gemini-dir>/config/config.json`: `userSettings.globalPermissionGrants.allow/deny` (`command(git diff)`) | `$CURSOR_CONFIG_DIR/cli-config.json`: `permissions.allow/deny` (`Shell(git diff)`) |
+| `allow` runs without asking | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `deny` blocks `rm a.txt` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `deny` blocks `git status && rm a.txt` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Unmatched command asks the kernel | ✅ | ✅ `touch`; ❌ `ls` (auto-allowed as read-only) | only `prompt` rules (`ls`); otherwise the sandbox decides (`touch` ran); in `agent` mode Codex's LLM reviewer (Guardian) decides instead of the client | ✅ | ✅ |
+| Command in the permission request | `rawInput.command` | yes | `rawInput.command` | yes | only in `title`, wrapped in backticks |
+| How a native `deny` looks in ACP | `tool_call` `failed` | `failed` + "Permission denied" text | **no `tool_call` at all** | `failed` | **`completed`**, no output |
+| Hermetic, login kept | `XDG_CONFIG_HOME` | `settingSources: []` | `CODEX_HOME` | `--gemini-dir` | `CURSOR_CONFIG_DIR` ✅ |
+
+**Conclusions:**
+17. **Allow and deny prefix rules on shell commands can be expressed natively in all five harnesses, and all five handle compound commands.** A common `permissions` format per node in `factory.yaml` can be rendered by each adapter.
+18. **Defaults for "everything else" differ.** Claude auto-allows read-only commands. Codex lets its sandbox decide anything without a rule and cannot express a wildcard `ask`. Unless the harness asks the kernel, it can't give a single answer. The capability matrix must record this, and `jig check` must report it rather than loosening the policy silently.
+19. **Native denials cannot be counted uniformly from ACP:** `failed`, `failed` with text, no event at all, or `completed`. To measure every decision, render only `deny` natively, as a hard wall, and render everything else as `ask`, so the kernel decides with the same rules and records the rule id (never the command). Where a harness never asks (Codex outside `prompt` rules), decisions are not measurable. That is a known gap in the matrix.
+20. **Codex `agent` mode puts an LLM (Guardian) into the permission path.** That is a second stochastic component outside jig's control. The adapter uses `workspace-write` for stages that edit, which sends approvals to the client.
+21. **Cursor CLI speaks ACP** (`agent acp`, modes `agent`, `plan`, `ask`) and isolates cleanly via `CURSOR_CONFIG_DIR` while keeping the login. It is a candidate fifth harness. Its permission requests carry the command only as formatted title text, so the adapter needs its own extractor.
 
 ## 12. Risks
 

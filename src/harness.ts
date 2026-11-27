@@ -72,8 +72,10 @@ const codex: HarnessAdapter = {
       cmd: which("codex-acp", dirs) ?? "codex-acp",
       args: [],
       env: { CODEX_HOME: home, NO_BROWSER: "1" },
-      // codex enforces coarsely: a sandbox mode instead of per-call asks
-      modeId: canEdit(stage) ? "agent" : "read-only",
+      // codex decides by sandbox mode + exec-policy rules; only `prompt` rules reach the client.
+      // Not "agent": there approvals go to Codex's own LLM reviewer (Guardian), a second stochastic
+      // component in the permission path (spike/permissions.ts, PRD 11.4).
+      modeId: canEdit(stage) ? "workspace-write" : "read-only",
     },
     // CODEX_HOME with credentials only
     home: { dirs: [home], files: [], links: [{ target: join(HOME, ".codex/auth.json"), path: join(home, "auth.json") }] },
