@@ -18,6 +18,9 @@ const config = {
   jsonReporter: { fileName: reportFile },
   tempDirName: join(out, "stryker-tmp"),
   cleanTempDir: true,
+  // The sandbox lives outside the worktree, and a worktree's node_modules is itself a symlink,
+  // which Stryker does not link into the sandbox. Link the dependencies before each test run.
+  commandRunner: { ...base.commandRunner, command: `ln -sfn ${JSON.stringify(join(cwd, "node_modules"))} node_modules && ${base.commandRunner?.command ?? "bun test"}` },
   thresholds: { ...base.thresholds, break: null },
 };
 writeFileSync(join(out, "stryker.config.json"), JSON.stringify(config));
