@@ -106,7 +106,7 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
       ...Object.entries(stage.options).map(([k, v]) => {
         const o = s.configOptions.find((x) => x.id === k);
         const values = o?.options?.map((x) => x.value) ?? [];
-        return f(`option ${k}=${v}`, !!o && (values.length === 0 || values.includes(v)), o ? `allowed: ${values.slice(0, 8).join(", ")}${values.length > 8 ? ", ..." : ""}` : `harness has no option ${k}`);
+        return f(`option ${k}=${v}`, !!o && (values.length === 0 || values.includes(v)), o ? `allowed: ${values.join(", ")}` : `harness has no option ${k}`);
       }),
       f("proxy: harness connected", ev.some((e) => e.span === "harness_connected")),
       lazy
