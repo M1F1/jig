@@ -10,11 +10,17 @@ import { join } from "node:path";
 
 export type FileDiff = { path: string; oldText: string | null; newText: string | null; added: number; deleted: number };
 export type Waiting = "message" | "approval" | "reason";
+/** A file a stage created (A), modified (M), deleted (D) or renamed (R), with line counts. */
+export type FileChange = { path: string; status: string; added: number; deleted: number };
 
 /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
 export type LiveEvent = { ts?: number } & (
   | { e: "run.start"; run: string; task: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
-  | { e: "stage.start"; stage: string; visit: number; harness: string }
+  | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[] } // tools: what the jig MCP proxy exposes
+  | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
+  // written by the jig MCP proxy (another process): every call the agent made through it
+  | { e: "tool"; src: "proxy"; stage: string; visit: number; server: string; tool: string; status: string; ms: number; bytes: number; findings?: number; calls: number; budget?: number; args?: string; summary?: string }
+  | { e: "upstream"; src: "proxy"; stage: string; visit: number; server: string; status: string; tools_exposed: number; tools_total: number; ms: number }
   | { e: "agent"; stage: string; visit: number; update: any }
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
   | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; status: string; findings: number; text?: string }
@@ -22,7 +28,7 @@ export type LiveEvent = { ts?: number } & (
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer" }
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
   | { e: "answer"; stage: string; approve: boolean; text?: string }
-  | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string }
+  | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string; changes?: FileChange[] }
   | { e: "run.end"; run: string; status: string; ms: number; tokens: number; branch?: string }
 );
 
@@ -42,10 +48,11 @@ export const COMMANDS: { name: string; hint?: string; description: string }[] = 
   { name: "reject", hint: "what should change", description: "Request changes at a human stage" },
   { name: "stop", description: "End the run (worktrees and branches stay)" },
   { name: "status", description: "Where the run is now" },
+  { name: "stats", description: "Tokens, tools and files per stage so far" },
   { name: "help", description: "List the commands" },
 ];
 
-export type Input = Command | { c: "status" } | { c: "help" } | { c: "error"; message: string };
+export type Input = Command | { c: "status" } | { c: "stats" } | { c: "help" } | { c: "error"; message: string };
 
 /** Pure: what a line typed by a person means. Plain text is a message for the agent. */
 export function parseInput(line: string): Input {
@@ -61,6 +68,7 @@ export function parseInput(line: string): Input {
     case "pause":
     case "stop":
     case "status":
+    case "stats":
     case "help":
       return { c: name };
     case "approve":
@@ -137,7 +145,7 @@ const parse = <T>(l: string): T[] => {
 };
 
 /** Follow a file: call `fn` for every complete JSON line, now and as lines are appended. */
-export function follow<T>(file: string, fn: (x: T) => void, opts: { from?: "start" | "end"; everyMs?: number } = {}) {
+export function follow<T>(file: string, fn: (x: T) => void, opts: { from?: "start" | "end"; everyMs?: number; flushOnStop?: boolean } = {}) {
   let offset = opts.from === "end" && existsSync(file) ? statSync(file).size : 0;
   const tick = () => {
     const r = readFrom(file, offset);
@@ -146,7 +154,10 @@ export function follow<T>(file: string, fn: (x: T) => void, opts: { from?: "star
   };
   tick();
   const timer = setInterval(tick, opts.everyMs ?? 150);
-  return () => clearInterval(timer);
+  return () => {
+    clearInterval(timer);
+    if (opts.flushOnStop) tick(); // lines appended since the last tick
+  };
 }
 
 /** The bus of one run: events are appended to live.ndjson, commands are read from inbox.ndjson. */
@@ -156,6 +167,8 @@ export function createLive(runDir: string): Live {
   writeFileSync(inboxFile(runDir), "", { flag: "a" });
   // commands sent before this run started (an old inbox) are not replayed
   const stop = follow<Command>(inboxFile(runDir), (c) => handlers.forEach((h) => h(c)), { from: "end", everyMs: 100 });
+  // events other processes append (the MCP proxy) reach this process's subscribers too
+  const stopForeign = follow<LiveEvent>(liveFile(runDir), (e) => "src" in e && subs.forEach((f) => f(e)), { from: "end", everyMs: 150, flushOnStop: true });
   return {
     emit: (e) => {
       const ev = { ts: Date.now(), ...e } as LiveEvent;
@@ -167,6 +180,7 @@ export function createLive(runDir: string): Live {
     send: (c) => sendCommand(runDir, c),
     close: () => {
       stop();
+      stopForeign();
       subs.clear();
       handlers.clear();
     },

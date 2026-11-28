@@ -3,6 +3,7 @@
 // (state, event) → (state, text).
 import { createInterface } from "node:readline";
 import { COMMANDS, type Command, type LiveEvent, type LiveState, follow, liveFile, parseInput, reduceState, statusLine } from "./live.ts";
+import { type RunStats, emptyStats, k, reduceStats, renderStats, secs, toolsLine } from "./stats.ts";
 
 type Style = { dim: (s: string) => string; bold: (s: string) => string; red: (s: string) => string; green: (s: string) => string; yellow: (s: string) => string; cyan: (s: string) => string };
 const ansi = (code: string) => (s: string) => `\x1b[${code}m${s}\x1b[0m`;
@@ -11,28 +12,42 @@ export const styles = (color: boolean): Style =>
     ? { dim: ansi("2"), bold: ansi("1"), red: ansi("31"), green: ansi("32"), yellow: ansi("33"), cyan: ansi("36") }
     : { dim: (s) => s, bold: (s) => s, red: (s) => s, green: (s) => s, yellow: (s) => s, cyan: (s) => s };
 
-export type View = { live: LiveState; inText: boolean; thought: number; tools: Record<string, string>; plan: string };
-export const emptyView = (): View => ({ live: { stages: {} }, inText: false, thought: 0, tools: {}, plan: "" });
+export type View = { live: LiveState; stats: RunStats; inText: boolean; thought: number; tools: Record<string, string>; plan: string; jigTools: string[] };
+export const emptyView = (): View => ({ live: { stages: {} }, stats: emptyStats(), inText: false, thought: 0, tools: {}, plan: "", jigTools: [] });
 
 const ICON: Record<string, string> = { read: "▸", search: "⌕", edit: "✎", delete: "✗", move: "↦", execute: "$", fetch: "⇣", think: "…", other: "•" };
 const first = (s: string, n: number) => {
   const line = s.trim().split("\n")[0] ?? "";
   return line.length > n ? `${line.slice(0, n - 1)}…` : line;
 };
-const secs = (ms: number) => (ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
-const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+const bytes = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)}kB` : `${n}B`);
 
 /** Pure: one event → the text to print. */
 export function render(v: View, e: LiveEvent, st: Style): [View, string] {
   const live = reduceState(v.live, e);
+  const stats = reduceStats(v.stats, e);
   // leaving streamed agent text: end the line first
   const nl = v.inText && !(e.e === "agent" && e.update?.sessionUpdate === "agent_message_chunk") ? "\n" : "";
-  const out = (s: string, more: Partial<View> = {}): [View, string] => [{ ...v, live, inText: false, ...more }, nl + s];
+  const out = (s: string, more: Partial<View> = {}): [View, string] => [{ ...v, live, stats, inText: false, ...more }, nl + s];
+  const quiet = (more: Partial<View> = {}): [View, string] => [{ ...v, live, stats, ...more }, ""];
   switch (e.e) {
     case "run.start":
       return out(`${st.bold(`jig run ${e.run}`)}  ${st.dim(`${e.variant} · topo ${e.topo} · ${e.stages.map((s) => s.id).join(" → ")}`)}\n${st.dim(`task: ${first(e.task, 100)}`)}\n`);
     case "stage.start":
-      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness} `))}${st.cyan("─".repeat(20))}\n`, { tools: {}, plan: "" });
+      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness} `))}${st.cyan("─".repeat(20))}\n${e.tools?.length ? st.dim(`  jig tools: ${e.tools.join(", ")}\n`) : ""}`, { tools: {}, plan: "", jigTools: e.tools ?? [] });
+    case "turn":
+      return out(st.dim(`  ⏱ round ${e.round}: ${secs(e.ms)} · ${k(e.tokens_total ?? (e.tokens_in ?? 0) + (e.tokens_out ?? 0))} tokens${e.tokens_in || e.tokens_out ? ` (${k(e.tokens_in ?? 0)} in / ${k(e.tokens_out ?? 0)} out)` : ""}${e.context_used ? ` · context ${k(e.context_used)}${e.context_size ? `/${k(e.context_size)}` : ""}` : ""} · ${e.stop}\n`));
+    case "tool": {
+      // a call through the jig MCP proxy: exact tool, status, time, size, findings, budget
+      const name = e.server === "check" ? `check:${e.tool}` : `${e.server}__${e.tool}`;
+      const budget = e.budget !== undefined ? ` · ${Math.min(e.calls, e.budget)}/${e.budget}` : "";
+      if (e.status.startsWith("denied")) return out(`  ${st.red("⛔")} ${name} ${st.red(e.status)}${st.dim(budget)}\n`);
+      const ok = e.status === "ok" && !(e.findings ?? 0);
+      const result = e.server === "check" ? (e.findings ? st.red(`${e.findings} finding(s)`) : e.summary === "error" ? st.yellow("could not run") : st.green("clean")) : e.status === "ok" ? st.green("ok") : st.red(e.status);
+      return out(`  ${ok ? st.cyan("⚙") : st.yellow("⚙")} ${name}${e.args ? st.dim(` ${e.args}`) : ""}  ${result} ${st.dim(`· ${secs(e.ms)} · ${bytes(e.bytes)}${budget}`)}\n`);
+    }
+    case "upstream":
+      return e.status === "ok" ? quiet() : out(`  ${st.red("!")} mcp ${e.server}: ${e.status}\n`);
     case "prompt":
       if (e.why === "task") return out(st.dim(`  → task sent (${k(e.text.length)} chars)\n`));
       return out(`  ${st.yellow("↩")} ${st.dim(e.why === "gates" ? "jig → agent: gate feedback" : e.why === "notes" ? "jig → agent: your notes" : "jig → agent: your message")}  ${st.dim(first(e.text, 80))}\n`);
@@ -40,28 +55,30 @@ export function render(v: View, e: LiveEvent, st: Style): [View, string] {
       const u = e.update ?? {};
       switch (u.sessionUpdate) {
         case "agent_message_chunk":
-          return typeof u.content?.text === "string" ? [{ ...v, live, inText: true, thought: 0 }, `${nl}${v.inText ? "" : "  "}${u.content.text.replaceAll("\n", "\n  ")}`] : [v, ""];
+          return typeof u.content?.text === "string" ? [{ ...v, live, stats, inText: true, thought: 0 }, `${nl}${v.inText ? "" : "  "}${u.content.text.replaceAll("\n", "\n  ")}`] : quiet();
         case "agent_thought_chunk": {
           // thoughts: one dim line per thought, not the stream
-          if (v.thought > 0) return [{ ...v, live, thought: v.thought + 1 }, ""];
+          if (v.thought > 0) return quiet({ thought: v.thought + 1 });
           return out(st.dim(`  💭 ${first(u.content?.text ?? "", 100)}\n`), { thought: 1 });
         }
         case "tool_call": {
           const title = u.title ?? u.kind ?? "tool";
+          // calls to jig's own MCP tools are shown by the proxy, with more detail
+          if (v.jigTools.some((t) => title.includes(t))) return quiet({ tools: { ...v.tools, [u.toolCallId]: title }, thought: 0 });
           return out(`  ${ICON[u.kind ?? "other"] ?? "•"} ${title}\n`, { tools: { ...v.tools, [u.toolCallId]: title }, thought: 0 });
         }
         case "tool_call_update":
-          return u.status === "failed" ? out(`  ${st.red("✗")} ${st.dim(`failed: ${v.tools[u.toolCallId] ?? u.title ?? "tool"}`)}\n`) : [{ ...v, live }, ""];
+          return u.status === "failed" ? out(`  ${st.red("✗")} ${st.dim(`failed: ${v.tools[u.toolCallId] ?? u.title ?? "tool"}`)}\n`) : quiet();
         case "plan": {
           const plan = (u.entries ?? []).map((x: { content: string; status: string }) => `${x.status === "completed" ? "☑" : x.status === "in_progress" ? "▣" : "☐"} ${first(x.content, 40)}`).join("  ");
-          return plan && plan !== v.plan ? out(st.dim(`  ${plan}\n`), { plan }) : [{ ...v, live }, ""];
+          return plan && plan !== v.plan ? out(st.dim(`  ${plan}\n`), { plan }) : quiet();
         }
         default:
-          return [{ ...v, live }, ""];
+          return quiet();
       }
     }
     case "permission":
-      return e.allow ? [{ ...v, live }, ""] : out(`  ${st.red("⛔")} ${e.key}${e.subject ? st.dim(`  ${first(e.subject, 70)}`) : ""}\n`);
+      return e.allow ? quiet() : out(`  ${st.red("⛔")} ${e.key}${e.subject ? st.dim(`  ${first(e.subject, 70)}`) : ""}\n`);
     case "gate": {
       const ok = e.status === "pass" || e.status === "identity";
       const mark = ok ? st.green("✓") : e.status === "error" ? st.yellow("!") : st.red("✗");
@@ -85,11 +102,16 @@ export function render(v: View, e: LiveEvent, st: Style): [View, string] {
       return out(`  ${e.approve ? st.green("✓ approved") : st.yellow("↩ changes requested")}${e.text ? `: ${first(e.text, 80)}` : ""}\n`);
     case "stage.end": {
       const ok = e.status === "pass";
-      const stats = e.rounds ? `· ${e.rounds} round(s) · ${k(e.tokens)} tokens · ${secs(e.ms)}${e.files ? ` · ${e.files} file(s) +${e.added}/-${e.deleted}` : ""}` : `· ${secs(e.ms)}`;
-      return out(`${st.cyan("──")} ${e.stage}: ${ok ? st.green(e.status) : st.red(e.status)} ${st.dim(stats)}${e.next !== "end" ? `  → ${e.next}` : ""}\n`);
+      const line = e.rounds ? `· ${e.rounds} round(s) · ${k(e.tokens)} tokens · ${secs(e.ms)}${e.files ? ` · ${e.files} file(s) +${e.added}/-${e.deleted}` : ""}` : `· ${secs(e.ms)}`;
+      const x = stats.stages.find((s) => s.key === `${e.stage}.${e.visit}`);
+      const tools = x ? toolsLine(x) : "";
+      const files = (e.changes ?? []).map((c) => `${c.status} ${c.path} ${st.green(`+${c.added}`)} ${st.red(`-${c.deleted}`)}`).join(st.dim(", "));
+      return out(`${st.cyan("──")} ${e.stage}: ${ok ? st.green(e.status) : st.red(e.status)} ${st.dim(line)}${e.next !== "end" ? `  → ${e.next}` : ""}\n${tools ? st.dim(`   tools: ${tools}\n`) : ""}${files ? `   ${st.dim("files:")} ${files}\n` : ""}`);
     }
     case "run.end":
-      return out(`\n${st.bold(`■ ${e.status === "pass" ? st.green(e.status) : st.red(e.status)}`)} ${st.dim(`· ${secs(e.ms)} · ${k(e.tokens)} tokens`)}${e.branch ? `\n  result: branch ${e.branch}  (git merge ${e.branch})` : ""}\n`);
+      return out(`\n${st.bold(`■ ${e.status === "pass" ? st.green(e.status) : st.red(e.status)}`)} ${st.dim(`· ${secs(e.ms)} · ${k(e.tokens)} tokens`)}\n\n${renderStats(stats).replace(/^/gm, "  ")}`);
+    default:
+      return quiet();
   }
 }
 
@@ -121,6 +143,7 @@ export function watch(p: { runDir: string; send?: (c: Command) => void; input: b
       if (i.c === "error") return process.stdout.write(st.red(`  ${i.message}\n`));
       if (i.c === "help") return process.stdout.write(helpText());
       if (i.c === "status") return process.stdout.write(`  ${statusLine(view.live)}\n`);
+      if (i.c === "stats") return process.stdout.write(renderStats(view.stats).replace(/^/gm, "  "));
       p.send!(i);
     });
   });

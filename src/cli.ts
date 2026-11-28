@@ -16,6 +16,7 @@ import { readEvents } from "./telemetry.ts";
 import { serveAcp } from "./acp.ts";
 import { type Live, latestRun, parseInput, readLive, reduceState, sendCommand, statusLine } from "./live.ts";
 import { JIG_HOME, JIG_ROOT } from "./util.ts";
+import { renderStats, statsMarkdown, statsOf } from "./stats.ts";
 import { helpText, watch } from "./watch.ts";
 
 const HELP = `jig — software factory for CLI coding agents (ACP + MCP), tuned like an ML experiment
@@ -34,6 +35,7 @@ usage:
 watch and steer a run (the same commands in the terminal and in an editor):
   jig watch [run | last]                                   live view; what you type goes to the agent
   jig steer <run | last> "<message | /command>"            from another terminal or an agent
+  jig stats [run | last] [--json | --md]                   tokens, time, tools and files per agent (stage visit)
   jig acp <factory.yaml> [--variant exp/name]              jig as an ACP agent for Zed, JetBrains, ...
   commands: a plain message (mid-turn where the harness supports it), !message or /interrupt <message>,
             /pause, /approve [note], /reject <what should change>, /stop, /status, /help
@@ -80,6 +82,7 @@ const { values: o, positionals: pos } = parseArgs({
     preset: { type: "string", default: "typescript" },
     json: { type: "boolean", default: false },
     mermaid: { type: "boolean", default: false },
+    md: { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
     watch: { type: "boolean", default: false },
     url: { type: "string" },
@@ -311,6 +314,7 @@ function steer(run: string, line: string) {
   const i = parseInput(line);
   if (i.c === "help") return console.log(helpText());
   if (i.c === "status") return console.log(statusLine(state));
+  if (i.c === "stats") return process.stdout.write(renderStats(statsOf(readLive(dir))));
   if (i.c === "error") fail(i.message);
   if (state.ended) fail(`run ${run} ended (${state.ended})`);
   sendCommand(dir, i as never);
@@ -343,6 +347,10 @@ else if (cmd === "watch") {
   const run = pickRun(pos[1]);
   await watch({ runDir: runDir(run), send: (c) => sendCommand(runDir(run), c), input: !!process.stdin.isTTY, color: !!process.stdout.isTTY });
   process.exit(0);
+} else if (cmd === "stats") {
+  const s = statsOf(readLive(runDir(pickRun(pos[1]))));
+  if (o.json) console.log(JSON.stringify(s, null, 2));
+  else process.stdout.write(o.md ? statsMarkdown(s) : renderStats(s));
 } else if (cmd === "steer") steer(pickRun(pos[1]), pos.slice(2).join(" ") || fail("missing <message | /command>"));
 else if (cmd === "acp") {
   const version = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;

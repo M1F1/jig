@@ -128,7 +128,30 @@ jig acp factory.yaml                                      # jig as an ACP agent 
 | `/pause` | cancels the turn and waits for your message |
 | `/approve [note]`, `/reject <what should change>` | answers a `harness: human` stage |
 | `/stop` | ends the run; worktrees and branches stay |
-| `/status`, `/help` | |
+| `/status`, `/stats`, `/help` | where the run is; tokens, time, tools and files so far |
+
+**What you see.** For each stage:
+- the agent's thoughts, edits and commands;
+- every call through jig's MCP proxy, with the exact tool, arguments, status, time, response size, findings and budget left (`⚙ tracker__get_issue {"key":"ENG-1"}  ok · 0.0s · 253B`);
+- tokens per round (in / out / cached), context fill and the stop reason;
+- the files the stage created or changed.
+
+When the run ends, and at any time with `jig stats [run|last]` (`--json`, `--md`), you get a summary per agent instance (stage visit):
+
+```
+stage      harness   status  rounds  time   tokens                                 files
+plan       opencode  pass    1       21.4s  69k (7.2k in / 329 out / 61k cached)   1 +6/-0
+implement  opencode  pass    1       26.3s  71k (10k in / 639 out / 60k cached)    1 +1/-1
+total                pass    2       47.8s  140k (18k in / 968 out / 121k cached)  2
+
+tools
+  plan.1: read×4 other×2 edit×1 · jig: tracker__get_issue×1 · gates 2 pass / 0 fail · context 10k/200k
+  implement.1: execute×5 read×4 edit×1 other×1 · jig: check:deterministic_types×1/5 · gates 3 pass / 0 fail
+
+files
+  A PLAN.md  +6 -0  (plan.1)
+  M src/index.ts  +1 -1  (implement.1)
+```
 
 **Editor.** In Zed, add jig as a custom agent server, e.g. in `settings.json`:
 

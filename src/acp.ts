@@ -12,11 +12,12 @@ import { loadFactory } from "./config.ts";
 import { COMMANDS, type Live, type LiveEvent, type LiveState, parseInput, reduceState, statusLine } from "./live.ts";
 import { createPeer, lineReader } from "./rpc.ts";
 import { runWorkflow } from "./run.ts";
+import { type RunStats, emptyStats, reduceStats, statsMarkdown, toolsLine } from "./stats.ts";
 import { helpText } from "./watch.ts";
 
 type PlanEntry = { content: string; priority: "high" | "medium" | "low"; status: "pending" | "in_progress" | "completed" };
-export type MapState = { stages: { id: string; status: string }[]; current?: string; agentPlan: PlanEntry[]; n: number };
-export const emptyMap = (): MapState => ({ stages: [], agentPlan: [], n: 0 });
+export type MapState = { stages: { id: string; status: string }[]; current?: string; agentPlan: PlanEntry[]; n: number; stats: RunStats };
+export const emptyMap = (): MapState => ({ stages: [], agentPlan: [], n: 0, stats: emptyStats() });
 
 const text = (t: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } });
 const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
@@ -40,10 +41,11 @@ const setStage = (m: MapState, id: string, status: string): MapState => ({ ...m,
 const DROPPED = new Set(["available_commands_update", "current_mode_update", "config_option_update", "user_message_chunk", "session_info_update"]);
 
 /** Pure: a live event → the session/update notifications for the editor. */
-export function toUpdates(m: MapState, e: LiveEvent): [MapState, unknown[]] {
+export function toUpdates(m0: MapState, e: LiveEvent): [MapState, unknown[]] {
+  const m = { ...m0, stats: reduceStats(m0.stats, e) };
   switch (e.e) {
     case "run.start": {
-      const next = { ...emptyMap(), stages: e.stages.map((s) => ({ id: s.id, status: "pending" })) };
+      const next = { ...emptyMap(), stats: m.stats, stages: e.stages.map((s) => ({ id: s.id, status: "pending" })) };
       return [next, [text(`**jig** run \`${e.run}\` · ${e.variant} · topo \`${e.topo}\`\n`), planUpdate(next)]];
     }
     case "stage.start": {
@@ -83,6 +85,13 @@ export function toUpdates(m: MapState, e: LiveEvent): [MapState, unknown[]] {
         sessionUpdate: "tool_call", toolCallId: `jig/${e.stage}.${e.visit}/rule/${m.n}`, title: `rejected by the stage's rules: ${e.key}${e.subject ? ` (${e.subject.slice(0, 80)})` : ""}`,
         kind: "other", status: "failed",
       }]];
+    case "tool": {
+      // the editor already shows the harness's own tool call; jig adds what only the proxy knows
+      if (e.status === "ok" && !e.findings) return [m, []];
+      const name = e.server === "check" ? `check:${e.tool}` : `${e.server}__${e.tool}`;
+      const why = e.status.startsWith("denied") ? `${e.status}${e.budget !== undefined ? ` (budget ${e.budget})` : ""}` : e.findings ? `${e.findings} finding(s)` : e.status;
+      return [{ ...m, n: m.n + 1 }, [{ sessionUpdate: "tool_call", toolCallId: `jig/${e.stage}.${e.visit}/mcp/${m.n}`, title: `jig ${name}: ${why}`, kind: "other", status: "failed" }]];
+    }
     case "steer":
       return [m, [text(`\n> ✉ ${e.via === "injected" ? "delivered to the agent now" : e.via === "queued" ? "the agent gets it after this turn" : "continuing with your message"}\n\n`)]];
     case "answer":
@@ -90,10 +99,13 @@ export function toUpdates(m: MapState, e: LiveEvent): [MapState, unknown[]] {
     case "stage.end": {
       const next = { ...setStage(m, e.stage, e.status), agentPlan: [] };
       const diff = e.files ? ` · ${e.files} file(s) +${e.added}/-${e.deleted}` : "";
-      return [next, [text(`\n\n**${e.stage}: ${e.status}** · ${e.rounds} round(s) · ${k(e.tokens)} tokens${diff}${e.next !== "end" ? ` → ${e.next}` : ""}\n`), planUpdate(next)]];
+      const x = m.stats.stages.find((s) => s.key === `${e.stage}.${e.visit}`);
+      const tools = x && toolsLine(x) ? `\n\ntools: ${toolsLine(x)}` : "";
+      const files = (e.changes ?? []).length ? `\n\nfiles: ${(e.changes ?? []).map((c) => `\`${c.status} ${c.path}\` +${c.added}/−${c.deleted}`).join(", ")}` : "";
+      return [next, [text(`\n\n**${e.stage}: ${e.status}** · ${e.rounds} round(s) · ${k(e.tokens)} tokens · ${Math.round(e.ms / 1000)}s${diff}${e.next !== "end" ? ` → ${e.next}` : ""}${tools}${files}\n`), planUpdate(next)]];
     }
     case "run.end":
-      return [{ ...m, current: undefined }, [text(`\n\n---\n**${e.status}** · ${Math.round(e.ms / 1000)}s · ${k(e.tokens)} tokens${e.branch ? `\n\nResult on branch \`${e.branch}\`: \`git merge ${e.branch}\`` : ""}\n`)]];
+      return [{ ...m, current: undefined }, [text(`\n\n---\n**${e.status}** · ${Math.round(e.ms / 1000)}s · ${k(e.tokens)} tokens\n\n${statsMarkdown(m.stats)}${e.branch ? `\n\`git merge ${e.branch}\`` : ""}\n`)]];
     default:
       return [m, []];
   }
@@ -175,6 +187,7 @@ export function serveAcp(p: { factory: string; variant: string; version: string 
     if (input.c === "help") return say(s, helpText()), { stopReason: "end_turn" };
     if (input.c === "status") return say(s, s.live ? statusLine(s.state) : "No run yet: your first message is the task."), { stopReason: "end_turn" };
     if (input.c === "error") return say(s, input.message), { stopReason: "end_turn" };
+    if (input.c === "stats") return say(s, `\n${statsMarkdown(s.map.stats)}`), { stopReason: "end_turn" };
     if (!s.live) {
       if (input.c !== "steer") return say(s, "No run is active: write the task to start one."), { stopReason: "end_turn" };
       s.state = { stages: {} };

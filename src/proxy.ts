@@ -4,10 +4,12 @@
 // - enforces per-tool budgets
 // - resolves secret refs itself, so secret values never reach the agent's environment
 // - records numbers only: server, tool, status, ms, response bytes, findings
+// - and, for the person watching the run, the same calls with a short argument summary in the run's
+//   local live log (live.ndjson: never telemetry)
 //
 // Started by the harness as: bun src/proxy.ts   (JIG_PROXY_CONFIG=<path to json>)
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { type Check, render, runCheck } from "./plugins.ts";
 import { type Rpc, type RpcMessage, lineReader, parseMessage, spawnRpc } from "./rpc.ts";
 import { type Ctx, type EventBody, createSink } from "./telemetry.ts";
@@ -22,6 +24,13 @@ export type ProxyConfig = {
   checks: Check[];
   budget: Record<string, number>;
   report?: string; // dry run: per-upstream status (with tool names) is written here, not to telemetry
+  live?: string; // the run's live log (local only), for jig watch and editors
+};
+
+/** Pure: a short, single-line summary of tool arguments for the live view. */
+export const argsSummary = (args: unknown) => {
+  const s = args && typeof args === "object" && Object.keys(args).length ? JSON.stringify(args) : "";
+  return s.length > 120 ? `${s.slice(0, 119)}…` : s;
 };
 
 type Tool = { name: string; description?: string; inputSchema: unknown };
@@ -99,12 +108,32 @@ const textResult = (text: string, isError = false) => ({ result: { content: [{ t
 export function startProxy(cfg: ProxyConfig) {
   const sink = createSink(cfg.telemetry, "proxy");
   const emit = (b: EventBody) => sink.emit(cfg.ctx, b);
+  const at = { stage: cfg.ctx.stage ?? "-", visit: cfg.ctx.visit ?? 1 };
+  const live = (e: Record<string, unknown>) => {
+    if (!cfg.live) return;
+    try {
+      appendFileSync(cfg.live, `${JSON.stringify({ ts: Date.now(), ...e, ...at, src: "proxy" })}\n`);
+    } catch {
+      // the live view is best effort; the agent's tool call must not fail because of it
+    }
+  };
   const calls = new Map<string, number>(); // the only mutable state: per-tool call counts for budgets
+  const record = (b: Extract<EventBody, { span: "tool" }>, extra: { args?: string; summary?: string } = {}) => {
+    emit(b);
+    const name = `${b.server}__${b.tool}`;
+    live({
+      e: "tool", server: b.server, tool: b.tool, status: b.status, ms: b.ms, bytes: b.bytes, ...(b.findings !== undefined ? { findings: b.findings } : {}),
+      calls: calls.get(name) ?? 0, ...(cfg.budget[name] !== undefined ? { budget: cfg.budget[name] } : {}), ...extra,
+    });
+  };
   let composed: Promise<{ tools: Tool[]; routes: Map<string, Route>; rpcs: Rpc[] }> | null = null;
 
   const compose = async (protocolVersion: string) => {
     const ups = await Promise.all(cfg.upstreams.map((u) => composeUpstream(u, protocolVersion)));
-    ups.forEach((u) => emit(u.event));
+    ups.forEach((u) => {
+      emit(u.event);
+      if (u.event.span === "upstream") live({ e: "upstream", server: u.event.server, status: u.event.status, tools_exposed: u.event.tools_exposed, tools_total: u.event.tools_total, ms: u.event.ms });
+    });
     if (cfg.report) writeFileSync(cfg.report, JSON.stringify(ups.map((u) => u.report)));
     const checks = cfg.checks.map(checkTool);
     return {
@@ -118,7 +147,7 @@ export function startProxy(cfg: ProxyConfig) {
     const t0 = Date.now();
     const r = runCheck(c, cfg.cwd, cfg.binDirs);
     const text = r.status === "pass" ? `${c.slot}: no findings.` : r.status === "error" ? `${c.slot}: check could not run.` : render(c, r);
-    emit({ span: "tool", server, tool, status: r.status === "error" ? "tool_error" : "ok", ms: Date.now() - t0, bytes: text.length, findings: r.findings });
+    record({ span: "tool", server, tool, status: r.status === "error" ? "tool_error" : "ok", ms: Date.now() - t0, bytes: text.length, findings: r.findings }, { summary: `${r.status}` });
     return textResult(text);
   };
 
@@ -126,10 +155,10 @@ export function startProxy(cfg: ProxyConfig) {
     const t0 = Date.now();
     try {
       const result = await route.rpc.request<{ isError?: boolean }>("tools/call", { name: route.tool, arguments: args ?? {} }, 120_000);
-      emit({ span: "tool", server, tool, status: result?.isError ? "tool_error" : "ok", ms: Date.now() - t0, bytes: JSON.stringify(result ?? {}).length });
+      record({ span: "tool", server, tool, status: result?.isError ? "tool_error" : "ok", ms: Date.now() - t0, bytes: JSON.stringify(result ?? {}).length }, { args: argsSummary(args) });
       return { result };
     } catch (e) {
-      emit({ span: "tool", server, tool, status: "error", ms: Date.now() - t0, bytes: 0 });
+      record({ span: "tool", server, tool, status: "error", ms: Date.now() - t0, bytes: 0 }, { args: argsSummary(args) });
       return { error: { code: -32603, message: (e as Error).message } };
     }
   };
@@ -138,13 +167,13 @@ export function startProxy(cfg: ProxyConfig) {
     const { server, tool } = splitName(name);
     const route = (await composed)?.routes.get(name);
     if (!route) {
-      emit({ span: "tool", server, tool, status: "denied_not_exposed", ms: 0, bytes: 0 });
+      record({ span: "tool", server, tool, status: "denied_not_exposed", ms: 0, bytes: 0 });
       return { error: { code: -32602, message: "tool not available in this stage" } };
     }
     const n = (calls.get(name) ?? 0) + 1;
     calls.set(name, n);
     if (cfg.budget[name] !== undefined && n > cfg.budget[name]) {
-      emit({ span: "tool", server, tool, status: "denied_budget", ms: 0, bytes: 0 });
+      record({ span: "tool", server, tool, status: "denied_budget", ms: 0, bytes: 0 });
       return textResult(`Budget for ${name} is exhausted in this stage.`, true);
     }
     return route.kind === "check" ? callCheck(route.check, server, tool) : callUpstream(route, args, server, tool);

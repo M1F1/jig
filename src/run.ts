@@ -8,7 +8,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Loaded, type Stage, isHumanStage, isIdentityStage, nextStage, parseHarness, topology } from "./config.ts";
-import { type FileDiff, type Live, createLive, lineCounts } from "./live.ts";
+import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
@@ -210,6 +210,22 @@ function changes(repo: string, from: string, to: string): FileDiff[] {
   });
 }
 
+/** What a stage produced: paths with status and line counts (local only: the live log, never telemetry). */
+export function fileChanges(repo: string, from: string, to: string): FileChange[] {
+  if (from === to) return [];
+  const status = new Map(git(repo, ["diff", "--name-status", "-M", from, to]).split("\n").filter(Boolean).map((l) => {
+    const [s, ...paths] = l.split("\t");
+    return [paths[paths.length - 1], s[0]] as const;
+  }));
+  return git(repo, ["diff", "--numstat", "-M", from, to]).split("\n").filter(Boolean).map((l) => {
+    const [a, d, ...rest] = l.split("\t");
+    const raw = rest.join("\t");
+    // renames come as "old => new" or "dir/{old => new}"
+    const path = raw.includes(" => ") ? raw.replace(/\{[^}]* => ([^}]*)\}/, "$1").replace(/^.* => /, "").replace("//", "/") : raw;
+    return { path, status: status.get(path) ?? "M", added: a === "-" ? 0 : Number(a), deleted: d === "-" ? 0 : Number(d) };
+  });
+}
+
 /** A human stage: show the previous stage's changes and wait for approve or reject. */
 async function humanStage(p: StageInput, ctx: Ctx): Promise<StageResult> {
   const { id, human } = p;
@@ -280,7 +296,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const log: AgentEvent[] = []; // append-only, in memory
 
   const s = await openSession({
-    stage, checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true,
+    stage, checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir),
     handlers: {
       notification: (method, params) => {
         if (method !== "session/update") return;
@@ -300,7 +316,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
     },
   });
   sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}) });
-  live.emit({ e: "stage.start", ...at, harness });
+  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools });
   const gate = emitGate(sink, ctx, live, at);
   let contextStart: number | undefined; // first turn's starting context, for the guard
 
@@ -390,6 +406,11 @@ async function runStage(p: StageInput): Promise<StageResult> {
       ...num("tokens_cached_read", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_start", t.start),
       ...num("context_size", t.size), ...num("cost_micro_usd", t.cost),
     });
+    live.emit({
+      e: "turn", ...at, round, ms: Date.now() - tt, stop,
+      ...num("tokens_in", r.usage.inputTokens), ...num("tokens_out", r.usage.outputTokens), ...num("tokens_total", r.usage.totalTokens),
+      ...num("tokens_cached", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_size", t.size), ...num("cost", t.cost),
+    });
     return { stop, tokens: r.usage.totalTokens ?? 0 };
   };
 
@@ -458,7 +479,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
     span: "stage.end", status, rounds: g.rounds, ms, tokens_total: g.tokens, files_changed: d.files, lines_added: d.added, lines_deleted: d.deleted, context, next,
     ...(human.stage ? { interventions: human.stage } : {}),
   });
-  live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch });
+  live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch, changes: fileChanges(wt, p.base, head) });
   return { id, visit: p.visit, status, rounds: g.rounds, tokens: g.tokens, ms, sha: head, branch, worktree: wt, context, next };
 }
 
