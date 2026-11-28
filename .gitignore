@@ -4,3 +4,5 @@ spike/node_modules/
 spike/runs/
 *.log
 .DS_Store
+__pycache__/
+*.pyc
