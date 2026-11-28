@@ -394,7 +394,15 @@ async function runStage(p: StageInput): Promise<StageResult> {
   /** After a pause: the message to continue with, or null when the run was stopped. */
   const afterPause = async (): Promise<string | null> => {
     paused = false;
-    const text = resumeWith ?? (await new Promise<string | null>((res) => ((wake = res), live.emit({ e: "waiting", stage: id, for: "message" }))));
+    let text: string | null;
+    if (resumeWith === undefined) {
+      text = await new Promise<string | null>((res) => {
+        wake = res;
+        live.emit({ e: "waiting", stage: id, for: "message" });
+      });
+    } else {
+      text = resumeWith;
+    }
     resumeWith = undefined;
     return human.stopped ? null : text;
   };

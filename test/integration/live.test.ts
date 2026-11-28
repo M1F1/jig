@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
 import { resolveFactory } from "../../src/config.ts";
-import { type Command, type Live, type LiveEvent, } from "../../src/live.ts";
+import type { Command, Live, LiveEvent } from "../../src/live.ts";
 import { TELEMETRY, runWorkflow } from "../../src/run.ts";
 import { readEvents } from "../../src/telemetry.ts";
 import { git } from "../../src/util.ts";
@@ -39,7 +39,11 @@ async function scripted(l: ReturnType<typeof factory>, task: string, on: (e: Liv
   const events: LiveEvent[] = [];
   const r = await runWorkflow({
     l, project: repo(), task, quiet: true,
-    attach: (live: Live) => live.subscribe((e) => (events.push(e), on(e, live.send))),
+    attach: (live: Live) =>
+      live.subscribe((e) => {
+        events.push(e);
+        on(e, live.send);
+      }),
   });
   const notes = (stage: string) => readFileSync(join(r.stages.find((s) => s.id === stage)!.worktree, "NOTES.md"), "utf8");
   return { r, events, notes, telemetry: readEvents(TELEMETRY).filter((e) => e.run === r.run) };

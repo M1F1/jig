@@ -183,8 +183,14 @@ export function createLive(runDir: string): Live {
       appendFileSync(liveFile(runDir), `${JSON.stringify(ev)}\n`);
       subs.forEach((f) => f(ev));
     },
-    subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)),
-    onCommand: (fn) => (handlers.add(fn), () => handlers.delete(fn)),
+    subscribe: (fn) => {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    },
+    onCommand: (fn) => {
+      handlers.add(fn);
+      return () => handlers.delete(fn);
+    },
     send: (c) => sendCommand(runDir, c),
     close: () => {
       stop();
