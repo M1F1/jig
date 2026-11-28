@@ -444,7 +444,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
     live.emit({
       e: "turn", ...at, round, ms: Date.now() - tt, stop,
       ...num("tokens_in", r.usage.inputTokens), ...num("tokens_out", r.usage.outputTokens), ...num("tokens_total", r.usage.totalTokens),
-      ...num("tokens_cached", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_size", t.size), ...num("cost", t.cost),
+      ...num("tokens_cached", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_size", t.size), ...(typeof t.cost === "number" ? { cost: t.cost / 1e6 } : {}), // live: USD; telemetry: micro-USD
     });
     return { stop, tokens: r.usage.totalTokens ?? 0 };
   };

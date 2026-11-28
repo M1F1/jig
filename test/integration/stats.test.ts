@@ -53,6 +53,10 @@ describe("stats from a real run (scripted agent)", () => {
     expect(events.find((e) => e.e === "stage.start")).toMatchObject({ tools: ["check__policy_notes"], model: "fake-small", model_name: "Fake Small" });
     expect(s.stages[0]).toMatchObject({ model: "fake-small", model_name: "Fake Small" });
     expect(renderStats(s)).toContain("fake-small");
+    // cost: USD in the live log and stats, micro-USD in telemetry
+    expect(s.stages[0].cost).toBe(0.0123);
+    expect(renderStats(s)).toContain("cost $0.0123");
+    expect(readEvents(TELEMETRY).find((e) => e.run === r.run && e.span === "turn")).toMatchObject({ cost_micro_usd: 12300 });
     // the environment: in full next to the run, as identifiers in telemetry
     const env = JSON.parse(require("node:fs").readFileSync(join(process.env.JIG_HOME!, "runs", r.run, "env.json"), "utf8"));
     expect(env).toMatchObject({ os: process.platform, arch: process.arch, bun: Bun.version, harnesses: { fake: expect.any(String) }, tools: { git: expect.stringMatching(/^\d/) } });

@@ -47,7 +47,7 @@ Common fields:
 | `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
 | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
 | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
-| `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` | an agent turn ended |
+| `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it) | an agent turn ended |
 | `tool` | `src: "proxy"`, `stage`, `visit`, `server`, `tool`, `status`, `ms`, `bytes`, `findings?`, `calls`, `budget?`, `args?`, `summary?` | the agent called a tool through jig's MCP proxy. `server: "check"` means a check exposed as a tool |
 | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
 | `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `status`, `findings`, `text?` (the feedback, on failure) | a check ran |

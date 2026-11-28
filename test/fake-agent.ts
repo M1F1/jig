@@ -96,6 +96,7 @@ const peer = createPeer((l) => process.stdout.write(l), {
       const work = text.includes("SLOW") ? 200 : text.includes("BRIEF") ? 30 : 0; // × 50 ms, until cancelled
       for (let i = 0; i < work && !cancelled; i++) await Bun.sleep(50);
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: cancelled ? "Stopped." : "Done." } });
+      update({ sessionUpdate: "usage_update", used: 1000, size: 200000, cost: { amount: 0.0123, currency: "USD" } }); // cumulative, in USD, as Claude Code reports it
       return { stopReason: cancelled ? "cancelled" : "end_turn", usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10 } };
     }
     throw new Error(`Method not found: ${method}`);
