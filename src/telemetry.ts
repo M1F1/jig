@@ -16,15 +16,17 @@ const base = {
   run: Id,
   variant: Id,
   fp: Id,
+  topo: Id.optional(), // topology id: runs with the same topo are comparable across bindings
   task: Id,
   source: z.enum(["kernel", "proxy"]),
   stage: Id.optional(),
   harness: Id.optional(),
+  visit: N.optional(), // n-th entry into the stage (graph loops); absent = 1
 };
 
 export const TelemetryEvent = z.discriminatedUnion("span", [
   z.object({ ...base, span: z.literal("run.start"), stages_total: N }).strict(),
-  z.object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N }).strict(),
+  z.object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional() }).strict(),
   z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional() }).strict(),
   z
     .object({
@@ -37,6 +39,8 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       files_changed: N,
       lines_added: N,
       lines_deleted: N,
+      context: z.enum(["ok", "polluted", "unknown"]).optional(), // context guard verdict
+      next: Id.optional(), // the stage the graph goes to next, or "end"
     })
     .strict(),
   z
@@ -54,6 +58,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       tokens_total: N.optional(),
       tokens_cached_read: N.optional(),
       context_used: N.optional(),
+      context_start: N.optional(), // first context size reported in the turn: the guard's signal
       context_size: N.optional(),
       cost_micro_usd: N.optional(),
     })
@@ -92,7 +97,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
 ]);
 export type TelemetryEvent = z.infer<typeof TelemetryEvent>;
 
-export type Ctx = { run: string; variant: string; fp: string; task: string; stage?: string; harness?: string };
+export type Ctx = { run: string; variant: string; fp: string; topo?: string; task: string; stage?: string; harness?: string; visit?: number };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 export type EventBody = DistributiveOmit<TelemetryEvent, keyof Ctx | "v" | "ts" | "source">;

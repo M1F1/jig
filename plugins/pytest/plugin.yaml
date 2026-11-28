@@ -1,0 +1,17 @@
+id: pytest
+version: 1
+kind: check
+description: Python tests with pytest (one finding per failed or errored test, from the JUnit report). Exit code 5 (no tests) fails.
+determinism: deterministic
+requires:
+  - { bin: pytest, version: ">=7", hint: "uv add --dev pytest" }
+run:
+  # no .pytest_cache or __pycache__ in the worktree; the report goes to {out}
+  cmd: [pytest, -q, -p, no:cacheprovider, --tb=short, --no-header, "--junitxml={out}/junit.xml", "--rootdir={cwd}", "{params.args}", "{params.paths}"]
+  timeout_ms: 600000
+output: { format: junit, file: "{out}/junit.xml" }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }
+params:
+  paths: { type: "string[]", default: [] } # empty = pytest's own discovery (testpaths)
+  args: { type: "string[]", default: [] }  # e.g. ["-m", "not slow"]

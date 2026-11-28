@@ -14,15 +14,19 @@ export function reportRuns(ev: TelemetryEvent[], runs: string[]) {
     const r = ev.filter((e) => e.run === run);
     const end = of(r, "run.end")[0];
     const head = r[0];
-    console.log(`\nrun ${run}  variant=${head.variant} fp=${head.fp} task=${head.task}  ${end ? `${end.status} ${(end.ms / 1000).toFixed(1)}s tokens=${short(end.tokens_total)}` : "(no end)"}`);
+    console.log(`\nrun ${run}  variant=${head.variant} topo=${head.topo ?? "-"} fp=${head.fp} task=${head.task}  ${end ? `${end.status} ${(end.ms / 1000).toFixed(1)}s tokens=${short(end.tokens_total)}` : "(no end)"}`);
     for (const st of of(r, "stage.end")) {
-      const s = r.filter((e) => e.stage === st.stage);
+      const s = r.filter((e) => e.stage === st.stage && (e.visit ?? 1) === (st.visit ?? 1));
       const turns = of(s, "turn");
       const kinds = turns.reduce((a, t) => add(a, t.tool_calls_by_kind), {} as Record<string, number>);
       const perms = turns.reduce((a, t) => add(a, t.permissions), {} as Record<string, number>);
       const tools = of(s, "tool").reduce((a, t) => add(a, { [`${t.server}__${t.tool}:${t.status}`]: 1 }), {} as Record<string, number>);
-      const ctx = turns.find((t) => t.context_used)?.context_used;
-      console.log(`  ${st.stage} [${st.harness}] ${st.status}  rounds=${st.rounds} tokens=${short(st.tokens_total)} ${(st.ms / 1000).toFixed(1)}s  diff=${st.files_changed}f +${st.lines_added}/-${st.lines_deleted}${ctx ? ` context@turn1=${short(ctx)}` : ""}`);
+      const ctx = turns.find((t) => t.round === 1)?.context_start;
+      const name = (st.visit ?? 1) > 1 ? `${st.stage}.${st.visit}` : st.stage;
+      console.log(
+        `  ${name} [${st.harness}] ${st.status}  rounds=${st.rounds} tokens=${short(st.tokens_total)} ${(st.ms / 1000).toFixed(1)}s  diff=${st.files_changed}f +${st.lines_added}/-${st.lines_deleted}` +
+          `${ctx ? ` context@start=${short(ctx)}` : ""}${st.context && st.context !== "unknown" ? ` (${st.context})` : ""}${st.next && st.next !== "end" ? ` → ${st.next}` : ""}`,
+      );
       if (Object.keys(kinds).length) console.log(`    agent tools  ${sum(kinds)}`);
       if (Object.keys(perms).length) console.log(`    permissions  ${sum(perms)}`);
       if (Object.keys(tools).length) console.log(`    proxy tools  ${sum(tools)}`);
@@ -35,16 +39,20 @@ export function reportVariants(ev: TelemetryEvent[]) {
   const ends = of(ev, "run.end");
   const by = ends.reduce((m, e) => new Map(m).set(e.variant, [...(m.get(e.variant) ?? []), e]), new Map<string, E<"run.end">[]>());
   const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-  console.log("variant                    runs  pass   tokens(mean)  time(mean)  rounds(mean)  hidden-fail  harness-fail");
+  // a run whose context guard flagged any stage saw something outside the config
+  const polluted = new Set(of(ev, "stage.end").flatMap((s) => (s.context === "polluted" ? [s.run] : [])));
+  console.log("variant                    topo          runs  pass   tokens(mean)  time(mean)  rounds(mean)  hidden-fail  harness-fail  polluted");
   for (const [v, all] of by) {
     // runs where the harness failed (quota, timeout, crash) say nothing about the config
-    const rs = all.filter((r) => !isHarnessFailure(r.status));
+    const rs = all.filter((r) => !isHarnessFailure(r.status) && !polluted.has(r.run));
     const ids = new Set(rs.map((r) => r.run));
     const stages = of(ev, "stage.end").filter((s) => ids.has(s.run));
     const hidden = of(ev, "gate").filter((g) => ids.has(g.run) && g.visibility === "hidden" && g.status === "fail").length;
     console.log(
-      `${v.padEnd(26)} ${String(rs.length).padStart(4)}  ${(mean(rs.map((r) => (r.status === "pass" ? 1 : 0))) * 100).toFixed(0).padStart(3)}%  ${short(Math.round(mean(rs.map((r) => r.tokens_total)))).padStart(12)}  ${(mean(rs.map((r) => r.ms)) / 1000).toFixed(1).padStart(9)}s  ${mean(stages.map((s) => s.rounds)).toFixed(2).padStart(12)}  ${String(hidden).padStart(11)}  ${String(all.length - rs.length).padStart(12)}`,
+      `${v.padEnd(26)} ${[...new Set(all.map((r) => r.topo ?? "-"))].join(",").padEnd(12)}  ${String(rs.length).padStart(4)}  ${(mean(rs.map((r) => (r.status === "pass" ? 1 : 0))) * 100).toFixed(0).padStart(3)}%  ${short(Math.round(mean(rs.map((r) => r.tokens_total)))).padStart(12)}  ${(mean(rs.map((r) => r.ms)) / 1000).toFixed(1).padStart(9)}s  ${mean(stages.map((s) => s.rounds)).toFixed(2).padStart(12)}  ${String(hidden).padStart(11)}  ${String(all.filter((r) => isHarnessFailure(r.status)).length).padStart(12)}  ${String(all.filter((r) => polluted.has(r.run)).length).padStart(8)}`,
     );
   }
+  const topos = new Set(ends.map((e) => e.topo ?? "-"));
+  if (topos.size > 1) console.log(`\nwarning: ${topos.size} topologies in this table; only rows with the same topo are comparable.`);
   console.log("\n(PoC: means only. Confidence intervals and paired comparison are planned for M4.)");
 }

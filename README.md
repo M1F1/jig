@@ -7,17 +7,20 @@ A harness-agnostic software factory for CLI coding agents (OpenCode, Claude Code
 ## How it works
 
 ```
-factory.yaml ──► jig plan   (resolved config + fingerprint)
+factory.yaml ──► jig graph  (compose: stages, edges, slots, gates; every change validated)
+             ──► jig plan   (resolved config, topology id + fingerprint)
              ──► jig check  (dry run on this machine, zero tokens; jig installs nothing)
-             ──► jig run    (stage by stage)
-                   ├─ a git worktree per stage, from the previous stage's commit (the commit is the handoff)
+             ──► jig run    (walks the graph: edges per stage status, max_visits)
+                   ├─ a git worktree per stage visit, from the previous stage's commit (the commit is the handoff)
+                   ├─ permission rules per command / path: native deny walls + kernel decisions (rule ids recorded)
                    ├─ a hermetic ACP session: isolated harness config, credentials only
                    ├─ the jig MCP proxy, composed from the stage config:
                    │    upstreams in any language, allowlist, budgets, checks as tools
                    ├─ gates after every turn → feedback to the agent, up to max_rounds
                    ├─ hidden checks (visibility: hidden) at the end: the agent never sees them
                    └─ telemetry: numbers and identifiers only (zod schema, everything else rejected)
-             ──► jig report (per run / per variant)
+             ──► jig report (per run / per variant; harness failures and polluted runs excluded)
+             ──► jig push   (opt-in) ──► jig-telemetry server ──► MCP for agents that compose factories
 ```
 
 The kernel never calls an LLM, has no tool loop of its own, and does not manage the agent's context (PRD 5.1). The code is functional: decisions (permissions, gate verdicts, turn statistics) are pure functions of data, and IO stays at the edges.
@@ -32,12 +35,54 @@ bun run jig run examples/demo/factory.yaml --project .demo/project --task "Resol
 bun run jig report
 ```
 
+The Python demo (`examples/python`: plan → implement → review with a loop back to implement, ruff/mypy/pytest, hidden acceptance tests, permission rules):
+
+```sh
+bun run demo:init python
+bun run jig run examples/python/factory.yaml --project .demo/python --task "Resolve PRC-7 from ISSUES.md." --task-id PRC-7
+```
+
 An experiment runs every variant in turn, with a dry run of each before anything starts:
 
 ```sh
 bun run jig experiment examples/demo/factory.yaml harness --project .demo/project --task "Resolve tracker issue ENG-1." --task-id ENG-1
 bun run jig report --by-variant
 ```
+
+## Composing a factory (people and agents)
+
+```sh
+jig init factory.yaml --preset python
+jig graph stage add factory.yaml review --harness claude --after implement --prompt "Review: {task}"
+jig graph slot set  factory.yaml quality.format ruff-format --visibility agent
+jig graph gate add  factory.yaml review quality.format
+jig graph edge set  factory.yaml review fail_gate implement
+jig graph set       factory.yaml workflow.implement.max_visits 2
+jig graph show      factory.yaml --mermaid        # or --json for agents
+jig plugins --json                                # what can be bound to a slot
+```
+
+Each command validates the result (schema, edges, slots, plugins, every variant) and writes the file only if it is valid. Comments are kept.
+
+**Two ids.** `topo` identifies the graph's shape: stages, edges, visit limits, gate slots, slot names. `fp` identifies the full config. Variants with the same `topo` are comparable, even when some slots are bound to `identity` or some stages are `harness: identity`. `jig report --by-variant` warns when a table mixes topologies.
+
+## Graph and permissions in `factory.yaml`
+
+```yaml
+workflow:
+  implement:
+    harness: opencode
+    allow_kinds: [read, search, edit]
+    permissions:
+      execute: { allow: [pytest, ruff, git diff], deny: [rm, git push] }   # command prefixes
+      edit:    { allow: ["src/**", "tests/**"], deny: [pyproject.toml] }    # path globs
+    max_visits: 2
+  review:
+    harness: claude
+    next: { pass: end, fail_gate: implement }    # statuses: pass, fail_gate, fail_hidden, fail_require, gate_error, fail, default
+```
+
+Without `next`, a pass goes to the next declared stage and any failure ends the run. `toolsets:` holds named groups of MCP tools that a stage includes with `tools: [name]`. The `context_guard:` block sets `tolerance` and `min_samples`.
 
 ## Demo (`examples/demo`)
 
@@ -56,21 +101,29 @@ A manifest is `plugins/<id>/plugin.yaml` with:
 - `output.format`: `tsc`, `lines` or `exit-code`;
 - defaults for `role` (block/warn/shadow), `visibility` (agent/gate/hidden) and `renderer` (raw/top_n/summary).
 
-Built-in plugins are `tsc`, `banned-patterns` and `command`. Every slot also accepts `plugin: identity`.
+Output formats: `tsc`, `lines`, `regex` (`pattern`), `junit` (`file`) and `exit-code`. `run.env` and the `{out}` scratch dir keep reports and caches out of the worktree.
+
+Built-in plugins:
+- TypeScript: `tsc`.
+- Python: `ruff`, `ruff-format`, `mypy`, `pytest` (from the JUnit report). Tools are found in the project's `.venv/bin` first.
+- Any language: `banned-patterns` (with a `glob`) and `command`.
+
+Every slot also accepts `plugin: identity`.
 
 ## Data
 
 - `~/.jig/telemetry.jsonl`: numbers and identifiers only (`JIG_HOME` changes the directory).
 - `~/.jig/runs/<run>/<stage>/wt`: the stage worktree, kept after the run, on branch `jig/<run>/<stage>`.
-- `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry.
+- `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry. Neither does `permissions.log`, which `JIG_DEBUG=permissions` writes next to each stage.
+- `jig push` uploads telemetry, and only telemetry, to a [jig-telemetry](https://github.com/M1F1/jig-telemetry) server (`JIG_TELEMETRY_URL`, `JIG_TELEMETRY_TOKEN`). It is opt-in, and a cursor remembers how far it got.
 
 ## PoC limitations
 
-- The workflow is linear, with no graph or conditional edges.
 - Prose is injected into the prompt instead of being rendered natively per harness (F12a).
 - Feedback comes only after a turn; there is no `_session/steering` yet.
-- There is no context guard yet. `context_used` is collected.
+- The context guard needs 3 earlier runs with the same `fp`, stage and harness before it has a verdict.
 - Reports show means only. Confidence intervals and pairs are planned for M4, and there is no lab yet (M5).
-- Permissions are per tool kind (`allow_kinds`). Native per-command rules work in all harnesses (PRD 11.4), but are not rendered from `factory.yaml` yet.
+- Only `deny` command rules are rendered natively. `allow` rules and path rules are enforced by the kernel through permission requests, and Claude auto-allows read-only commands without asking (PRD 11.4).
+- Budgets are per stage visit, not per run.
 
 `spike/` holds the scripts from the technical spike. Its results are in the PRD, section 11.

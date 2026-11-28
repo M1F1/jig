@@ -26,7 +26,8 @@ export const which = (bin: string, extraDirs: string[] = []): string | null =>
     ? existsSync(bin) ? bin : null
     : (extraDirs.map((d) => join(d, bin)).find(existsSync) ?? Bun.which(bin) ?? null);
 
-export const binDirs = (...roots: string[]) => roots.map((r) => join(r, "node_modules/.bin"));
+/** Project-local tool dirs: node_modules/.bin (JS) and .venv/bin (Python, uv/venv). */
+export const binDirs = (...roots: string[]) => roots.flatMap((r) => [join(r, "node_modules/.bin"), join(r, ".venv/bin")]);
 
 /** Replace {name} and {a.b} placeholders. */
 export function expand(s: string, vars: Record<string, unknown>): string {

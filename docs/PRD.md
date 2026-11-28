@@ -178,11 +178,13 @@ params: { max_warnings: { type: integer, default: 0 } }   # hyperparameter space
 - F4. Config validated against a schema, and `jig plan` shows the resolved config and fingerprint.
 - F4a. **Dry run** (`jig check`): verifies the config is executable on this machine without spending tokens (section 5.2). For every problem: what fails, the install source, a suggested command. A run does not start until the dry run passes.
 - F4b. Tracing is always on and is not a config option.
-- F5. The **fingerprint** is a hash of the resolved config, plugin versions, harness, adapter, model and MCP servers.
+- F5. The **fingerprint** (`fp`) is a hash of the resolved config, plugin versions, harness, adapter, model and MCP servers.
+- F5a. The **topology id** (`topo`) is a hash of the graph's shape only: stage ids and their order, edges per status, `max_visits`, gate slots, required tools and slot names. Configs with the same `topo` are comparable, whatever is bound to their nodes and slots (harnesses, models, plugins, `identity` slots, `harness: identity` stages). A factory "version" is its topology; bindings make variants of it.
+- F5b. **Composition from the CLI** (`jig graph ...`): add or remove stages, edges, slots and gates, or set any value by its dotted path. Every operation validates the result (schema, graph, plugins, every variant) and writes only a valid file, so an agent can compose factories safely. Comments and key order are kept.
 
 ### Execution
 - F6. Each node is an ACP session opened by the kernel, with MCP servers passed in `session/new`.
-- F7. The kernel answers `session/request_permission` according to the node's policy (allow/deny per tool kind) and records it.
+- F7. The kernel answers `session/request_permission` according to the node's policy and records only the decision and the rule id. The policy is `allow_kinds` (per tool kind), refined by `permissions` rules per kind: command prefixes for `execute` (compound commands are split; every segment must be allowed; command substitution is rejected), and path globs for `read`, `edit`, `delete` and `move`. `deny` wins. Execute `deny` prefixes are also rendered natively for each harness as a hard wall (section 11.4), and the rules are stated to the agent in the prompt.
 - F8. A gate (deterministic plugins) after every turn. On `fail`, feedback goes back as the next prompt, up to `max_rounds`.
 - F9. Check roles: `block` (gate), `warn` (feedback without blocking), `shadow` (measurement only).
 - F9a. Check visibility: `agent`, `gate`, `hidden` (section 5.4). A `hidden` check's data never enters the stage worktree.
@@ -194,6 +196,7 @@ params: { max_warnings: { type: integer, default: 0 } }   # hyperparameter space
 - F12. Session ↔ node ↔ run ↔ variant attribution for every event.
 - F12a. The harness adapter renders the `prose` slot (CLAUDE.md vs AGENTS.md vs system prompt) and the permission policy (session mode vs config file) in the harness's native form (section 11.1).
 - F12b. Fast mid-turn feedback via `_session/steering` when the harness supports it, otherwise after the turn.
+- F12d. **Graph edges** from the config (R4: never from the agent): `next` per stage status (`pass`, `fail_gate`, `fail_hidden`, `fail_require`, `gate_error`, `fail` for any failure, `default`), `start`, and `max_visits` per stage. Without `next`, a pass goes to the next declared stage and a failure ends the run. Each visit gets its own worktree and branch (`<stage>.<n>`).
 - F12c. The kernel normalizes the node outcome (e.g. "blocked by policy") regardless of the harness's `stopReason`.
 
 ### Measurement
@@ -298,13 +301,13 @@ experiments:
 
 ## 10. Telemetry schema
 
-Every record: `v, ts, run, variant, fp, task, stage, harness, source (kernel|proxy), span`, plus numeric fields depending on `span`. In the PoC the schema is a zod discriminated union (`src/telemetry.ts`): string fields accept only short identifiers (no spaces, no slashes), unknown fields are rejected, and a rejected record is dropped, never written.
+Every record: `v, ts, run, variant, fp, topo, task, stage, harness, visit, source (kernel|proxy), span`, plus numeric fields depending on `span`. In the PoC the schema is a zod discriminated union (`src/telemetry.ts`): string fields accept only short identifiers (no spaces, no slashes), unknown fields are rejected, and a rejected record is dropped, never written.
 
 | span | fields |
 |---|---|
-| `run.start` / `run.end` | `stages_total` / `status`, `ms`, `tokens_total` |
-| `stage.start` / `stage.end` | `agent_version` / `status`, `rounds`, `ms`, `tokens_total`, `files_changed`, `lines_added`, `lines_deleted` |
-| `turn` | `round`, `ms`, `stop_reason`, `tool_calls_by_kind`, `tool_calls_final` (kind:status), `permissions` (kind:decision), tokens (in/out/total/cached), `context_used`, `context_size`, `cost_micro_usd` |
+| `run.start` / `run.end` | `stages_total` / `status`, `ms`, `tokens_total`, `stages_run` |
+| `stage.start` / `stage.end` | `agent_version` / `status`, `rounds`, `ms`, `tokens_total`, `files_changed`, `lines_added`, `lines_deleted`, `context` (guard verdict), `next` |
+| `turn` | `round`, `ms`, `stop_reason`, `tool_calls_by_kind`, `tool_calls_final` (kind:status), `permissions` (`kind:decision[:rule id]`), tokens (in/out/total/cached), `context_used`, `context_start`, `context_size`, `cost_micro_usd` |
 | `gate` | `slot`, `plugin`, `role`, `visibility`, `round`, `status`, `findings`, `ms` |
 | `tool` (proxy) | `server`, `tool`, `status` (ok, error, tool_error, denied_not_exposed, denied_budget), `ms`, `bytes`, `findings` |
 | `upstream` (proxy) | `server`, `status`, `ms`, `tools_total`, `tools_exposed` |
@@ -442,6 +445,43 @@ Code: `spike/permissions.ts`. The same policy is rendered natively for each harn
 - **An exhausted plan comes back as a normal reply with `stopReason: end_turn`** ("Upgrade your plan to continue"). Before the fix, jig spent all `max_rounds` and recorded `fail_gate`, which would count as a variant failure. Fix: an adapter can declare a pure `replyStatus(reply)`. It sees the reply text in memory only and returns a code (`harness_quota`). Harness failures (`harness_*`, `timeout`, `agent_error`, `refusal`) end the stage, and `jig report --by-variant` keeps them out of the comparison in a separate `harness-fail` column.
 - `jig check` passes on Cursor. A full run of the demo is still pending: the account on this machine is on the Free tier and out of quota.
 
+### 11.6 Graph, permission rules, Python plugins, telemetry server (2026-11-28)
+
+**Graph.** Edges per status and `max_visits` are in the config (F12d), and `harness: identity` stages are supported. `jig graph` composes the factory from the CLI (F5b). `topo` is recorded in every event (F5a). In the Python demo, the `ablation` variants (`no_types`, `no_review`, `no_plan`) share the base `topo`.
+
+**Permission rules** (F7):
+- One schema renders natively in all five harnesses: OpenCode `permission.bash`, Claude `--settings` with `permissions.deny`, Codex `rules/jig.rules`, Antigravity `globalPermissionGrants`, Cursor `cli-config.json`.
+- The kernel matches the same rules and records `kind:allow|reject:rule`. The command is read in memory only, from `rawInput` or, for Cursor, from the backticked title. `JIG_DEBUG=permissions` writes a local `permissions.log` next to `run.json`; it never reaches telemetry.
+
+**Python plugins:**
+- New plugins: `ruff`, `ruff-format`, `mypy` and `pytest`. `banned-patterns` now takes a `glob`.
+- The framework gained output formats `regex` (one finding per matching line) and `junit` (one finding per failed or errored test case), plus `run.env`.
+- A `{out}` scratch directory keeps reports and caches out of the worktree: `--no-cache`, mypy `--cache-dir {out}`, pytest `-p no:cacheprovider`, `PYTHONDONTWRITEBYTECODE`. This matters because the worktree is committed as the handoff.
+- Tools are found in the project's `.venv/bin` first.
+- The tests run against real ruff 0.16, mypy 1.20 and pytest 9.1, and check that no cache is left behind.
+
+**Context guard** (F11b):
+- `context_start` is the first context size reported in the first turn. It is compared with the median of earlier runs with the same `fp`, stage and harness: `tolerance` defaults to 15%, `min_samples` to 3.
+- The verdict is recorded on `stage.end`. Runs with any polluted stage are excluded from `jig report --by-variant` and counted in their own column.
+
+**Real runs** (`examples/python`, OpenCode, task PRC-7):
+1. The hidden acceptance test failed: 900 vs 899. The cause was an ambiguous issue text ("10% off, rounded down"), and the issue was clarified.
+2. Implement made no change after one rejected shell command. The agent did not know the rules, and the visible gates passed on unchanged code, so there was no feedback to act on. Fix: the rules are now stated in the prompt.
+3. All three stages passed, the hidden tests included: 78 s, 230k tokens, every shell command allowed by a rule. The compound command `pytest -q && mypy && ruff check .` matched segment by segment.
+
+Conclusions:
+- 22. Agents hit walls they cannot see. Stating the permission rules in the prompt turned a silent no-op into a pass.
+- 23. A stage that passes its visible gates without changing anything is a weak signal. The hidden check caught it, but a "no diff" gate (or `require` on a check tool) belongs in presets.
+- 24. The rule id in telemetry (`execute:reject` with no rule = the kind fallback) was enough to find the cause. The command itself was not needed, and the local debug log confirmed it.
+
+**Telemetry server** (`M1F1/jig-telemetry`, NF4):
+- It is a separate repo with its own v1 contract: strict, and a rejected value is never echoed.
+- Storage: SQLite with idempotent ingest (sha256 of the canonical record) and hashed tokens with scopes.
+- It exposes an HTTP read API and a **read-only MCP server**, over Streamable HTTP and stdio, with these tools: `list_topologies`, `list_runs`, `get_run` (path through the graph, causes), `compare_variants` (Wilson 95%), `failure_patterns` and `plugin_stats`.
+- `jig push` is the opt-in upload, with a per-URL cursor.
+- The local telemetry (162 events) imported with 0 rejections, and `failure_patterns` over MCP reported the two causes above.
+- This is the basis for the recursive loop: an agent reads the failure patterns, changes the factory with `jig graph`, runs it, pushes, and repeats.
+
 ## 12. Risks
 
 | Risk | Impact | Mitigation |
@@ -461,11 +501,12 @@ Code: `spike/permissions.ts`. The same policy is rendered natively for each harn
 |---|---|---|
 | **M0** ✅ | spike: ACP × 3 harnesses, MCP per session, gate, feedback, permissions, content-free telemetry | section 11 |
 | **M0.5** ✅ | spike parts 2–3: steering, denials, parallelism, Antigravity, hermetic stage, MCP proxy, zero-token dry run | sections 11.1–11.2 |
-| **M1** ◐ PoC | `jig` skeleton (TS/Bun): `factory.yaml` schema, `jig plan` + fingerprint, telemetry schema, **`jig check` (dry run)**; still missing: token normalization | `jig check` reports applicability on 4 harnesses (done for the demo) |
-| **M2** ◐ PoC | workflow engine (linear in the PoC; edges still missing), hermetic stage (worktree per stage, isolated config), MCP proxy, per-harness permission policy, `require`/`budget`; still missing: context guard, steering, native prose rendering | a 4-node workflow on OpenCode v2 end to end (2 nodes in the PoC) |
-| **M3** | pyramid plugins: tsc ✅, banned-patterns ✅, command ✅, eslint, dependency-cruiser, vitest, `identity` ✅; roles block/warn/shadow ✅; manifests ✅ | a `lint=identity` ablation produces a report |
+| **M1** ◐ PoC | `jig` skeleton (TS/Bun): `factory.yaml` schema, `jig plan` + fingerprint + topology id ✅, telemetry schema, **`jig check` (dry run)**, `jig graph` composition ✅, `jig init` ✅; still missing: token normalization | `jig check` reports applicability on 5 harnesses (done for the demos) |
+| **M2** ◐ PoC | workflow engine with graph edges and visits ✅, identity stages ✅, hermetic stage (worktree per stage, isolated config), MCP proxy, permission rules rendered per harness ✅, toolsets ✅, `require`/`budget`, context guard ✅; still missing: steering, native prose rendering, budget per run | a 4-node workflow on OpenCode v2 end to end (3 nodes, Python demo) |
+| **M3** ◐ | pyramid plugins: tsc ✅, banned-patterns ✅, command ✅, ruff ✅, ruff-format ✅, mypy ✅, pytest (junit) ✅, eslint, dependency-cruiser, vitest, `identity` ✅; roles block/warn/shadow ✅; manifests ✅ | a `lint=identity` ablation produces a report |
 | **M4** | benchmark from repo history (capsules) + `jig experiment` (paired A/B) + `jig report` with confidence intervals | first A/B on ≥30 tasks |
 | **M5** | lab: Docker/ssh runners, queue, budgets | an experiment executed remotely without the operator's machine |
+| **M5a** ◐ | telemetry server (`jig-telemetry`): ingest, queries, MCP for agents ✅, `jig push` ✅; still missing: hosted deployment, per-team access | an agent improves a factory from `failure_patterns` alone |
 | **M6** | cross-factory comparison (opt-in, aggregated numbers), interactive mode (passive measurement) | two factories compared in one report |
 
 ## 14. Product success metrics

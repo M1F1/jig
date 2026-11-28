@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Stage } from "./config.ts";
+import { denyPrefixes, native } from "./permissions.ts";
 import { which } from "./util.ts";
 
 export type Launch = {
@@ -43,13 +44,16 @@ const opencode: HarnessAdapter = {
   id: "opencode",
   bin: "opencode2",
   hint: "bun add -d @opencode/cli@2.4.2",
-  plan: (home, _stage, dirs) => ({
+  plan: (home, stage, dirs) => ({
     // XDG_CONFIG_HOME isolates config, rules and MCP; auth lives in XDG_DATA_HOME and is kept
     launch: { cmd: which("opencode2", dirs) ?? "opencode2", args: ["acp"], env: { XDG_CONFIG_HOME: join(home, "config") } },
     home: {
       dirs: [join(home, "config/opencode")],
-      // ask for everything; the kernel answers from the stage policy
-      files: [{ path: join(home, "config/opencode/opencode.json"), content: JSON.stringify({ permission: { edit: "ask", bash: "ask", webfetch: "ask" } }) }],
+      // ask for everything, the kernel answers from the stage policy; deny prefixes are a native hard wall
+      files: [{
+        path: join(home, "config/opencode/opencode.json"),
+        content: JSON.stringify({ autoupdate: false, permission: { edit: "ask", webfetch: "ask", bash: { "*": "ask", ...native.opencode(denyPrefixes(stage.permissions)) } } }),
+      }],
       links: [],
     },
   }),
@@ -59,17 +63,25 @@ const claude: HarnessAdapter = {
   id: "claude",
   bin: "claude-agent-acp",
   hint: "bun add -d @agentclientprotocol/claude-agent-acp@0.113.0 (and Claude Code: `claude` on PATH)",
-  plan: (_home, _stage, dirs) => ({
-    launch: {
-      cmd: which("claude-agent-acp", dirs) ?? "claude-agent-acp",
-      args: [],
-      env: { CLAUDE_CODE_EXECUTABLE: which("claude", [join(HOME, ".local/bin")]) ?? "claude" },
-      // no user/project settings, CLAUDE.md, plugins or user MCP; no skills (this also cuts account-synced skills)
-      sessionMeta: { claudeCode: { options: { settingSources: [], extraArgs: { "strict-mcp-config": null, "disable-slash-commands": null } } } },
-      modeId: "default", // asks before edits and shell: the kernel decides
-    },
-    home: noHome,
-  }),
+  plan: (home, stage, dirs) => {
+    const deny = native.claude(denyPrefixes(stage.permissions));
+    const settings = join(home, "settings.json");
+    return {
+      launch: {
+        cmd: which("claude-agent-acp", dirs) ?? "claude-agent-acp",
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: which("claude", [join(HOME, ".local/bin")]) ?? "claude" },
+        // no user/project settings, CLAUDE.md, plugins or user MCP; no skills (this also cuts account-synced skills)
+        sessionMeta: {
+          claudeCode: {
+            options: { settingSources: [], extraArgs: { "strict-mcp-config": null, "disable-slash-commands": null, ...(deny.length ? { settings } : {}) } },
+          },
+        },
+        modeId: "default", // asks before edits and shell (read-only commands excepted): the kernel decides
+      },
+      home: deny.length ? { dirs: [home], files: [{ path: settings, content: JSON.stringify({ permissions: { deny } }) }], links: [] } : noHome,
+    };
+  },
 };
 
 const codex: HarnessAdapter = {
@@ -86,8 +98,12 @@ const codex: HarnessAdapter = {
       // component in the permission path (spike/permissions.ts, PRD 11.4).
       modeId: canEdit(stage) ? "workspace-write" : "read-only",
     },
-    // CODEX_HOME with credentials only
-    home: { dirs: [home], files: [], links: [{ target: join(HOME, ".codex/auth.json"), path: join(home, "auth.json") }] },
+    // CODEX_HOME with credentials only (+ deny prefixes as exec-policy rules)
+    home: {
+      dirs: [join(home, "rules")],
+      files: denyPrefixes(stage.permissions).some(Boolean) ? [{ path: join(home, "rules/jig.rules"), content: native.codex(denyPrefixes(stage.permissions)) + "\n" }] : [],
+      links: [{ target: join(HOME, ".codex/auth.json"), path: join(home, "auth.json") }],
+    },
   }),
 };
 
@@ -95,10 +111,19 @@ const antigravity: HarnessAdapter = {
   id: "antigravity",
   bin: "agy",
   hint: "install Antigravity CLI (https://antigravity.google), `agy` on PATH",
-  plan: (home, _stage, dirs) => ({
-    launch: { cmd: which("agy", [...dirs, join(HOME, ".local/bin")]) ?? "agy", args: ["acp", "--gemini-dir", join(home, "gemini")], env: {}, modeId: "default" },
-    home: { dirs: [join(home, "gemini")], files: [], links: [] },
-  }),
+  plan: (home, stage, dirs) => {
+    const deny = native.antigravity(denyPrefixes(stage.permissions));
+    return {
+      launch: { cmd: which("agy", [...dirs, join(HOME, ".local/bin")]) ?? "agy", args: ["acp", "--gemini-dir", join(home, "gemini")], env: {}, modeId: "default" },
+      home: {
+        dirs: [join(home, "gemini/config")],
+        files: deny.length
+          ? [{ path: join(home, "gemini/config/config.json"), content: JSON.stringify({ userSettings: { permissionGrantsV2Migrated: true, globalPermissionGrants: { allow: [], deny } } }) }]
+          : [],
+        links: [],
+      },
+    };
+  },
 };
 
 const cursor: HarnessAdapter = {
@@ -123,7 +148,7 @@ const cursor: HarnessAdapter = {
       // empty allowlist and no sandbox: every command and edit asks, and the kernel decides
       files: [{
         path: join(home, "cursor/cli-config.json"),
-        content: JSON.stringify({ version: 1, permissions: { allow: [], deny: [] }, approvalMode: "allowlist", sandbox: { mode: "disabled" } }),
+        content: JSON.stringify({ version: 1, permissions: { allow: [], deny: native.cursor(denyPrefixes(stage.permissions)) }, approvalMode: "allowlist", sandbox: { mode: "disabled" } }),
       }],
       links: [],
     },

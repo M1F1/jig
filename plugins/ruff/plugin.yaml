@@ -1,0 +1,16 @@
+id: ruff
+version: 1
+kind: check
+description: Python lint with ruff (one finding per diagnostic). Project config (pyproject.toml / ruff.toml) applies.
+determinism: deterministic
+requires:
+  - { bin: ruff, version: ">=0.5", hint: "uv add --dev ruff (or: uv tool install ruff)" }
+run:
+  cmd: [ruff, check, --no-cache, --output-format, concise, --quiet, "{params.select}", "{params.paths}"]
+  timeout_ms: 60000
+output: { format: regex, pattern: '^\S+:\d+:\d+: [A-Z]+[0-9]+' }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }
+params:
+  paths: { type: "string[]", default: ["."] }
+  select: { type: "string[]", default: [] } # e.g. ["--select", "E,F,B"]; empty = project config

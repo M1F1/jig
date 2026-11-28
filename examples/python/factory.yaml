@@ -1,0 +1,67 @@
+# jig Python demo: plan → implement → review, with a loop back from review to implement.
+# Run: bun run demo:init python && bun run jig run examples/python/factory.yaml --project .demo/python --task "Resolve PRC-7 from ISSUES.md." --task-id PRC-7
+version: 1
+skeleton: sdlc@1
+
+slots:
+  quality:
+    lint: {plugin: ruff, visibility: agent}
+    format: {plugin: ruff-format, visibility: agent}
+    types: {plugin: mypy, visibility: agent}
+    tests: {plugin: pytest, visibility: agent}
+    banned: {plugin: banned-patterns, params: {glob: "**/*.py", patterns: ["# type: ignore", "# noqa", "typing.Any", ": Any"]}}
+  policy:
+    sources_untouched: {plugin: command, params: {cmd: [git, -C, "{cwd}", diff, --quiet, HEAD, --, src, tests]}}
+    plan_written: {plugin: command, params: {cmd: [test, -s, "{cwd}/PLAN.md"]}}
+    review_clean: {plugin: command, params: {cmd: [test, "!", -e, "{cwd}/REVIEW.md"]}}
+  verification:
+    acceptance: {plugin: pytest, visibility: hidden, params: {args: [-c, "{cwd}/pyproject.toml"], paths: ["{factory_dir}/hidden"]}}
+
+workflow:
+  plan:
+    harness: opencode
+    prose: prose/plan.md
+    prompt: "{task}"
+    allow_kinds: [read, search, edit]
+    permissions:
+      edit: {allow: [PLAN.md]} # the plan stage may write PLAN.md only
+    gate: [policy.sources_untouched, policy.plan_written]
+    max_rounds: 2
+  implement:
+    harness: opencode
+    prose: prose/implement.md
+    prompt: "{task}"
+    allow_kinds: [read, search, edit]
+    permissions:
+      execute: {allow: [pytest, ruff, mypy, python -m pytest, git diff, git status], deny: [rm, git push, git reset, pip, uv add, uv pip]}
+      edit: {allow: ["src/**", "tests/**"], deny: [pyproject.toml, ISSUES.md]}
+    gate: [quality.types, quality.tests, quality.banned, verification.acceptance]
+    require: [check__quality_tests]
+    budget: {check__quality_tests: 6, check__quality_types: 6}
+    max_rounds: 3
+    max_visits: 2
+  review:
+    harness: opencode
+    prose: prose/review.md
+    prompt: "Review the change for: {task}"
+    allow_kinds: [read, search, edit]
+    permissions:
+      execute: {allow: [git diff, git status, git log, ruff], deny: [rm, git push, git reset, git checkout]}
+      edit: {allow: ["src/**", "tests/**", REVIEW.md]}
+    gate: [quality.lint, quality.format, quality.types, quality.tests, policy.review_clean]
+    max_rounds: 2
+    next: {pass: end, fail_gate: implement}
+
+experiments:
+  harness:
+    variants:
+      opencode: {}
+      claude: {workflow.implement.harness: claude, workflow.implement.options: {model: haiku, effort: low}}
+      codex: {workflow.implement.harness: codex, workflow.implement.options: {reasoning_effort: low}}
+  # same topology, different bindings: comparable (same topo id, different fp)
+  ablation:
+    variants:
+      full: {}
+      no_types: {slots.quality.types.plugin: identity}
+      no_review: {workflow.review.harness: identity}
+      no_plan: {workflow.plan.harness: identity}

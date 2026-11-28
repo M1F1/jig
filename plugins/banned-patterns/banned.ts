@@ -1,9 +1,10 @@
-// Usage: bun banned.ts <dir> <pattern>...  → prints "file:line: pattern" per occurrence.
+// Usage: bun banned.ts <dir> <glob> <pattern>...  → prints "file:line: pattern" per occurrence.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const [dir, ...patterns] = process.argv.slice(2);
-const files = [...new Bun.Glob("**/*.{ts,tsx,js,jsx,mjs,cjs}").scanSync({ cwd: dir })].filter((f) => !f.includes("node_modules/"));
+const [dir, glob, ...patterns] = process.argv.slice(2);
+const SKIP = /(^|\/)(node_modules|\.venv|venv|\.git|__pycache__|dist|build)\//;
+const files = [...new Bun.Glob(glob).scanSync({ cwd: dir })].filter((f) => !SKIP.test(f));
 const hits = files.flatMap((f) =>
   readFileSync(join(dir, f), "utf8")
     .split("\n")

@@ -11,7 +11,7 @@ import { expandArgs, satisfies } from "../src/util.ts";
 const DEMO = join(import.meta.dir, "../examples/demo/factory.yaml");
 const check = (over: Partial<Check> = {}): Check => ({
   slot: "deterministic.types", plugin: "tsc", role: "block", visibility: "gate", renderer: "top_n",
-  cmd: [], format: "tsc", timeout_ms: 1000, pluginDir: "", params: {}, requires: [], ...over,
+  cmd: [], env: {}, output: { format: "tsc" }, timeout_ms: 1000, pluginDir: "", params: {}, requires: [], ...over,
 });
 const res = (status: CheckResult["status"], findings = 0): CheckResult => ({ status, findings, ms: 1, lines: ["x"], output: "x" });
 
@@ -60,11 +60,18 @@ describe("gates", () => {
 describe("permissions", () => {
   const opts = [{ kind: "allow_once", optionId: "a" }, { kind: "reject_once", optionId: "r" }];
   test("allowed kind is allowed, others rejected", () => {
-    expect(decidePermission(["read", "edit"], [], { toolCall: { kind: "edit" }, options: opts })).toEqual({ key: "edit:allow", outcome: { outcome: "selected", optionId: "a" } });
-    expect(decidePermission(["read"], [], { toolCall: { kind: "execute" }, options: opts }).key).toBe("execute:reject");
+    expect(decidePermission({ allow_kinds: ["read", "edit"], permissions: {} }, [], { toolCall: { kind: "edit" }, options: opts }, "/wt")).toEqual({ key: "edit:allow", outcome: { outcome: "selected", optionId: "a" } });
+    expect(decidePermission({ allow_kinds: ["read"], permissions: {} }, [], { toolCall: { kind: "execute" }, options: opts }, "/wt").key).toBe("execute:reject");
   });
   test("calls to jig proxy tools are allowed regardless of kind", () =>
-    expect(decidePermission(["read"], ["tracker__get_issue"], { toolCall: { kind: "execute", title: "mcp__jig__tracker__get_issue" }, options: opts }).key).toBe("jig:allow"));
+    expect(decidePermission({ allow_kinds: ["read"], permissions: {} }, ["tracker__get_issue"], { toolCall: { kind: "execute", title: "mcp__jig__tracker__get_issue" }, options: opts }, "/wt").key).toBe("jig:allow"));
+  test("rules refine kinds and only the rule id is recorded", () => {
+    const st = { allow_kinds: ["read" as const], permissions: { execute: { allow: ["git diff"], deny: ["rm"] } } };
+    const k = (command: string) => decidePermission(st, [], { toolCall: { kind: "execute", rawInput: { command } }, options: opts }, "/wt").key;
+    expect(k("git diff --stat")).toBe("execute:allow:allow.0");
+    expect(k("rm -rf src")).toBe("execute:reject:deny.0");
+    expect(k("ls")).toBe("execute:reject");
+  });
 });
 
 describe("turn summary", () => {
@@ -79,7 +86,7 @@ describe("turn summary", () => {
       { t: "permission" as const, key: "edit:allow" },
     ];
     expect(summarizeTurn(ev)).toEqual({
-      kinds: { read: 1, edit: 1 }, final: { "read:completed": 1, "edit:failed": 1 }, permissions: { "edit:allow": 1 }, used: 100, size: 1000, cost: 10000,
+      start: 100, kinds: { read: 1, edit: 1 }, final: { "read:completed": 1, "edit:failed": 1 }, permissions: { "edit:allow": 1 }, used: 100, size: 1000, cost: 10000,
     });
   });
 });
@@ -101,7 +108,7 @@ describe("harness adapters", () => {
     expect(isHarnessFailure("fail_gate")).toBe(false);
   });
   test("reply text stays out of turn statistics", () =>
-    expect(summarizeTurn(toEvents({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "secret" } }))).toEqual({ kinds: {}, final: {}, permissions: {}, used: undefined, size: undefined, cost: undefined }));
+    expect(summarizeTurn(toEvents({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "secret" } }))).toEqual({ start: undefined, kinds: {}, final: {}, permissions: {}, used: undefined, size: undefined, cost: undefined }));
 });
 
 describe("telemetry schema", () => {

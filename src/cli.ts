@@ -1,11 +1,14 @@
 #!/usr/bin/env bun
 // jig: a harness-agnostic software factory for CLI coding agents.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stringify } from "yaml";
 import { dryRun, printFindings } from "./check.ts";
-import { type Loaded, loadFactory } from "./config.ts";
+import { type Loaded, loadFactory, topology } from "./config.ts";
+import { type Op, apply, check as checkGraph, describe, format, mermaid, value } from "./graph.ts";
 import { loadPlugins } from "./plugins.ts";
+import { push } from "./push.ts";
 import { reportRuns, reportVariants } from "./report.ts";
 import { TELEMETRY, fingerprint, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
@@ -19,6 +22,27 @@ usage:
   jig run   <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check]
   jig experiment <factory.yaml> <experiment> --project dir (--task ... ) [--task-id id]
   jig report [--run id] [--last n] [--by-variant]
+  jig push [--url u] [--token t] [--dry-run]               opt-in upload of telemetry to a jig-telemetry server
+                                                           (env: JIG_TELEMETRY_URL, JIG_TELEMETRY_TOKEN)
+  jig init <factory.yaml> [--preset python|typescript]     a minimal factory to start from
+  jig plugins [--json]                                     available plugins: params, defaults, requirements
+
+compose the graph (every change is validated; the file is written only when the result is valid):
+  jig graph show <factory.yaml> [--json | --mermaid] [--variant exp/name]
+  jig graph validate <factory.yaml> [--json]
+  jig graph stage add <factory.yaml> <id> --harness h [--prompt p] [--after stage] [--prose file]
+  jig graph stage rm  <factory.yaml> <id>
+  jig graph edge set  <factory.yaml> <from> <status|fail|default> <to|end>
+  jig graph edge rm   <factory.yaml> <from> <status>
+  jig graph slot set  <factory.yaml> <group.name> <plugin|identity> [--params yaml] [--role r] [--visibility v]
+  jig graph slot rm   <factory.yaml> <group.name>
+  jig graph gate add|rm <factory.yaml> <stage> <group.name>
+  jig graph set   <factory.yaml> <dotted.path> <yaml value>      e.g. workflow.implement.max_visits 2
+  jig graph unset <factory.yaml> <dotted.path>
+  jig graph fmt   <factory.yaml>                                 rewrite in the canonical style the graph commands write
+  (--dry-run prints the result instead of writing; --json prints the resulting graph)
+
+ids: topo = the graph's shape (stages, edges, slots), fp = the full config. Same topo = comparable runs.
 
 telemetry: ${TELEMETRY} (numbers and identifiers only)`;
 
@@ -35,6 +59,19 @@ const { values: o, positionals: pos } = parseArgs({
     run: { type: "string", multiple: true },
     last: { type: "string", default: "1" },
     "by-variant": { type: "boolean", default: false },
+    harness: { type: "string" },
+    prompt: { type: "string" },
+    after: { type: "string" },
+    prose: { type: "string" },
+    params: { type: "string" },
+    role: { type: "string" },
+    visibility: { type: "string" },
+    preset: { type: "string", default: "typescript" },
+    json: { type: "boolean", default: false },
+    mermaid: { type: "boolean", default: false },
+    "dry-run": { type: "boolean", default: false },
+    url: { type: "string" },
+    token: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -57,8 +94,154 @@ function plan(l: Loaded) {
     console.log(`  ${id}: harness=${st.harness} gates=[${fmt(c.gates)}] agent-tools=[${c.agentTools.map((x) => x.slot).join(", ") || "-"}] hidden=[${fmt(c.hidden)}] max_rounds=${st.max_rounds}`);
   });
   console.log(`\nexperiments: ${Object.entries(experiments).map(([k, e]) => `${k}{${Object.keys(e.variants).join(",")}}×${e.repeats}`).join(" ") || "-"}`);
-  console.log(`variant: ${l.variant}\nfingerprint: ${fingerprint(l, plugins)}`);
+  console.log(`variant: ${l.variant}\ntopo: ${topology(l.cfg)}\nfingerprint: ${fingerprint(l, plugins)}`);
 }
+
+const pluginIds = (file: string) => {
+  const text = readFileSync(file, "utf8");
+  const r = checkGraph(text, new Set());
+  return new Set(loadPlugins(r.cfg ?? ({ plugin_dirs: [] } as never), dirname(resolve(file))).keys());
+};
+
+function graph(args: string[]) {
+  const [sub, ...rest] = args;
+  const grouped = ["stage", "edge", "slot", "gate"].includes(sub);
+  const action = grouped ? rest[0] : undefined;
+  const [file, ...a] = grouped ? rest.slice(1) : rest;
+  if (!file) fail("missing <factory.yaml>");
+  if (!existsSync(file)) fail(`${file} not found (jig init ${file} creates one)`);
+  const text = readFileSync(file, "utf8");
+  const need = (n: number, usage: string) => (a.length >= n ? a : fail(`usage: jig graph ${usage}`));
+
+  if (sub === "fmt") {
+    writeFileSync(file, format(text));
+    return console.log(`✓ fmt  ${file}`);
+  }
+  if (sub === "show" || sub === "validate") {
+    const r = checkGraph(text, pluginIds(file));
+    if (sub === "validate") {
+      if (o.json) console.log(JSON.stringify({ ok: r.problems.length === 0, problems: r.problems, ...(r.cfg ? { topo: topology(r.cfg) } : {}) }));
+      else console.log(r.problems.length ? r.problems.map((p) => `✗ ${p}`).join("\n") : `✓ valid  topo=${topology(r.cfg!)}`);
+      process.exit(r.problems.length ? 1 : 0);
+    }
+    const l = loadFactory(file, o.variant);
+    if (o.mermaid) return console.log(mermaid(l.cfg));
+    const d = describe(l.cfg);
+    if (o.json) return console.log(JSON.stringify(d, null, 2));
+    console.log(`topo ${d.topo}  start=${d.start}`);
+    d.stages.forEach((s) => console.log(`  ${s.id} [${s.harness}] gate=[${s.gate.join(", ")}] max_rounds=${s.max_rounds} max_visits=${s.max_visits}`));
+    console.log("edges:");
+    d.edges.forEach((e) => console.log(`  ${e.from} --${e.status}--> ${e.to}${e.explicit ? "" : "  (default)"}`));
+    return;
+  }
+
+  const op: Op = (() => {
+    const k = `${sub}${action ? `.${action}` : ""}`;
+    switch (k) {
+      case "stage.add": {
+        const [id] = need(1, "stage add <factory.yaml> <id> --harness h");
+        return { op: k, id, harness: o.harness ?? fail("missing --harness"), prompt: o.prompt, after: o.after, prose: o.prose };
+      }
+      case "stage.rm":
+        return { op: k, id: need(1, "stage rm <factory.yaml> <id>")[0] };
+      case "edge.set": {
+        const [from, status, to] = need(3, "edge set <factory.yaml> <from> <status> <to>");
+        return { op: k, from, status, to };
+      }
+      case "edge.rm": {
+        const [from, status] = need(2, "edge rm <factory.yaml> <from> <status>");
+        return { op: k, from, status };
+      }
+      case "slot.set": {
+        const [slot, plugin] = need(2, "slot set <factory.yaml> <group.name> <plugin>");
+        return { op: k, slot, plugin, params: o.params ? (value(o.params) as Record<string, unknown>) : undefined, role: o.role, visibility: o.visibility };
+      }
+      case "slot.rm":
+        return { op: k, slot: need(1, "slot rm <factory.yaml> <group.name>")[0] };
+      case "gate.add":
+      case "gate.rm": {
+        const [stage, slot] = need(2, `gate ${action} <factory.yaml> <stage> <group.name>`);
+        return { op: k, stage, slot };
+      }
+      case "set": {
+        const [p, v] = need(2, "set <factory.yaml> <dotted.path> <yaml value>");
+        return { op: k, path: p, value: value(v) };
+      }
+      case "unset":
+        return { op: k, path: need(1, "unset <factory.yaml> <dotted.path>")[0] };
+      default:
+        return fail(`unknown graph command ${k}\n\n${HELP}`);
+    }
+  })();
+
+  let next: string;
+  try {
+    next = apply(text, op);
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+  const r = checkGraph(next, pluginIds(file));
+  if (r.problems.length) {
+    if (o.json) console.log(JSON.stringify({ ok: false, problems: r.problems }));
+    else console.error(`not written, the result would be invalid:\n${r.problems.map((p) => `  ✗ ${p}`).join("\n")}`);
+    process.exit(1);
+  }
+  if (o["dry-run"]) return console.log(next);
+  writeFileSync(file, next);
+  if (o.json) console.log(JSON.stringify({ ok: true, ...describe(r.cfg!) }));
+  else console.log(`✓ ${op.op}  topo=${topology(r.cfg!)}`);
+}
+
+function plugins() {
+  const ps = [...loadPlugins({ plugin_dirs: [] } as never, process.cwd()).values()].map(({ manifest: m }) => ({
+    id: m.id, version: m.version, description: m.description, output: m.output.format, defaults: m.defaults,
+    params: m.params, requires: m.requires.map((r) => `${r.bin}${r.version ? ` ${r.version}` : ""}`),
+  }));
+  if (o.json) return console.log(JSON.stringify([{ id: "identity", description: "Binds a slot to nothing: always passes. Keeps the topology." }, ...ps], null, 2));
+  ps.forEach((p) => console.log(`${p.id}@${p.version}  ${p.description ?? ""}\n    params: ${Object.entries(p.params).map(([k, v]) => `${k}:${v.type}`).join(" ") || "-"}  defaults: ${p.defaults.role}/${p.defaults.visibility}  requires: ${p.requires.join(", ") || "-"}`));
+  console.log("identity  binds a slot to nothing (always passes); the topology stays the same");
+}
+
+function init(file: string) {
+  if (existsSync(file)) fail(`${file} exists`);
+  const preset = o.preset === "python" ? PY_PRESET : o.preset === "typescript" ? TS_PRESET : fail(`unknown preset ${o.preset} (python, typescript)`);
+  writeFileSync(file, preset);
+  console.log(`✓ ${file}  topo=${topology(loadFactory(file).cfg)}\nnext: jig check ${file} --project <your repo>`);
+}
+
+const TS_PRESET = `# jig factory (TypeScript preset). Compose with: jig graph --help
+version: 1
+slots:
+  quality:
+    types: { plugin: tsc, visibility: agent }
+workflow:
+  implement:
+    harness: opencode
+    prompt: "{task}"
+    allow_kinds: [read, search, edit]
+    permissions:
+      execute: { deny: [rm, git push] }
+    gate: [quality.types]
+    max_rounds: 3
+`;
+
+const PY_PRESET = `# jig factory (Python preset). Compose with: jig graph --help
+version: 1
+slots:
+  quality:
+    lint:  { plugin: ruff, visibility: agent }
+    types: { plugin: mypy, visibility: agent }
+    tests: { plugin: pytest, visibility: agent }
+workflow:
+  implement:
+    harness: opencode
+    prompt: "{task}"
+    allow_kinds: [read, search, edit]
+    permissions:
+      execute: { allow: [pytest, ruff, mypy, git diff, git status], deny: [rm, git push, pip, uv add] }
+    gate: [quality.lint, quality.types, quality.tests]
+    max_rounds: 3
+`;
 
 async function check(l: Loaded, live: boolean) {
   const f = await dryRun(l, o.project!, { live });
@@ -73,8 +256,8 @@ async function run(l: Loaded) {
   }
   console.log(`\nrun (${l.variant})`);
   const r = await runWorkflow({ l, project: o.project!, task: taskText(), taskId: o["task-id"] });
-  console.log(`\n${r.status}  run=${r.run} fp=${r.fp} ${(r.ms / 1000).toFixed(1)}s`);
-  r.stages.forEach((s) => console.log(`  ${s.id}: branch ${s.branch}  worktree ${s.worktree}`));
+  console.log(`\n${r.status}  run=${r.run} topo=${r.topo} fp=${r.fp} ${(r.ms / 1000).toFixed(1)}s`);
+  r.stages.filter((s) => s.branch).forEach((s) => console.log(`  ${s.visit > 1 ? `${s.id}.${s.visit}` : s.id}: branch ${s.branch}  worktree ${s.worktree}`));
   return r;
 }
 
@@ -111,4 +294,13 @@ else if (cmd === "check") process.exit((await check(loadFactory(factoryArg(), o.
 else if (cmd === "run") process.exit((await run(loadFactory(factoryArg(), o.variant))).status === "pass" ? 0 : 1);
 else if (cmd === "experiment") await experiment(factoryArg(), pos[2] ?? fail("missing <experiment>"));
 else if (cmd === "report") report();
+else if (cmd === "graph") graph(pos.slice(1));
+else if (cmd === "push") {
+  const url = o.url ?? process.env.JIG_TELEMETRY_URL ?? fail("no server: --url or JIG_TELEMETRY_URL");
+  const token = o.token ?? process.env.JIG_TELEMETRY_TOKEN ?? fail("no token: --token or JIG_TELEMETRY_TOKEN");
+  const r = await push({ file: TELEMETRY, url, token, dryRun: o["dry-run"] }).catch((e: Error) => fail(e.message));
+  console.log(`${o["dry-run"] ? "would push" : "pushed"} ${r.events} event(s) in ${r.batches} batch(es)${o["dry-run"] ? "" : `: accepted=${r.accepted} duplicates=${r.duplicates} rejected=${r.rejected}`}`);
+}
+else if (cmd === "plugins") plugins();
+else if (cmd === "init") init(pos[1] ?? fail("missing <factory.yaml>"));
 else fail(`unknown command ${cmd}\n\n${HELP}`);

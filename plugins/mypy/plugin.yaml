@@ -1,0 +1,17 @@
+id: mypy
+version: 1
+kind: check
+description: Python type check with mypy (one finding per error). The project's venv (.venv/bin/mypy) is preferred so installed packages are seen.
+determinism: deterministic
+requires:
+  - { bin: mypy, version: ">=1.0", hint: "uv add --dev mypy" }
+run:
+  # no cache in the worktree: it is committed as the handoff
+  cmd: [mypy, --no-error-summary, --no-color-output, --show-error-codes, --cache-dir, "{out}/mypy", "{params.flags}", "{params.paths}"]
+  timeout_ms: 180000
+output: { format: regex, pattern: '^\S+:\d+(:\d+)?: error: ' }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }
+params:
+  paths: { type: "string[]", default: ["."] }
+  flags: { type: "string[]", default: [] } # e.g. ["--strict"]; empty = project config

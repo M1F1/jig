@@ -1,0 +1,15 @@
+id: ruff-format
+version: 1
+kind: check
+description: Python formatting check with ruff format --check (one finding per file that would be reformatted).
+determinism: deterministic
+requires:
+  - { bin: ruff, version: ">=0.5", hint: "uv add --dev ruff (or: uv tool install ruff)" }
+run:
+  cmd: [ruff, format, --check, --no-cache, "{params.paths}"]
+  timeout_ms: 60000
+output: { format: regex, pattern: '^Would reformat: ' }
+emits: [findings]
+defaults: { role: warn, visibility: agent, renderer: top_n }
+params:
+  paths: { type: "string[]", default: ["."] }

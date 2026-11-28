@@ -1,12 +1,13 @@
 // Plugin manifests and the check runner. A check's output (compiler errors etc.) goes only
 // to the agent as feedback; telemetry gets the counts.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { type Factory, type SlotRef, slotRef } from "./config.ts";
-import { JIG_ROOT, binDirs, expandArgs, satisfies, sha, which } from "./util.ts";
+import { JIG_ROOT, binDirs, expand, expandArgs, satisfies, sha, which } from "./util.ts";
 
 export const Manifest = z
   .object({
@@ -18,8 +19,17 @@ export const Manifest = z
     requires: z
       .array(z.object({ bin: z.string(), version: z.string().optional(), hint: z.string().optional() }))
       .default([]),
-    run: z.object({ cmd: z.array(z.string()), timeout_ms: z.number().int().default(120_000) }),
-    output: z.object({ format: z.enum(["tsc", "lines", "exit-code"]) }),
+    run: z.object({
+      cmd: z.array(z.string()),
+      // placeholders: {cwd} the stage worktree, {out} a scratch dir outside it (reports), {params.x}, {plugin_dir}, {factory_dir}
+      env: z.record(z.string(), z.string()).default({}),
+      timeout_ms: z.number().int().default(120_000),
+    }),
+    output: z.discriminatedUnion("format", [
+      z.object({ format: z.enum(["tsc", "lines", "exit-code"]) }).strict(),
+      z.object({ format: z.literal("regex"), pattern: z.string() }).strict(), // one finding per matching output line
+      z.object({ format: z.literal("junit"), file: z.string() }).strict(), // one finding per failed/errored testcase
+    ]),
     emits: z.array(z.string()).default(["findings"]),
     defaults: z
       .object({
@@ -58,8 +68,9 @@ export type Check = {
   role: "block" | "warn" | "shadow";
   visibility: "agent" | "gate" | "hidden";
   renderer: "raw" | "top_n" | "summary";
-  cmd: string[]; // unexpanded: {cwd} is filled in at run time
-  format: Manifest["output"]["format"];
+  cmd: string[]; // unexpanded: {cwd} and {out} are filled in at run time
+  env: Record<string, string>;
+  output: Manifest["output"];
   timeout_ms: number;
   pluginDir: string;
   params: Record<string, unknown>;
@@ -71,7 +82,7 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
   if (ref.plugin === "identity")
     return {
       slot: slotPath, plugin: "identity", role: ref.role ?? "block", visibility: ref.visibility ?? "gate",
-      renderer: "summary", cmd: [], format: "exit-code", timeout_ms: 0, pluginDir: "", params: {}, requires: [],
+      renderer: "summary", cmd: [], env: {}, output: { format: "exit-code" }, timeout_ms: 0, pluginDir: "", params: {}, requires: [],
     };
   const p = plugins.get(ref.plugin);
   if (!p) throw new Error(`slot ${slotPath}: plugin ${ref.plugin} not found`);
@@ -88,7 +99,8 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
     cmd: expandArgs(m.run.cmd, { plugin_dir: p.dir, factory_dir: factoryDir, params }).map((a) =>
       a.replaceAll("{factory_dir}", factoryDir),
     ),
-    format: m.output.format,
+    env: Object.fromEntries(Object.entries(m.run.env).map(([k, v]) => [k, expand(v, { plugin_dir: p.dir, factory_dir: factoryDir, params })])),
+    output: m.output,
     timeout_ms: m.run.timeout_ms,
     pluginDir: p.dir,
     params,
@@ -96,30 +108,68 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
   };
 }
 
-const parseFindings = (format: Check["format"], stdout: string, output: string, code: number | null): string[] =>
-  format === "tsc"
-    ? output.split("\n").filter((l) => /error TS\d+/.test(l))
-    : format === "lines"
-      ? stdout.split("\n").filter((l) => l.trim())
-      : code === 0
-        ? []
-        : [output.trim() || `exit code ${code}`];
+const unxml = (s: string) =>
+  s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+const attr = (tag: string, name: string) => unxml(new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1] ?? "");
+
+/** Pure: failed or errored test cases of a JUnit XML report, as "<classname>::<name>: <message>". */
+export function junitFailures(xml: string): string[] {
+  return [...xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)].flatMap(([, attrs, body]) => {
+    const bad = body && /<(failure|error)\b([^>]*)/.exec(body);
+    if (!bad) return [];
+    const msg = attr(bad[2], "message").split("\n")[0].slice(0, 200);
+    return [`${[attr(attrs, "classname"), attr(attrs, "name")].filter(Boolean).join("::")}: ${bad[1]}${msg ? `: ${msg}` : ""}`];
+  });
+}
+
+/** Pure: finding lines from a check's output. */
+export function parseFindings(o: Manifest["output"], stdout: string, output: string, code: number | null, report?: string): string[] {
+  switch (o.format) {
+    case "tsc":
+      return output.split("\n").filter((l) => /error TS\d+/.test(l));
+    case "lines":
+      return stdout.split("\n").filter((l) => l.trim());
+    case "regex": {
+      const re = new RegExp(o.pattern);
+      return output.split("\n").filter((l) => re.test(l));
+    }
+    case "junit":
+      return report === undefined ? [] : junitFailures(report);
+    case "exit-code":
+      return code === 0 ? [] : [output.trim() || `exit code ${code}`];
+  }
+}
 
 export type CheckResult = { status: "pass" | "fail" | "error" | "identity"; findings: number; ms: number; lines: string[]; output: string };
 
 export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): CheckResult {
   if (c.plugin === "identity") return { status: "identity", findings: 0, ms: 0, lines: [], output: "" };
   const t0 = Date.now();
-  const [bin, ...args] = c.cmd.map((a) => a.replaceAll("{cwd}", cwd));
-  const exe = which(bin, [...binDirs(cwd), ...extraBinDirs]);
-  if (!exe) return { status: "error", findings: 0, ms: 0, lines: [], output: `${bin}: not found` };
-  const r = spawnSync(exe, args, { cwd, encoding: "utf8", timeout: c.timeout_ms });
-  const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
-  const ms = Date.now() - t0;
-  if (r.error) return { status: "error", findings: 0, ms, lines: [], output: String(r.error.message) };
-  const lines = parseFindings(c.format, r.stdout ?? "", output, r.status);
-  const failed = r.status !== 0 || lines.length > 0;
-  return { status: failed ? "fail" : "pass", findings: failed ? Math.max(lines.length, 1) : 0, ms, lines, output };
+  // reports and caches go to a scratch dir, never into the worktree (it is committed as the handoff)
+  const out = mkdtempSync(join(tmpdir(), "jig-check-"));
+  const fill = (a: string) => a.replaceAll("{cwd}", cwd).replaceAll("{out}", out);
+  try {
+    const [bin, ...args] = c.cmd.map(fill);
+    const exe = which(bin, [...binDirs(cwd), ...extraBinDirs]);
+    if (!exe) return { status: "error", findings: 0, ms: 0, lines: [], output: `${bin}: not found` };
+    const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, fill(v)])) };
+    const r = spawnSync(exe, args, { cwd, env, encoding: "utf8", timeout: c.timeout_ms });
+    const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    const ms = Date.now() - t0;
+    if (r.error) return { status: "error", findings: 0, ms, lines: [], output: String(r.error.message) };
+    const reportFile = c.output.format === "junit" ? fill(c.output.file) : undefined;
+    const report = reportFile && existsSync(reportFile) ? readFileSync(reportFile, "utf8") : undefined;
+    // a junit check that produced no report did not run its tests: an error, not a pass
+    if (c.output.format === "junit" && report === undefined && r.status !== 0) return { status: "error", findings: 0, ms, lines: [], output };
+    const lines = parseFindings(c.output, r.stdout ?? "", output, r.status, report);
+    const failed = r.status !== 0 || lines.length > 0;
+    return { status: failed ? "fail" : "pass", findings: failed ? Math.max(lines.length, 1) : 0, ms, lines, output };
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 }
 
 /** Feedback text for the agent. This is content: it never goes to telemetry. */

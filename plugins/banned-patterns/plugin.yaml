@@ -1,15 +1,16 @@
 id: banned-patterns
-version: 1
+version: 2
 kind: check
-description: Literal patterns that must not appear in source files (one finding per occurrence).
+description: Literal patterns that must not appear in source files matching a glob (one finding per occurrence).
 determinism: deterministic
 requires:
   - { bin: bun, hint: "https://bun.sh" }
 run:
-  cmd: [bun, "{plugin_dir}/banned.ts", "{cwd}", "{params.patterns}"]
+  cmd: [bun, "{plugin_dir}/banned.ts", "{cwd}", "{params.glob}", "{params.patterns}"]
   timeout_ms: 30000
 output: { format: lines }
 emits: [findings]
 defaults: { role: block, visibility: gate, renderer: top_n }
 params:
   patterns: { type: "string[]", default: [] }
+  glob: { type: string, default: "**/*.{ts,tsx,js,jsx,mjs,cjs}" } # Python: "**/*.py"
