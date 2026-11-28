@@ -28,6 +28,27 @@ const McpServer = z
   })
   .strict();
 
+/**
+ * Where a stage's agent runs: on the host, or in a container started from `image`.
+ * `env` names are copied from the host into the container; their values are never stored here.
+ */
+export const Runner = z.union([
+  z.literal("host"),
+  z
+    .object({
+      docker: z
+        .object({
+          image: z.string(),
+          network: z.enum(["bridge", "none"]).default("bridge"),
+          env: z.array(z.string()).default([]),
+          mounts: z.array(z.object({ src: z.string(), readonly: z.boolean().default(true) }).strict()).default([]),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
+export type Runner = z.infer<typeof Runner>;
+
 /** Command prefixes (execute) or path globs (edit, read, delete, move): `git diff`, `rm`, `src/**`. Deny wins. */
 const Rules = z.object({ allow: z.array(z.string()).default([]), deny: z.array(z.string()).default([]) }).strict();
 export const Permissions = z.partialRecord(ToolKind, Rules).default({});
@@ -95,6 +116,7 @@ export const Stage = z
     max_visits: z.number().int().min(1).default(1), // how many times edges may enter this stage
     timeout_s: z.number().int().min(1).default(600),
     swarm: Swarm.optional(), // a fan-out node: see Swarm
+    runner: Runner.optional(), // default: the factory's runner
   })
   .strict();
 export type Stage = z.infer<typeof Stage>;
@@ -104,6 +126,7 @@ export const Factory = z
   .object({
     version: z.literal(1),
     skeleton: z.string().default("sdlc@1"),
+    runner: Runner.optional(), // default: host; a stage may override
     plugin_dirs: z.array(z.string()).default([]),
     slots: z.record(z.string(), z.record(z.string(), SlotRef)).default({}),
     mcp: z.record(z.string(), McpServer).default({}),

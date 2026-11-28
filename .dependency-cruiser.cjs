@@ -3,14 +3,14 @@
 //   adapters    cli · acp · watch · report · push          people and editors
 //   kernel      run · check · session · proxy · env        runs agents, git, processes
 //   domain      config · graph · permissions · swarm ·     pure rules over configs and logs
-//               stats · plugins · harness
+//               stats · plugins · harness · runner
 //   contracts   live · telemetry · rpc · util              formats and small helpers
 //
 // A layer imports only from layers below it. Type-only imports are allowed across layers.
 const layer = (...names) => `^src/(${names.join("|")})\\.ts$`;
 const ADAPTERS = layer("cli", "acp", "watch", "report", "push");
 const KERNEL = layer("run", "check", "session", "proxy", "env", "subtasks-check");
-const DOMAIN = layer("config", "graph", "permissions", "swarm", "stats", "plugins", "harness");
+const DOMAIN = layer("config", "graph", "permissions", "swarm", "stats", "plugins", "harness", "runner");
 const CONTRACTS = layer("live", "telemetry", "rpc", "util");
 const value = { dependencyTypesNot: ["type-only"] };
 

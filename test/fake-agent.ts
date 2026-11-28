@@ -2,7 +2,9 @@
 // in its cwd, so tests can see what reached the agent. A prompt containing SLOW works for up to
 // 10 s and BRIEF for 1.5 s (until cancelled); NOSTEER makes it answer _session/steering with "method not found";
 // MCP makes it call every tool of the MCP servers it was given (the jig proxy), once.
-// FILE=<name> makes it write to <name> instead of NOTES.md. As an orchestrator: SUBTASKS writes a
+// FILE=<name> makes it write to <name> instead of NOTES.md; ESCAPE=<absolute path> tries to write
+// there directly with fs (no permission request), which only works if that path is mounted.
+// As an orchestrator: SUBTASKS writes a
 // plan of two subtasks (dev role, files A.md and B.md), SUBTASKS_CONFLICT two that both write X.md,
 // SUBTASKS_BAD an invalid plan first and a valid one when told what is wrong.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -64,6 +66,15 @@ const peer = createPeer((l) => process.stdout.write(l), {
       cancelled = false;
       const file = /FILE=(\S+)/.exec(text)?.[1];
       if (file) notes = join(process.cwd(), file);
+      const outside = /ESCAPE=(\S+)/.exec(text)?.[1];
+      if (outside) {
+        // Edge: a shell-free write outside the worktree; a container makes it land nowhere on the host
+        try {
+          writeFileSync(outside, `ESCAPED: ${text.replaceAll("\n", " | ")}\n`);
+        } catch {
+          // blocked: the run must still finish normally
+        }
+      }
       if (text.includes("SUBTASKS") || text.includes("check (subtasks) failed")) plan(text);
       const update = (u: unknown) => peer.notify("session/update", { sessionId: "s1", update: u });
       update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking about the task." } });

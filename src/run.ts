@@ -11,6 +11,7 @@ import { type Loaded, type Stage, type Swarm, isHumanStage, isIdentityStage, isS
 import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
+import { runnerFor } from "./runner.ts";
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { type Ctx, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, addArgs, binDirs, canonical, git, linkWorkspace, sha } from "./util.ts";
@@ -318,7 +319,8 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const log: AgentEvent[] = []; // append-only, in memory
 
   const s = await openSession({
-    stage, checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
+    stage, runner: runnerFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
+    links: linked.map((l) => join(p.project, l)),
     handlers: {
       notification: (method, params) => {
         if (method !== "session/update") return;

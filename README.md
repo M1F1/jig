@@ -87,9 +87,34 @@ Rules decide every permission request:
 - **Paths.** `allow` is the whole scope: a path outside it is rejected, and inside it `deny` wins.
 - **The worktree.** A stage never writes outside its own worktree (`outside_worktree`), whatever its rules say.
 
-Shell commands can still write anywhere a path rule does not see. Running stages in a container is what closes that gap.
+Shell commands can still write anywhere a path rule does not see. Running stages in a container is what closes that gap; see below.
 
 Without `next`, a pass goes to the next declared stage and any failure ends the run. `toolsets:` holds named groups of MCP tools that a stage includes with `tools: [name]`. The `context_guard:` block sets `tolerance` and `min_samples`.
+
+## Running stages in a container
+
+Set `runner` at the factory level (the default for every stage), or on a stage to override it:
+
+```yaml
+runner:                        # default: host
+  docker:
+    image: oven/bun:1.4.4-debian   # must contain the harness, bun and agent-visible check tools
+    network: bridge            # bridge (harnesses need their model API) or none
+    env: [OPENAI_API_KEY]      # host variables passed in by name; values are never stored
+    mounts:                    # extra binds, read-only unless readonly: false
+      - {src: ~/.config/some-tool, readonly: true}
+
+workflow:
+  implement:
+    harness: opencode
+    runner: host               # a stage may opt out, or bind its own {docker: ...}
+```
+
+Every mount is a same-path bind: the stage's worktree (rw), its stage dir with `home/` and `proxy.json` (rw), the repo's git common dir (ro), this worktree's git dir (rw), jig's root with its `node_modules` (ro), the run's `live.ndjson` and `~/.jig/telemetry.jsonl` (rw files), the targets of `workspace.link` and of harness credential links (ro), and the extra `mounts` above. Nothing else is mounted: not the project root and not your home. The harness binary comes from the image — jig uses its basename, never the host path — and so does the `bun` that runs jig's MCP proxy. The container is removed when the session closes.
+
+`jig check` verifies that `docker` is on the PATH, that the daemon answers (`docker info`), and that the image is local (`docker image inspect`). If it is missing, the hint is `docker pull <image>`: jig never pulls or builds. [docker/opencode.Dockerfile](docker/opencode.Dockerfile) is an example image; build it yourself. Pass credentials through `env` (by name) or read-only `mounts`.
+
+**Gates still run on the host** in this version: only the agent is contained. A runner is a binding — it changes the config fingerprint `fp`, not the topology id `topo`.
 
 ## Demo (`examples/demo`)
 

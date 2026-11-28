@@ -6,6 +6,7 @@ import { resolveFactory, topology } from "../../src/config.ts";
 import { type LiveEvent, parseInput } from "../../src/live.ts";
 import { decide, globToRegex, segments } from "../../src/permissions.ts";
 import { junitFailures } from "../../src/plugins.ts";
+import { containerMounts, dockerArgs } from "../../src/runner.ts";
 import { statsOf, totals } from "../../src/stats.ts";
 import { parseSubtasks, pool, swarmStatus } from "../../src/swarm.ts";
 import { canonical, satisfies } from "../../src/util.ts";
@@ -209,5 +210,63 @@ describe("stats", () => {
 describe("junit reports", () => {
   test("any text parses without throwing", () => {
     fc.assert(fc.property(fc.string(), (s) => Array.isArray(junitFailures(s))));
+  });
+});
+
+describe("container runner", () => {
+  const path = fc.stringMatching(/^\/[a-z0-9/_-]+$/);
+  const base = {
+    worktree: "/wt", stageDir: "/stage", gitCommonDir: "/repo/.git", gitDir: "/repo/.git/worktrees/wt", jigRoot: "/jig",
+    jigModules: "/modules", logs: ["/run/live.ndjson", "/home/telemetry.jsonl"], linked: ["/project/node_modules"], home: "/home/me",
+  };
+  const writable = new Set([base.worktree, base.stageDir, base.gitDir, ...base.logs]);
+
+  test("every mount is a same-path bind; only the stage's own paths are writable", () => {
+    fc.assert(
+      fc.property(fc.array(path, { maxLength: 6 }), (extra) => {
+        const mounts = containerMounts({ ...base, extra: extra.map((src) => ({ src })) });
+        return mounts.every((m) => m.src === m.dst && (m.mode !== "rw" || writable.has(m.src)));
+      }),
+    );
+  });
+
+  test("neither / nor the user's home is ever mounted", () => {
+    fc.assert(
+      fc.property(fc.array(path, { maxLength: 4 }), (extra) => {
+        const mounts = containerMounts({ ...base, extra: [...extra, "/", "/home/me", "~/", "~"].map((src) => ({ src, readonly: false })) });
+        return mounts.every((m) => m.src !== "/" && m.src !== base.home);
+      }),
+    );
+  });
+
+  test("docker run is always interactive, disposable and scoped to a user", () => {
+    fc.assert(
+      fc.property(path, path, fc.nat(), fc.nat(), (image, cwd, uid, gid) => {
+        const args = dockerArgs({ name: "jig-r1-implement", image, network: "none", uid, gid, cwd, home: "/stage/home", env: [], launchEnv: {}, mounts: [], command: ["bun"] });
+        return args.includes("-i") && args.includes("--rm") && args.includes("--user") && args.includes(`${uid}:${gid}`);
+      }),
+    );
+  });
+});
+
+describe("runner is a binding, not part of the topology", () => {
+  const stageIds = fc.uniqueArray(word, { minLength: 1, maxLength: 6 });
+  const stages = (ids: string[]) =>
+    Object.fromEntries(ids.map((id) => [id, { harness: "fake", prompt: `do ${id}`, options: { model: "m" } }]));
+  test("adding a docker runner keeps the same topology id", () => {
+    fc.assert(
+      fc.property(stageIds, (ids) => {
+        const wf = stages(ids);
+        const docker = { docker: { image: "oven/bun:1.4.4-debian", env: ["OPENAI_API_KEY"], mounts: [{ src: "~/.config/tool" }] } };
+        const plain = resolveFactory({ version: 1, workflow: wf });
+        const bound = resolveFactory({
+          version: 1,
+          runner: docker,
+          workflow: Object.fromEntries(Object.entries(wf).map(([id, st]) => [id, { ...st, runner: "host" }])),
+        });
+        if (!plain.cfg || !bound.cfg) throw new Error([...plain.problems, ...bound.problems].join("; "));
+        return topology(plain.cfg) === topology(bound.cfg);
+      }),
+    );
   });
 });

@@ -1,13 +1,15 @@
 // `jig check`: is this config applicable on THIS machine? Zero tokens: no prompt is sent.
 // jig does not install anything; every problem comes with an install hint where one is known.
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type Loaded, type Stage, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
+import { type Loaded, type Runner, type Stage, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
 import { agentStage } from "./swarm.ts";
 import { HARNESSES } from "./harness.ts";
 import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
 import { type Upstream, resolveSecret } from "./proxy.ts";
+import { runnerFor } from "./runner.ts";
 import { type StageChecks, openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { readEvents } from "./telemetry.ts";
 import { JIG_ROOT, binDirs, satisfies, which } from "./util.ts";
@@ -24,18 +26,35 @@ const attempt = <T>(f: () => T): { ok: true; value: T } | { ok: false; error: st
   }
 };
 
+/** A docker runner needs the CLI, a daemon and the image; jig only checks, never pulls or builds. */
+function dockerFindings(stage: string, runner: Exclude<NonNullable<Runner>, "host">): Finding[] {
+  const f = finding(stage);
+  const image = runner.docker.image;
+  const bin = which("docker");
+  if (!bin) return [f("docker", false, "docker not found (install Docker Desktop or Docker Engine)")];
+  const info = spawnSync(bin, ["info"], { encoding: "utf8", timeout: 20_000 });
+  if (info.status !== 0) return [f("docker daemon", false, "docker info did not answer (start the daemon)")];
+  const img = spawnSync(bin, ["image", "inspect", image], { encoding: "utf8", timeout: 20_000 });
+  return [
+    f("docker daemon", true),
+    f(`docker image ${image}`, img.status === 0, img.status === 0 ? "" : `image is not local; hint: docker pull ${image} (jig never pulls or builds)`),
+  ];
+}
+
 /** Static checks: binaries, plugins, prose, MCP commands, secret refs. */
 function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, Plugin>, dirs: string[]) {
   const f = finding(id);
   const { id: hid } = parseHarness(stage.harness);
   const a = HARNESSES[hid];
   if (!a) return { findings: [f("harness", false, `unknown harness ${hid} (known: ${Object.keys(HARNESSES).join(", ")})`)], live: null };
+  const runner = runnerFor(l.cfg, stage);
   const bin = which(a.bin, [...dirs, join(process.env.HOME ?? "", ".local/bin")]);
   const checks = attempt(() => stageChecks(l.cfg, plugins, stage, l.dir));
   const ups = attempt(() => upstreamsFor(l.cfg, stage, l.dir));
 
   const findings: Finding[] = [
-    f(`harness ${hid}`, !!bin, bin ? "" : `${a.bin} not found (install: ${a.hint})`),
+    ...(runner === "host" ? [] : dockerFindings(id, runner)),
+    f(`harness ${hid}`, !!bin || runner !== "host", bin ? "" : runner === "host" ? `${a.bin} not found (install: ${a.hint})` : `from image ${runner.docker.image}`),
     ...(stage.prose ? [f("prose", existsSync(resolve(l.dir, stage.prose)), `file ${stage.prose}`)] : []),
     ...(checks.ok
       ? [...checks.value.gates, ...checks.value.hidden].map((c) => {
@@ -55,11 +74,11 @@ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, 
         ])
       : [f("mcp", false, ups.error)]),
   ];
-  return { findings, live: bin && checks.ok && ups.ok ? { checks: checks.value, ups: ups.value } : null };
+  return { findings, live: (bin || runner !== "host") && checks.ok && ups.ok ? { checks: checks.value, ups: ups.value, runner } : null };
 }
 
 /** Live checks, zero tokens: initialize + session/new with the hermetic profile and the composed proxy. */
-async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[]): Promise<Finding[]> {
+async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[], runner: NonNullable<Runner>): Promise<Finding[]> {
   const f = finding(id);
   const { id: hid, pin } = parseHarness(stage.harness);
   const tmp = mkdtempSync(join(tmpdir(), "jig-check-"));
@@ -69,7 +88,7 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
   const report = join(tmp, "proxy-report.json");
   try {
     const ctx = { run: "check", variant: "check", fp: "check", task: "check", stage: id, harness: hid };
-    const s = await openSession({ stage, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
+    const s = await openSession({ stage, runner, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
     // most harnesses connect to MCP and list tools during session/new; some only connect (tools come at the first prompt)
     const lazy = s.adapter.listsToolsAtSessionNew === false;
     const ready = () => (lazy ? readEvents(tel).some((e) => e.span === "harness_connected") && (ups.length === 0 || existsSync(report)) : readEvents(tel).some((e) => e.span === "tools_listed"));
@@ -122,7 +141,7 @@ export async function dryRun(l: Loaded, project: string, opts: { live?: boolean 
     if (isIdentityStage(stage)) return [finding(id)("identity stage (no agent, no checks)", true, "")];
     if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
     const st = staticChecks(l, id, stage, plugins, dirs);
-    const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs) : [];
+    const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner) : [];
     return [...st.findings, ...live];
   };
   // sequential on purpose: live checks start agent processes

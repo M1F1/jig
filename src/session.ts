@@ -1,15 +1,17 @@
 // Opening a hermetic agent session for a stage: composed proxy + isolated harness config.
 // Shared by `jig check` (no prompt, zero tokens) and `jig run`.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { type Factory, type Stage, parseHarness } from "./config.ts";
-import { type HarnessAdapter, adapter, hermeticEnv, materialize } from "./harness.ts";
-import { type Check, resolveCheck, type Plugin } from "./plugins.ts";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
+import { type HarnessAdapter, type HomeSetup, type Launch, adapter, hermeticEnv, materialize } from "./harness.ts";
+import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
 import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
 import { ACP_CLIENT_CAPABILITIES, type Rpc, type RpcHandlers, spawnRpc } from "./rpc.ts";
+import { type DockerSpec, type McpServerSpec, containerMounts, containerName, wrapLaunch } from "./runner.ts";
 import type { Ctx } from "./telemetry.ts";
-import { JIG_ROOT, expand, expandArgs } from "./util.ts";
+import { JIG_ROOT, expand, expandArgs, git } from "./util.ts";
 
 export type StageChecks = { gates: Check[]; agentTools: Check[]; hidden: Check[] };
 
@@ -56,8 +58,11 @@ export type OpenedSession = {
   exposedProxyTools: string[];
 };
 
-export async function openSession(p: {
+type DockerRunner = Exclude<NonNullable<Runner>, "host">;
+
+export type OpenSessionParams = {
   stage: Stage;
+  runner: NonNullable<Runner>;
   checks: StageChecks;
   upstreams: Upstream[];
   cwd: string; // agent cwd (worktree)
@@ -70,7 +75,59 @@ export async function openSession(p: {
   liveAt?: { stage: string; visit: number };
   applyOptions: boolean;
   handlers?: RpcHandlers;
-}): Promise<OpenedSession> {
+  /** Host targets of the worktree's links (workspace.link), mounted read-only in a container. */
+  links?: string[];
+};
+
+/** Edge: look up what a container needs (git dirs, ids, existing paths); no content is recorded. */
+function dockerSpec(p: OpenSessionParams, runner: DockerRunner, launch: Launch, setup: HomeSetup, home: string): Omit<DockerSpec, "command"> {
+  const d = runner.docker;
+  const gitPath = (args: string[]): string | undefined => {
+    try {
+      const out = git(p.cwd, args);
+      return out ? resolve(p.cwd, out) : undefined;
+    } catch {
+      return undefined; // a check's temporary cwd is not a git worktree
+    }
+  };
+  const exists = (path?: string): string | undefined => (path && existsSync(path) ? path : undefined);
+  const common = exists(gitPath(["rev-parse", "--git-common-dir"]));
+  const own = exists(gitPath(["rev-parse", "--git-dir"]));
+  const modules = join(JIG_ROOT, "node_modules");
+  const jigModules = exists(modules) ? realpathSync(modules) : undefined;
+  const logs = [p.live, p.telemetry].filter((f): f is string => Boolean(f));
+  logs.forEach((f) => {
+    // a bind-mounted file must exist on the host or Docker creates a directory
+    mkdirSync(dirname(f), { recursive: true });
+    appendFileSync(f, "");
+  });
+  const mounts = containerMounts({
+    worktree: p.cwd,
+    stageDir: p.stageDir,
+    gitCommonDir: common,
+    gitDir: own,
+    jigRoot: JIG_ROOT,
+    jigModules: jigModules && jigModules !== modules ? jigModules : undefined,
+    logs,
+    linked: [...(p.links ?? []), ...setup.links.map((l) => l.target)].filter((f) => existsSync(f)),
+    extra: d.mounts,
+    home: homedir(),
+  });
+  return {
+    name: containerName(p.ctx.run, p.liveAt?.stage ?? "stage"),
+    image: d.image,
+    network: d.network,
+    uid: process.getuid?.() ?? 0,
+    gid: process.getgid?.() ?? 0,
+    cwd: p.cwd,
+    home,
+    env: [...new Set([...d.env, ...envRefs(p.upstreams)])].sort(),
+    launchEnv: { ...launch.env },
+    mounts,
+  };
+}
+
+export async function openSession(p: OpenSessionParams): Promise<OpenedSession> {
   const { id, pin } = parseHarness(p.stage.harness);
   const a = adapter(id);
   const home = join(p.stageDir, "home");
@@ -90,25 +147,51 @@ export async function openSession(p: {
   };
   const proxyPath = join(p.stageDir, "proxy.json");
   writeFileSync(proxyPath, JSON.stringify(proxyCfg, null, 2));
-  const mcpServers = [
+  const mcpServers: McpServerSpec[] = [
     { name: "jig", command: process.execPath, args: [join(JIG_ROOT, "src/proxy.ts")], env: [{ name: "JIG_PROXY_CONFIG", value: proxyPath }] },
   ];
 
   const { launch, home: setup } = a.plan(home, p.stage, p.binDirs);
   materialize(setup);
-  const conn = spawnRpc(launch.cmd, launch.args, { cwd: p.cwd, env: hermeticEnv(launch.env, envRefs(p.upstreams)) }, p.handlers);
+  let actualLaunch: Launch = launch;
+  let servers = mcpServers;
+  let stop: (() => Promise<void>) | undefined;
+  if (p.runner !== "host") {
+    const spec = dockerSpec(p, p.runner, launch, setup, home);
+    const wrapped = wrapLaunch(launch, servers, spec);
+    actualLaunch = wrapped.launch;
+    servers = wrapped.mcpServers;
+    // Edge: --rm covers a clean exit; this covers a crash, a stop or a killed client.
+    stop = async () => {
+      spawnSync("docker", ["rm", "-f", spec.name], { stdio: "ignore" });
+    };
+  }
+  // The docker CLI needs its own host configuration (DOCKER_HOST and friends); the container
+  // only sees the names in `-e`, never the rest of the host's environment.
+  const dockerCliEnv = () =>
+    Object.fromEntries(Object.entries(process.env).flatMap(([k, v]): [string, string][] => (k.startsWith("DOCKER_") && v !== undefined ? [[k, v]] : [])));
+  const env =
+    p.runner === "host" ? hermeticEnv(launch.env, envRefs(p.upstreams)) : { ...hermeticEnv(launch.env, envRefs(p.upstreams)), ...dockerCliEnv() };
+  const conn = spawnRpc(actualLaunch.cmd, actualLaunch.args, { cwd: p.cwd, env }, p.handlers);
+  const close = async () => {
+    try {
+      await conn.close();
+    } finally {
+      if (stop) await stop();
+    }
+  };
   let init: any;
   try {
     init = await conn.request("initialize", { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 60_000);
   } catch (e) {
-    await conn.close();
+    await close();
     throw new Error(`${(e as Error).message}${conn.stderrTail() ? ` | ${conn.stderrTail().trim().split("\n").pop()}` : ""}`);
   }
   let sn: any;
   try {
-    sn = await conn.request("session/new", { cwd: p.cwd, mcpServers, ...(launch.sessionMeta ? { _meta: launch.sessionMeta } : {}) }, 120_000);
+    sn = await conn.request("session/new", { cwd: p.cwd, mcpServers: servers, ...(launch.sessionMeta ? { _meta: launch.sessionMeta } : {}) }, 120_000);
   } catch (e) {
-    await conn.close();
+    await close();
     throw new Error(`session/new: ${(e as Error).message.replace(/^session\/new: /, "")}`);
   }
   const sessionId: string = sn.sessionId;
@@ -125,5 +208,5 @@ export async function openSession(p: {
   }
   const exposedProxyTools = proxyToolNames(p.checks, p.upstreams);
   const agentVersion: string | undefined = init?.agentInfo?.version ?? (a.versionArgs ? cliVersion(launch.cmd, a.versionArgs) : undefined);
-  return { conn, sessionId, agentVersion, adapter: a, pin, configOptions, modes, exposedProxyTools };
+  return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, modes, exposedProxyTools };
 }

@@ -31,7 +31,7 @@ Mutation testing (`bun run mutate`) tells you if the unit tests would notice a b
 adapters    cli · acp · watch · report · push         people and editors
 kernel      run · check · session · proxy · env       runs agents, git, processes
 domain      config · graph · permissions · swarm ·    pure rules over configs and logs
-            stats · plugins · harness
+            stats · plugins · harness · runner
 contracts   live · telemetry · rpc · util             formats and small helpers
 ```
 

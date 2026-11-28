@@ -1,6 +1,6 @@
 # Spec: running a stage's agent in a container (`runner.docker`)
 
-Status: to implement. Verified in a spike on 2026-11-28 (Docker Desktop 29.5, `oven/bun:1.4.4-debian`):
+Status: implemented. Verified in a spike on 2026-11-28 (Docker Desktop 29.5, `oven/bun:1.4.4-debian`):
 - ACP over stdio works through `docker run -i`.
 - Bind mounts at the same path work with `--mount type=bind,src=P,dst=P`. On Docker Desktop, `-v P:P` with the same path did not, so use `--mount`.
 - A write to a host path that is not mounted does not reach the host.
