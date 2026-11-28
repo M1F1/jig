@@ -132,7 +132,17 @@ export function serveAcp(p: { factory: string; variant: string; version: string 
   const send = (s: Session, update: unknown) => peer.notify("session/update", { sessionId: s.id, update });
   const say = (s: Session, t: string) => send(s, text(t));
   const endTurn = (s: Session, stop = "end_turn") => s.turn?.(stop);
-  const openTurn = (s: Session) => new Promise<{ stopReason: string }>((res) => (s.turn = (stop) => ((s.turn = undefined), res({ stopReason: stop }))));
+  const openTurn = (s: Session) =>
+    new Promise<{ stopReason: string }>((res) => {
+      s.turn = (stop) => {
+        s.turn = undefined;
+        res({ stopReason: stop });
+      };
+    });
+  const sayDone = (s: Session, t: string): { stopReason: "end_turn" } => {
+    say(s, t);
+    return { stopReason: "end_turn" };
+  };
 
   const askApproval = (s: Session, e: Extract<LiveEvent, { e: "waiting" }>) => {
     const toolCallId = `jig/${e.stage}/approval/${++s.asks}`;
@@ -179,7 +189,16 @@ export function serveAcp(p: { factory: string; variant: string; version: string 
   const startRun = (s: Session, task: string) => {
     try {
       const l = loadFactory(p.factory, p.variant);
-      runWorkflow({ l, project: s.cwd, task, quiet: true, attach: (live) => ((s.live = live), live.subscribe((e) => onEvent(s, e))) }).catch((err: Error) => {
+      runWorkflow({
+        l,
+        project: s.cwd,
+        task,
+        quiet: true,
+        attach: (live) => {
+          s.live = live;
+          return live.subscribe((e) => onEvent(s, e));
+        },
+      }).catch((err: Error) => {
         say(s, `\njig: ${err.message}\n`);
         s.live = undefined;
         endTurn(s);
@@ -194,12 +213,12 @@ export function serveAcp(p: { factory: string; variant: string; version: string 
   const onPrompt = async (s: Session, blocks: any[]) => {
     const t = promptText(blocks);
     const input = parseInput(t);
-    if (input.c === "help") return say(s, helpText()), { stopReason: "end_turn" };
-    if (input.c === "status") return say(s, s.live ? statusLine(s.state) : "No run yet: your first message is the task."), { stopReason: "end_turn" };
-    if (input.c === "error") return say(s, input.message), { stopReason: "end_turn" };
-    if (input.c === "stats") return say(s, `\n${statsMarkdown(s.map.stats)}`), { stopReason: "end_turn" };
+    if (input.c === "help") return sayDone(s, helpText());
+    if (input.c === "status") return sayDone(s, s.live ? statusLine(s.state) : "No run yet: your first message is the task.");
+    if (input.c === "error") return sayDone(s, input.message);
+    if (input.c === "stats") return sayDone(s, `\n${statsMarkdown(s.map.stats)}`);
     if (!s.live) {
-      if (input.c !== "steer") return say(s, "No run is active: write the task to start one."), { stopReason: "end_turn" };
+      if (input.c !== "steer") return sayDone(s, "No run is active: write the task to start one.");
       s.state = { stages: {} };
       s.map = emptyMap();
       const turn = openTurn(s);
