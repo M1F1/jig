@@ -195,7 +195,13 @@ params: { max_warnings: { type: integer, default: 0 } }   # hyperparameter space
 - F11b. Context guard: compare the starting context with the expected one for the fingerprint; runs with polluted context are excluded from comparisons.
 - F12. Session ↔ node ↔ run ↔ variant attribution for every event.
 - F12a. The harness adapter renders the `prose` slot (CLAUDE.md vs AGENTS.md vs system prompt) and the permission policy (session mode vs config file) in the harness's native form (section 11.1).
-- F12b. Fast mid-turn feedback via `_session/steering` when the harness supports it, otherwise after the turn.
+- F12b. Fast mid-turn feedback via `_session/steering` when the harness supports it, otherwise after the turn. ✅ for a person's messages (`jig steer`, `jig watch`, `jig acp`); gate feedback still comes after the turn.
+- F12e. **A person in the loop**, the same in a terminal and an editor:
+  - One live bus per run: local content, never telemetry.
+  - Commands: message, interrupt, pause, stop, approve, reject.
+  - `harness: human` stages, with status `fail_human`, that show the previous stage's diff.
+  - Adapters: `jig watch`/`jig steer`, and `jig acp`, where jig is an ACP agent for Zed and JetBrains.
+  - Interventions are counted, never recorded, and steered runs are kept out of comparisons.
 - F12d. **Graph edges** from the config (R4: never from the agent): `next` per stage status (`pass`, `fail_gate`, `fail_hidden`, `fail_require`, `gate_error`, `fail` for any failure, `default`), `start`, and `max_visits` per stage. Without `next`, a pass goes to the next declared stage and a failure ends the run. Each visit gets its own worktree and branch (`<stage>.<n>`).
 - F12c. The kernel normalizes the node outcome (e.g. "blocked by policy") regardless of the harness's `stopReason`.
 
@@ -502,7 +508,7 @@ Conclusions:
 | **M0** ✅ | spike: ACP × 3 harnesses, MCP per session, gate, feedback, permissions, content-free telemetry | section 11 |
 | **M0.5** ✅ | spike parts 2–3: steering, denials, parallelism, Antigravity, hermetic stage, MCP proxy, zero-token dry run | sections 11.1–11.2 |
 | **M1** ◐ PoC | `jig` skeleton (TS/Bun): `factory.yaml` schema, `jig plan` + fingerprint + topology id ✅, telemetry schema, **`jig check` (dry run)**, `jig graph` composition ✅, `jig init` ✅; still missing: token normalization | `jig check` reports applicability on 5 harnesses (done for the demos) |
-| **M2** ◐ PoC | workflow engine with graph edges and visits ✅, identity stages ✅, hermetic stage (worktree per stage, isolated config), MCP proxy, permission rules rendered per harness ✅, toolsets ✅, `require`/`budget`, context guard ✅; still missing: steering, native prose rendering, budget per run | a 4-node workflow on OpenCode v2 end to end (3 nodes, Python demo) |
+| **M2** ◐ PoC | workflow engine with graph edges and visits ✅, identity stages ✅, hermetic stage (worktree per stage, isolated config), MCP proxy, permission rules rendered per harness ✅, toolsets ✅, `require`/`budget`, context guard ✅, steering and human stages ✅ (terminal and ACP adapters); still missing: native prose rendering, budget per run | a 4-node workflow on OpenCode v2 end to end (3 nodes, Python demo) |
 | **M3** ◐ | pyramid plugins: tsc ✅, banned-patterns ✅, command ✅, ruff ✅, ruff-format ✅, mypy ✅, pytest (junit) ✅, eslint, dependency-cruiser, vitest, `identity` ✅; roles block/warn/shadow ✅; manifests ✅ | a `lint=identity` ablation produces a report |
 | **M4** | benchmark from repo history (capsules) + `jig experiment` (paired A/B) + `jig report` with confidence intervals | first A/B on ≥30 tasks |
 | **M5** | lab: Docker/ssh runners, queue, budgets | an experiment executed remotely without the operator's machine |

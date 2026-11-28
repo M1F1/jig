@@ -1,6 +1,6 @@
 // `jig report`: numbers from telemetry, per run/stage or aggregated per variant.
 import type { TelemetryEvent } from "./telemetry.ts";
-import { isHarnessFailure } from "./run.ts";
+import { isHarnessFailure, isSteered } from "./run.ts";
 import { short } from "./util.ts";
 
 type E<S extends TelemetryEvent["span"]> = Extract<TelemetryEvent, { span: S }>;
@@ -25,7 +25,7 @@ export function reportRuns(ev: TelemetryEvent[], runs: string[]) {
       const name = (st.visit ?? 1) > 1 ? `${st.stage}.${st.visit}` : st.stage;
       console.log(
         `  ${name} [${st.harness}] ${st.status}  rounds=${st.rounds} tokens=${short(st.tokens_total)} ${(st.ms / 1000).toFixed(1)}s  diff=${st.files_changed}f +${st.lines_added}/-${st.lines_deleted}` +
-          `${ctx ? ` context@start=${short(ctx)}` : ""}${st.context && st.context !== "unknown" ? ` (${st.context})` : ""}${st.next && st.next !== "end" ? ` → ${st.next}` : ""}`,
+          `${ctx ? ` context@start=${short(ctx)}` : ""}${st.context && st.context !== "unknown" ? ` (${st.context})` : ""}${st.next && st.next !== "end" ? ` → ${st.next}` : ""}${st.interventions ? `  steered×${st.interventions}` : ""}`,
       );
       if (Object.keys(kinds).length) console.log(`    agent tools  ${sum(kinds)}`);
       if (Object.keys(perms).length) console.log(`    permissions  ${sum(perms)}`);
@@ -41,15 +41,17 @@ export function reportVariants(ev: TelemetryEvent[]) {
   const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
   // a run whose context guard flagged any stage saw something outside the config
   const polluted = new Set(of(ev, "stage.end").flatMap((s) => (s.context === "polluted" ? [s.run] : [])));
-  console.log("variant                    topo          runs  pass   tokens(mean)  time(mean)  rounds(mean)  hidden-fail  harness-fail  polluted");
+  // a run a person stepped into says something about the person, not only about the config
+  const steered = new Set(ends.filter(isSteered).map((e) => e.run));
+  console.log("variant                    topo          runs  pass   tokens(mean)  time(mean)  rounds(mean)  hidden-fail  harness-fail  polluted  steered");
   for (const [v, all] of by) {
     // runs where the harness failed (quota, timeout, crash) say nothing about the config
-    const rs = all.filter((r) => !isHarnessFailure(r.status) && !polluted.has(r.run));
+    const rs = all.filter((r) => !isHarnessFailure(r.status) && !polluted.has(r.run) && !steered.has(r.run));
     const ids = new Set(rs.map((r) => r.run));
     const stages = of(ev, "stage.end").filter((s) => ids.has(s.run));
     const hidden = of(ev, "gate").filter((g) => ids.has(g.run) && g.visibility === "hidden" && g.status === "fail").length;
     console.log(
-      `${v.padEnd(26)} ${[...new Set(all.map((r) => r.topo ?? "-"))].join(",").padEnd(12)}  ${String(rs.length).padStart(4)}  ${(mean(rs.map((r) => (r.status === "pass" ? 1 : 0))) * 100).toFixed(0).padStart(3)}%  ${short(Math.round(mean(rs.map((r) => r.tokens_total)))).padStart(12)}  ${(mean(rs.map((r) => r.ms)) / 1000).toFixed(1).padStart(9)}s  ${mean(stages.map((s) => s.rounds)).toFixed(2).padStart(12)}  ${String(hidden).padStart(11)}  ${String(all.filter((r) => isHarnessFailure(r.status)).length).padStart(12)}  ${String(all.filter((r) => polluted.has(r.run)).length).padStart(8)}`,
+      `${v.padEnd(26)} ${[...new Set(all.map((r) => r.topo ?? "-"))].join(",").padEnd(12)}  ${String(rs.length).padStart(4)}  ${(mean(rs.map((r) => (r.status === "pass" ? 1 : 0))) * 100).toFixed(0).padStart(3)}%  ${short(Math.round(mean(rs.map((r) => r.tokens_total)))).padStart(12)}  ${(mean(rs.map((r) => r.ms)) / 1000).toFixed(1).padStart(9)}s  ${mean(stages.map((s) => s.rounds)).toFixed(2).padStart(12)}  ${String(hidden).padStart(11)}  ${String(all.filter((r) => isHarnessFailure(r.status)).length).padStart(12)}  ${String(all.filter((r) => polluted.has(r.run)).length).padStart(8)}  ${String(all.filter((r) => steered.has(r.run)).length).padStart(7)}`,
     );
   }
   const topos = new Set(ends.map((e) => e.topo ?? "-"));

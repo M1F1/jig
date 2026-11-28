@@ -7,7 +7,8 @@
 // IO (agent, git, telemetry) stays at the edges.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Loaded, type Stage, isIdentityStage, nextStage, parseHarness, topology } from "./config.ts";
+import { type Loaded, type Stage, isHumanStage, isIdentityStage, nextStage, parseHarness, topology } from "./config.ts";
+import { type FileDiff, type Live, createLive, lineCounts } from "./live.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
@@ -76,6 +77,9 @@ export function toEvents(u: any): AgentEvent[] {
 
 /** Stage statuses that mean the harness, not the config, failed: they end the stage and are kept out of comparisons. */
 export const isHarnessFailure = (status: string) => ["timeout", "agent_error", "refusal"].includes(status) || status.startsWith("harness_");
+
+/** Runs a person stepped into (messages, pauses, stops) are kept out of comparisons, like harness failures. */
+export const isSteered = (e: { interventions?: number; status?: string }) => (e.interventions ?? 0) > 0 || e.status === "stopped";
 
 /**
  * Permission policy. Calls to jig proxy tools are already allowlisted by the proxy; everything else
@@ -150,31 +154,117 @@ const num = (k: string, v: number | undefined) => (typeof v === "number" && Numb
 
 // ---------- edges: agent, git, telemetry ----------
 
-const emitGate = (sink: Sink, ctx: Ctx) => (round: number) => ({ c, r }: { c: Check; r: CheckResult }) =>
+const emitGate = (sink: Sink, ctx: Ctx, live: Live, at: { stage: string; visit: number }) => (round: number) => ({ c, r }: { c: Check; r: CheckResult }) => {
   sink.emit(ctx, { span: "gate", slot: c.slot, plugin: c.plugin, role: c.role, visibility: c.visibility, round, status: r.status, findings: r.findings, ms: r.ms });
+  live.emit({
+    e: "gate", ...at, round, slot: c.slot, plugin: c.plugin, visibility: c.visibility, status: r.status, findings: r.findings,
+    ...(r.status === "fail" || r.status === "error" ? { text: render(c, r) } : {}),
+  });
+};
 
 export type StageResult = {
   id: string; visit: number; status: string; rounds: number; tokens: number; ms: number; sha: string; branch: string; worktree: string; context: string; next: string;
 };
 
+/**
+ * What a person can do to the stage that is running. The stage installs it while it runs; the run
+ * routes commands from every adapter (terminal, editor) to it.
+ */
+type Controller = {
+  steer: (text: string) => void;
+  pause: () => void;
+  interrupt: (text: string) => void;
+  stop: () => void;
+  answer: (approve: boolean, text?: string) => void;
+};
+
+/** A run's human side: the current controller, notes waiting for the next prompt, counters. */
+type Human = { live: Live; current?: Controller; stopped: boolean; notes: string[]; total: number; stage: number };
+
 type StageInput = {
-  l: Loaded; id: string; visit: number; stage: Stage; plugins: Map<string, Plugin>; project: string; runDir: string; base: string; task: string; ctx: Ctx; sink: Sink;
+  l: Loaded; id: string; visit: number; stage: Stage; plugins: Map<string, Plugin>; project: string; runDir: string; base: string; prevBase: string; task: string;
+  ctx: Ctx; sink: Sink; human: Human; say: (s: string) => void;
 };
 
 /** Visit 1 of "implement" lives in implement/, visit 2 in implement.2/ (branch jig/<run>/implement.2). */
 const visitName = (id: string, visit: number) => (visit === 1 ? id : `${id}.${visit}`);
 
+/** Pure: a person's notes as a prompt section. */
+export const notesSection = (notes: string[]) => (notes.length ? `## Notes from a person\n${notes.map((n) => `- ${n.replaceAll("\n", "\n  ")}`).join("\n")}` : "");
+
+/** Edge: what changed between two commits, with contents for the person to review (small text files only). */
+function changes(repo: string, from: string, to: string): FileDiff[] {
+  if (from === to) return [];
+  const show = (rev: string, path: string) => {
+    try {
+      const t = git(repo, ["show", `${rev}:${path}`]);
+      return t.length > 64 * 1024 ? null : t;
+    } catch {
+      return null;
+    }
+  };
+  return git(repo, ["diff", "--name-only", from, to]).split("\n").filter(Boolean).slice(0, 30).map((path) => {
+    const oldText = show(from, path);
+    const newText = show(to, path);
+    return { path, oldText, newText, ...lineCounts(oldText, newText) };
+  });
+}
+
+/** A human stage: show the previous stage's changes and wait for approve or reject. */
+async function humanStage(p: StageInput, ctx: Ctx): Promise<StageResult> {
+  const { id, human } = p;
+  const t0 = Date.now();
+  const at = { stage: id, visit: p.visit };
+  p.sink.emit(ctx, { span: "stage.start" });
+  human.live.emit({ e: "stage.start", ...at, harness: "human" });
+  const question = p.stage.prompt.replaceAll("{task}", p.task);
+  human.live.emit({ e: "waiting", stage: id, for: "approval", question, diff: changes(p.project, p.prevBase, p.base) });
+  p.say(`waiting for approval (jig watch, or jig steer <run> /approve | /reject <why>) ... `);
+  const answer = await new Promise<{ approve: boolean; text?: string } | null>((resolve) => {
+    let needReason = false;
+    // typing instead of choosing means "change this"
+    const reject = (text: string) => resolve({ approve: false, text });
+    human.current = {
+      steer: (text) => reject(text),
+      interrupt: (text) => reject(text),
+      pause: () => {},
+      stop: () => resolve(null),
+      answer: (approve, text) => {
+        if (approve) return resolve({ approve, text });
+        if (text) return reject(text);
+        if (!needReason) human.live.emit({ e: "waiting", stage: id, for: "reason" });
+        needReason = true;
+      },
+    };
+  });
+  human.current = undefined;
+  if (answer) human.live.emit({ e: "answer", stage: id, approve: answer.approve, ...(answer.text ? { text: answer.text } : {}) });
+  if (answer?.text) human.notes.push(`${answer.approve ? `Approved at ${id}` : `Changes requested at ${id}`}: ${answer.text}`);
+  const status = answer === null ? "stopped" : answer.approve ? "pass" : "fail_human";
+  const next = status === "stopped" ? "end" : nextStage(p.l.cfg, id, status);
+  const ms = Date.now() - t0;
+  p.sink.emit(ctx, { span: "stage.end", status, rounds: 0, ms, tokens_total: 0, files_changed: 0, lines_added: 0, lines_deleted: 0, next });
+  human.live.emit({ e: "stage.end", ...at, status, next, rounds: 0, tokens: 0, ms, files: 0, added: 0, deleted: 0, branch: "" });
+  return { id, visit: p.visit, status, rounds: 0, tokens: 0, ms, sha: p.base, branch: "", worktree: "", context: "unknown", next };
+}
+
 async function runStage(p: StageInput): Promise<StageResult> {
-  const { l, id, stage, sink } = p;
+  const { l, id, stage, sink, human } = p;
+  const { live } = human;
   const t0 = Date.now();
   const harness = parseHarness(stage.harness).id;
   const ctx: Ctx = { ...p.ctx, stage: id, harness, ...(p.visit > 1 ? { visit: p.visit } : {}) };
+  const at = { stage: id, visit: p.visit };
   const name = visitName(id, p.visit);
+  human.stage = 0;
+  if (isHumanStage(stage)) return humanStage(p, ctx);
   if (isIdentityStage(stage)) {
     // an empty node: no agent, no checks; the previous commit passes through
     const next = nextStage(l.cfg, id, "pass");
     sink.emit(ctx, { span: "stage.start" });
     sink.emit(ctx, { span: "stage.end", status: "pass", rounds: 0, ms: 0, tokens_total: 0, files_changed: 0, lines_added: 0, lines_deleted: 0, next });
+    live.emit({ e: "stage.start", ...at, harness });
+    live.emit({ e: "stage.end", ...at, status: "pass", next, rounds: 0, tokens: 0, ms: 0, files: 0, added: 0, deleted: 0, branch: "" });
     return { id, visit: p.visit, status: "pass", rounds: 0, tokens: 0, ms: 0, sha: p.base, branch: "", worktree: "", context: "unknown", next };
   }
   const stageDir = join(p.runDir, name);
@@ -192,28 +282,102 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const s = await openSession({
     stage, checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true,
     handlers: {
-      notification: (method, params) => method === "session/update" && log.push(...toEvents(params?.update)),
+      notification: (method, params) => {
+        if (method !== "session/update") return;
+        log.push(...toEvents(params?.update));
+        live.emit({ e: "agent", ...at, update: params?.update });
+      },
       request: (method, params) => {
         if (method !== "session/request_permission") throw new Error("not supported by jig");
         const d = decidePermission(stage, proxyTools, params, wt);
         log.push({ t: "permission", key: d.key });
-        // local debugging only (like run.json): the command stays on this machine, never in telemetry
-        if (DEBUG_PERMISSIONS) appendFileSync(join(stageDir, "permissions.log"), `${d.key}\t${JSON.stringify(subjectOf(params?.toolCall ?? {}) ?? null)}\n`);
+        const subject = subjectOf(params?.toolCall ?? {});
+        // the command or path stays on this machine (live log, debug log), never in telemetry
+        live.emit({ e: "permission", ...at, key: d.key, allow: /:allow/.test(d.key), ...(typeof subject === "string" ? { subject } : {}) });
+        if (DEBUG_PERMISSIONS) appendFileSync(join(stageDir, "permissions.log"), `${d.key}\t${JSON.stringify(subject ?? null)}\n`);
         return { outcome: d.outcome };
       },
     },
   });
   sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}) });
-  const gate = emitGate(sink, ctx);
+  live.emit({ e: "stage.start", ...at, harness });
+  const gate = emitGate(sink, ctx, live, at);
   let contextStart: number | undefined; // first turn's starting context, for the guard
+
+  // ----- the person's side of this stage -----
+  const queued: string[] = human.notes.splice(0); // notes for the next prompt
+  let turnActive = false;
+  let steering = true; // until the harness says it has no _session/steering
+  let paused = false;
+  let resumeWith: string | undefined;
+  let wake: ((text: string | null) => void) | undefined;
+  const cancelTurn = () => turnActive && s.conn.notify("session/cancel", { sessionId: s.sessionId });
+  const queue = (text: string) => {
+    queued.push(text);
+    live.emit({ e: "steer", stage: id, text, via: "queued" });
+  };
+  human.current = {
+    steer: (text) => {
+      if (wake) {
+        const w = wake;
+        wake = undefined;
+        live.emit({ e: "steer", stage: id, text, via: "resumed" });
+        return w(text);
+      }
+      if (paused) {
+        resumeWith = text;
+        return live.emit({ e: "steer", stage: id, text, via: "resumed" });
+      }
+      if (!turnActive || !steering) return queue(text);
+      // mid-turn: OpenCode, Claude and Codex accept it (docs/PRD.md 11.1); otherwise after the turn
+      s.conn
+        .request<any>("_session/steering", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, 30_000)
+        .then((r) => (r?.outcome === "injected" || r?.outcome === "startedNewTurn" ? live.emit({ e: "steer", stage: id, text, via: "injected" }) : queue(text)))
+        .catch((e: Error) => {
+          if (/not found|unsupported|unknown method/i.test(e.message)) steering = false;
+          queue(text);
+        });
+    },
+    pause: () => {
+      if (paused || wake) return;
+      paused = true;
+      cancelTurn();
+    },
+    interrupt: (text) => {
+      resumeWith = text;
+      live.emit({ e: "steer", stage: id, text, via: "resumed" });
+      if (!paused) {
+        paused = true;
+        cancelTurn();
+      }
+    },
+    stop: () => {
+      cancelTurn();
+      if (wake) {
+        const w = wake;
+        wake = undefined;
+        w(null);
+      }
+    },
+    answer: () => {},
+  };
+  /** After a pause: the message to continue with, or null when the run was stopped. */
+  const afterPause = async (): Promise<string | null> => {
+    paused = false;
+    const text = resumeWith ?? (await new Promise<string | null>((res) => ((wake = res), live.emit({ e: "waiting", stage: id, for: "message" }))));
+    resumeWith = undefined;
+    return human.stopped ? null : text;
+  };
 
   const turn = async (round: number, text: string) => {
     const start = log.length;
     const tt = Date.now();
+    turnActive = true;
     const r = await s.conn
       .request("session/prompt", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, stage.timeout_s * 1000)
       .then((x: any) => ({ stop: String(x?.stopReason ?? "unknown"), usage: (x?.usage ?? {}) as Record<string, number> }))
-      .catch((e: Error) => ({ stop: /timeout/.test(e.message) ? "timeout" : "agent_error", usage: {} as Record<string, number> }));
+      .catch((e: Error) => ({ stop: /timeout/.test(e.message) ? "timeout" : "agent_error", usage: {} as Record<string, number> }))
+      .finally(() => (turnActive = false));
     if (r.stop === "timeout") s.conn.notify("session/cancel", { sessionId: s.sessionId });
     const events = log.slice(start);
     const reply = events.flatMap((e) => (e.t === "reply" ? [e.text] : [])).join("");
@@ -229,34 +393,60 @@ async function runStage(p: StageInput): Promise<StageResult> {
     return { stop, tokens: r.usage.totalTokens ?? 0 };
   };
 
-  // rounds: prompt → gates → feedback, recursively, until done or max_rounds
-  const rounds = async (round: number, text: string, warnUsed: boolean, tokens: number): Promise<{ status: string; rounds: number; tokens: number }> => {
+  type Rounds = { status: string; rounds: number; tokens: number };
+  type Why = "task" | "gates" | "notes" | "message";
+  // rounds: prompt → gates → feedback, recursively, until done or max_rounds. Rounds started by a
+  // person (`extra`) do not use up max_rounds.
+  const rounds = async (round: number, text: string, why: Why, warnUsed: boolean, tokens: number, extra: number): Promise<Rounds> => {
+    if (human.stopped) return { status: "stopped", rounds: round - 1, tokens };
+    if (paused) {
+      const msg = await afterPause();
+      if (msg === null) return { status: "stopped", rounds: round - 1, tokens };
+      return rounds(round, `${text}\n\n${notesSection([msg])}`, why, warnUsed, tokens, extra);
+    }
+    live.emit({ e: "prompt", ...at, round, text, why });
     const r = await turn(round, text);
     const total = tokens + r.tokens;
+    if (human.stopped) return { status: "stopped", rounds: round, tokens: total };
+    if (paused) {
+      const msg = await afterPause();
+      if (msg === null) return { status: "stopped", rounds: round, tokens: total };
+      return rounds(round + 1, msg, "message", warnUsed, total, extra + 1);
+    }
     if (isHarnessFailure(r.stop)) return { status: r.stop, rounds: round, tokens: total };
     const results = checks.gates.map((c) => ({ c, r: runCheck(c, wt, dirs) }));
     results.forEach(gate(round));
-    const v = evaluateGates(results, round, stage.max_rounds, warnUsed);
-    return v.next === "retry" ? rounds(round + 1, v.feedback, warnUsed || v.status === "pass", total) : { status: v.status, rounds: round, tokens: total };
+    const v = evaluateGates(results, round - extra, stage.max_rounds, warnUsed);
+    const notes = notesSection(queued.splice(0));
+    if (v.next === "retry") return rounds(round + 1, `${v.feedback}${notes ? `\n\n${notes}` : ""}`, "gates", warnUsed || v.status === "pass", total, extra);
+    if (notes) return rounds(round + 1, `${notes}\n\nTake these into account and finish the task.`, "notes", warnUsed, total, extra + 1);
+    return { status: v.status, rounds: round, tokens: total };
   };
 
   const prose = stage.prose ? `${readFileSync(resolve(l.dir, stage.prose), "utf8").trim()}\n\n` : "";
   const rules = permissionsProse(stage.allow_kinds, stage.permissions);
-  const g = await rounds(1, `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}`, false, 0).finally(() => s.conn.close());
+  const notes = notesSection(queued.splice(0));
+  const first = `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${notes ? `\n\n${notes}` : ""}`;
+  const g = await rounds(1, first, "task", false, 0, 0).finally(() => {
+    human.current = undefined;
+    human.notes.push(...queued.splice(0)); // a late note goes to the next stage
+    return s.conn.close();
+  });
 
   // hidden checks: the agent never sees their content or result
-  const hidden = isHarnessFailure(g.status) ? [] : checks.hidden.map((c) => ({ c, r: runCheck(c, wt, dirs) }));
+  const skipChecks = isHarnessFailure(g.status) || g.status === "stopped";
+  const hidden = skipChecks ? [] : checks.hidden.map((c) => ({ c, r: runCheck(c, wt, dirs) }));
   hidden.forEach(gate(g.rounds));
   const ev = readEvents(TELEMETRY);
   const usedTools = new Set(
     ev.flatMap((e) => (e.span === "tool" && e.run === ctx.run && e.stage === id && (e.visit ?? 1) === p.visit && e.status === "ok" ? [`${e.server}__${e.tool}`] : [])),
   );
-  const status = finalStatus(g.status, hidden, stage.require, usedTools);
+  const status = g.status === "stopped" ? "stopped" : finalStatus(g.status, hidden, stage.require, usedTools);
   const guard = l.cfg.context_guard;
   const context = guard.enabled
     ? contextVerdict(contextHistory(ev, { fp: ctx.fp, stage: id, harness }, ctx.run), contextStart, guard.tolerance, guard.min_samples)
     : "unknown";
-  const next = isHarnessFailure(status) ? "end" : nextStage(l.cfg, id, status);
+  const next = isHarnessFailure(status) || status === "stopped" ? "end" : nextStage(l.cfg, id, status);
 
   // handoff: commit whatever the stage produced
   git(wt, ["add", "-A"]);
@@ -266,7 +456,9 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const ms = Date.now() - t0;
   sink.emit(ctx, {
     span: "stage.end", status, rounds: g.rounds, ms, tokens_total: g.tokens, files_changed: d.files, lines_added: d.added, lines_deleted: d.deleted, context, next,
+    ...(human.stage ? { interventions: human.stage } : {}),
   });
+  live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch });
   return { id, visit: p.visit, status, rounds: g.rounds, tokens: g.tokens, ms, sha: head, branch, worktree: wt, context, next };
 }
 
@@ -275,7 +467,13 @@ export type RunResult = { run: string; status: string; fp: string; topo: string;
 /** Pure: the run's status once the graph reached "end" (or stopped). */
 export const runStatus = (results: StageResult[], stopped?: string) => stopped ?? results.at(-1)?.status ?? "error";
 
-export async function runWorkflow(p: { l: Loaded; project: string; task: string; taskId?: string; base?: string; quiet?: boolean }): Promise<RunResult> {
+export type RunInput = {
+  l: Loaded; project: string; task: string; taskId?: string; base?: string; quiet?: boolean;
+  /** Called with the run's live bus before the first stage starts: adapters subscribe and send commands here. */
+  attach?: (live: Live, run: string) => void;
+};
+
+export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const project = git(resolve(p.project), ["rev-parse", "--show-toplevel"]);
   const plugins = loadPlugins(p.l.cfg, p.l.dir);
   const fp = fingerprint(p.l, plugins);
@@ -288,13 +486,43 @@ export async function runWorkflow(p: { l: Loaded; project: string; task: string;
   const say = (s: string) => p.quiet || process.stdout.write(s);
   const t0 = Date.now();
   const cfg = p.l.cfg;
+
+  // commands from every adapter go to the stage that is running (or wait for the next prompt)
+  const live = createLive(runDir);
+  const human: Human = { live, stopped: false, notes: [], total: 0, stage: 0 };
+  live.onCommand((c) => {
+    if (c.c !== "approve" && c.c !== "reject") {
+      human.total++;
+      human.stage++;
+    }
+    const cur = human.current;
+    switch (c.c) {
+      case "stop":
+        human.stopped = true;
+        return cur?.stop();
+      case "steer":
+      case "interrupt":
+        if (cur) return c.c === "steer" ? cur.steer(c.text) : cur.interrupt(c.text);
+        human.notes.push(c.text);
+        return live.emit({ e: "steer", text: c.text, via: "queued" });
+      case "pause":
+        return cur?.pause();
+      case "approve":
+      case "reject":
+        return cur?.answer(c.c === "approve", c.text);
+    }
+  });
+  p.attach?.(live, run);
+  say(`  run ${run}  (watch: jig watch ${run})\n`);
   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length });
+  live.emit({ e: "run.start", run, task: p.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit
   type Walk = { results: StageResult[]; stopped?: string };
-  const step = async (id: string, base: string, visits: Record<string, number>, results: StageResult[]): Promise<Walk> => {
+  const step = async (id: string, base: string, prevBase: string, visits: Record<string, number>, results: StageResult[]): Promise<Walk> => {
     if (id === "end") return { results };
+    if (human.stopped) return { results, stopped: "stopped" };
     const stage = cfg.workflow[id];
     const visit = (visits[id] ?? 0) + 1;
     if (visit > stage.max_visits) {
@@ -303,19 +531,24 @@ export async function runWorkflow(p: { l: Loaded; project: string; task: string;
     }
     say(`  ${visitName(id, visit)} (${stage.harness}) ... `);
     try {
-      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, task: p.task, ctx, sink });
+      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, prevBase, task: p.task, ctx, sink, human, say });
       say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}\n`);
-      return step(r.next, r.sha, { ...visits, [id]: visit }, [...results, r]);
+      return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r]);
     } catch (e) {
       say(`error: ${(e as Error).message}\n`);
       return { results, stopped: "error" };
     }
   };
-  const walk = await step(cfg.start ?? Object.keys(cfg.workflow)[0], git(project, ["rev-parse", p.base ?? "HEAD"]), {}, []);
+  const head = git(project, ["rev-parse", p.base ?? "HEAD"]);
+  const walk = await step(cfg.start ?? Object.keys(cfg.workflow)[0], head, head, {}, []);
   const status = runStatus(walk.results, walk.stopped);
 
   const ms = Date.now() - t0;
-  sink.emit(ctx, { span: "run.end", status, ms, tokens_total: walk.results.reduce((a, r) => a + r.tokens, 0), stages_run: walk.results.length });
+  const tokens = walk.results.reduce((a, r) => a + r.tokens, 0);
+  sink.emit(ctx, { span: "run.end", status, ms, tokens_total: tokens, stages_run: walk.results.length, ...(human.total ? { interventions: human.total } : {}) });
+  const branch = walk.results.filter((r) => r.branch).at(-1)?.branch;
+  live.emit({ e: "run.end", run, status, ms, tokens, ...(branch ? { branch } : {}) });
+  live.close();
   const result = { run, status, fp, topo, stages: walk.results, ms };
   // local run record: paths and branches stay on this machine, telemetry has none of them
   writeFileSync(join(runDir, "run.json"), JSON.stringify({ ...result, variant: p.l.variant, factory: p.l.path, project }, null, 2));

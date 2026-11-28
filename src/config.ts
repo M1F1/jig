@@ -128,6 +128,14 @@ export const IDENTITY = "identity";
 export const isIdentityStage = (st: Pick<Stage, "harness">) => parseHarness(st.harness).id === IDENTITY;
 
 /**
+ * A stage with `harness: human` asks a person: it shows the previous stage's changes and waits for
+ * approve (status pass) or reject (status fail_human); the note or reason goes to the next stage.
+ * Swapping it for `identity` (no approval) keeps the topology, so both can be compared.
+ */
+export const HUMAN = "human";
+export const isHumanStage = (st: Pick<Stage, "harness">) => parseHarness(st.harness).id === HUMAN;
+
+/**
  * Pure: the factory's topology id. Two configs with the same topology (stage ids and order, edges,
  * visit limits, gate slots, required tools, slot names) are comparable, whatever is bound to the
  * nodes and slots: harnesses, models, plugins (identity included), prompts, prose, permissions.
@@ -139,9 +147,10 @@ export function topology(cfg: Factory): string {
     start: cfg.start ?? ids[0],
     stages: ids.map((id) => {
       const st = cfg.workflow[id];
-      const edges = Object.fromEntries(
-        [...STAGE_STATUSES.filter((s) => s !== "fail"), "fail"].map((status) => [status, nextStage(cfg, id, status)]),
-      );
+      // fail_human counts only where it is routed explicitly: existing topology ids stay the same,
+      // and a human stage swapped for identity keeps its edges
+      const statuses = [...STAGE_STATUSES.filter((s) => s !== "fail" && s !== "fail_human"), ...(routes(st, "fail_human") ? ["fail_human"] : []), "fail"];
+      const edges = Object.fromEntries(statuses.map((status) => [status, nextStage(cfg, id, status)]));
       return { id, edges, max_visits: st.max_visits, gate: [...st.gate].sort(), require: [...st.require].sort() };
     }),
     slots: Object.entries(cfg.slots).flatMap(([g, s]) => Object.keys(s).map((n) => `${g}.${n}`)).sort(),
@@ -165,7 +174,9 @@ const withToolsets = (cfg: Factory): Factory => ({
   ),
 });
 
-export const STAGE_STATUSES = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail"] as const;
+export const STAGE_STATUSES = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail_human", "fail"] as const;
+
+const routes = (st: Stage, status: string) => typeof st.next === "object" && st.next !== null && status in st.next;
 
 /** Pure: everything that can be wrong in a config without touching the machine. */
 export function validate(cfg: Factory): string[] {
@@ -175,6 +186,9 @@ export function validate(cfg: Factory): string[] {
     ...(cfg.start && !ids.includes(cfg.start) ? [`start ${cfg.start} is not a stage`] : []),
     ...Object.entries(cfg.workflow).flatMap(([id, st]) => [
       ...st.gate.filter((g) => !slotRef(cfg, g)).map((g) => `stage ${id}: gate ${g} is not a slot in slots:`),
+      ...(isHumanStage(st) && (st.gate.length || Object.keys(st.mcp).length || st.tools.length || st.require.length)
+        ? [`stage ${id}: a human stage has no gate, mcp, tools or require`]
+        : []),
       ...st.tools.filter((t) => !cfg.toolsets[t]).map((t) => `stage ${id}: toolset ${t} is not defined in toolsets:`),
       ...Object.keys(st.mcp).filter((m) => !cfg.mcp[m]).map((m) => `stage ${id}: mcp server ${m} is not defined in mcp:`),
       ...(typeof st.next === "string" ? target(id, st.next) : Object.entries(st.next ?? {}).flatMap(([k, to]) => [

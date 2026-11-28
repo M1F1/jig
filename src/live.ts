@@ -1,0 +1,197 @@
+// Live view and control of a run: one core, several adapters (terminal: `jig watch` / `jig steer`;
+// editors: `jig acp`). Every adapter reads the same events and sends the same commands, parsed by
+// the same function, so `/stop` means the same thing in a terminal and in Zed.
+//
+// Events carry content (agent text, tool calls, diffs, your messages). They stay on this machine,
+// in the run directory next to run.json, and never reach telemetry: telemetry only counts
+// interventions. Commands from other processes arrive through an append-only inbox file.
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export type FileDiff = { path: string; oldText: string | null; newText: string | null; added: number; deleted: number };
+export type Waiting = "message" | "approval" | "reason";
+
+/** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
+export type LiveEvent = { ts?: number } & (
+  | { e: "run.start"; run: string; task: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
+  | { e: "stage.start"; stage: string; visit: number; harness: string }
+  | { e: "agent"; stage: string; visit: number; update: any }
+  | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
+  | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; status: string; findings: number; text?: string }
+  | { e: "permission"; stage: string; visit: number; key: string; allow: boolean; subject?: string }
+  | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer" }
+  | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
+  | { e: "answer"; stage: string; approve: boolean; text?: string }
+  | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string }
+  | { e: "run.end"; run: string; status: string; ms: number; tokens: number; branch?: string }
+);
+
+export type Command =
+  | { c: "steer"; text: string } // a message for the agent: mid-turn where the harness supports it, otherwise after the turn
+  | { c: "pause" } // cancel the agent's current turn and wait for a message
+  | { c: "interrupt"; text: string } // pause, then continue with this message
+  | { c: "stop" } // end the run; worktrees and branches stay
+  | { c: "approve"; text?: string } // a human stage: accept (with an optional note for the next stage)
+  | { c: "reject"; text?: string }; // a human stage: request changes (the reason goes to the next stage)
+
+/** The commands every adapter offers (the ACP adapter announces them as slash commands). */
+export const COMMANDS: { name: string; hint?: string; description: string }[] = [
+  { name: "interrupt", hint: "message", description: "Stop the agent's current turn and continue with this message (also: !message)" },
+  { name: "pause", description: "Stop the agent's current turn and wait for your message" },
+  { name: "approve", hint: "optional note", description: "Accept at a human stage; the note goes to the next stage" },
+  { name: "reject", hint: "what should change", description: "Request changes at a human stage" },
+  { name: "stop", description: "End the run (worktrees and branches stay)" },
+  { name: "status", description: "Where the run is now" },
+  { name: "help", description: "List the commands" },
+];
+
+export type Input = Command | { c: "status" } | { c: "help" } | { c: "error"; message: string };
+
+/** Pure: what a line typed by a person means. Plain text is a message for the agent. */
+export function parseInput(line: string): Input {
+  const t = line.trim();
+  if (!t) return { c: "error", message: "empty message" };
+  if (t.startsWith("!")) return t.slice(1).trim() ? { c: "interrupt", text: t.slice(1).trim() } : { c: "pause" };
+  if (!t.startsWith("/")) return { c: "steer", text: t };
+  const [, name, rest = ""] = /^\/(\S+)\s*([\s\S]*)$/.exec(t) ?? [];
+  const arg = rest.trim();
+  switch (name) {
+    case "interrupt":
+      return arg ? { c: "interrupt", text: arg } : { c: "pause" };
+    case "pause":
+    case "stop":
+    case "status":
+    case "help":
+      return { c: name };
+    case "approve":
+      return arg ? { c: "approve", text: arg } : { c: "approve" };
+    case "reject":
+      return arg ? { c: "reject", text: arg } : { c: "reject" };
+    default:
+      return { c: "error", message: `unknown command /${name} (try /help)` };
+  }
+}
+
+/** Pure: a run's state, reduced from its events (for /status and the adapters). */
+export type LiveState = { run?: string; stage?: string; visit?: number; waiting?: Waiting; ended?: string; stages: Record<string, string> };
+export const reduceState = (s: LiveState, e: LiveEvent): LiveState => {
+  switch (e.e) {
+    case "run.start":
+      return { ...s, run: e.run, stages: Object.fromEntries(e.stages.map((x) => [x.id, "pending"])) };
+    case "stage.start":
+      return { ...s, stage: e.stage, visit: e.visit, waiting: undefined, stages: { ...s.stages, [e.stage]: "running" } };
+    case "waiting":
+      return { ...s, waiting: e.for };
+    case "steer":
+    case "answer":
+    case "prompt":
+      return { ...s, waiting: undefined };
+    case "stage.end":
+      return { ...s, waiting: undefined, stages: { ...s.stages, [e.stage]: e.status } };
+    case "run.end":
+      return { ...s, waiting: undefined, stage: undefined, ended: e.status };
+    default:
+      return s;
+  }
+};
+
+export const statusLine = (s: LiveState) =>
+  s.ended
+    ? `run ${s.run}: ${s.ended}`
+    : `run ${s.run ?? "?"}: ${Object.entries(s.stages).map(([id, st]) => `${id}=${st}`).join(" ")}${s.waiting ? `  (waiting for ${s.waiting === "message" ? "your message" : s.waiting === "approval" ? "/approve or /reject" : "what should change"})` : ""}`;
+
+// ---------- the bus ----------
+
+export type Live = {
+  emit: (e: LiveEvent) => void;
+  subscribe: (fn: (e: LiveEvent) => void) => () => void;
+  /** Commands from any adapter, in this process or another one (through the inbox file). */
+  onCommand: (fn: (c: Command) => void) => () => void;
+  send: (c: Command) => void;
+  close: () => void;
+};
+
+export const liveFile = (runDir: string) => join(runDir, "live.ndjson");
+export const inboxFile = (runDir: string) => join(runDir, "inbox.ndjson");
+
+/** Read the lines appended to a file since `offset`. */
+const readFrom = (file: string, offset: number): { lines: string[]; offset: number } => {
+  if (!existsSync(file)) return { lines: [], offset };
+  const size = statSync(file).size;
+  if (size <= offset) return { lines: [], offset };
+  const fd = openSync(file, "r");
+  const buf = Buffer.alloc(size - offset);
+  readSync(fd, buf, 0, buf.length, offset);
+  closeSync(fd);
+  const text = buf.toString("utf8");
+  const end = text.lastIndexOf("\n") + 1; // only complete lines
+  return { lines: text.slice(0, end).split("\n").filter(Boolean), offset: offset + Buffer.byteLength(text.slice(0, end)) };
+};
+
+const parse = <T>(l: string): T[] => {
+  try {
+    return [JSON.parse(l) as T];
+  } catch {
+    return [];
+  }
+};
+
+/** Follow a file: call `fn` for every complete JSON line, now and as lines are appended. */
+export function follow<T>(file: string, fn: (x: T) => void, opts: { from?: "start" | "end"; everyMs?: number } = {}) {
+  let offset = opts.from === "end" && existsSync(file) ? statSync(file).size : 0;
+  const tick = () => {
+    const r = readFrom(file, offset);
+    offset = r.offset;
+    r.lines.flatMap((l) => parse<T>(l)).forEach(fn);
+  };
+  tick();
+  const timer = setInterval(tick, opts.everyMs ?? 150);
+  return () => clearInterval(timer);
+}
+
+/** The bus of one run: events are appended to live.ndjson, commands are read from inbox.ndjson. */
+export function createLive(runDir: string): Live {
+  const subs = new Set<(e: LiveEvent) => void>();
+  const handlers = new Set<(c: Command) => void>();
+  writeFileSync(inboxFile(runDir), "", { flag: "a" });
+  // commands sent before this run started (an old inbox) are not replayed
+  const stop = follow<Command>(inboxFile(runDir), (c) => handlers.forEach((h) => h(c)), { from: "end", everyMs: 100 });
+  return {
+    emit: (e) => {
+      const ev = { ts: Date.now(), ...e } as LiveEvent;
+      appendFileSync(liveFile(runDir), `${JSON.stringify(ev)}\n`);
+      subs.forEach((f) => f(ev));
+    },
+    subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)),
+    onCommand: (fn) => (handlers.add(fn), () => handlers.delete(fn)),
+    send: (c) => sendCommand(runDir, c),
+    close: () => {
+      stop();
+      subs.clear();
+      handlers.clear();
+    },
+  };
+}
+
+export const sendCommand = (runDir: string, c: Command) => appendFileSync(inboxFile(runDir), `${JSON.stringify(c)}\n`);
+
+export const readLive = (runDir: string): LiveEvent[] =>
+  existsSync(liveFile(runDir)) ? readFileSync(liveFile(runDir), "utf8").split("\n").filter(Boolean).flatMap((l) => parse<LiveEvent>(l)) : [];
+
+/** The most recently started run that has a live log (for `jig watch` / `jig steer last`). */
+export function latestRun(runsDir: string): string | undefined {
+  if (!existsSync(runsDir)) return undefined;
+  return readdirSync(runsDir)
+    .filter((r) => existsSync(liveFile(join(runsDir, r))))
+    .map((r) => ({ r, t: statSync(liveFile(join(runsDir, r))).birthtimeMs }))
+    .sort((a, b) => b.t - a.t)[0]?.r;
+}
+
+/** Pure: added/deleted line counts between two texts (a multiset diff, enough for a summary). */
+export function lineCounts(oldText: string | null, newText: string | null) {
+  const count = (t: string | null) => (t ?? "").split("\n").filter((l, i, a) => l || i < a.length - 1).reduce((m, l) => m.set(l, (m.get(l) ?? 0) + 1), new Map<string, number>());
+  const a = count(oldText);
+  const b = count(newText);
+  const minus = (x: Map<string, number>, y: Map<string, number>) => [...x].reduce((n, [l, c]) => n + Math.max(0, c - (y.get(l) ?? 0)), 0);
+  return { added: minus(b, a), deleted: minus(a, b) };
+}

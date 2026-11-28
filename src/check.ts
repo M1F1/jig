@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type Loaded, type Stage, isIdentityStage, parseHarness } from "./config.ts";
+import { type Loaded, type Stage, isHumanStage, isIdentityStage, parseHarness } from "./config.ts";
 import { HARNESSES } from "./harness.ts";
 import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
 import { type Upstream, resolveSecret } from "./proxy.ts";
@@ -109,6 +109,7 @@ export async function dryRun(l: Loaded, project: string, opts: { live?: boolean 
   const dirs = binDirs(resolve(project), JIG_ROOT);
   const forStage = async (id: string, stage: Stage) => {
     if (isIdentityStage(stage)) return [finding(id)("identity stage (no agent, no checks)", true, "")];
+    if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
     const st = staticChecks(l, id, stage, plugins, dirs);
     const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs) : [];
     return [...st.findings, ...live];

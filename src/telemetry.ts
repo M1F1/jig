@@ -26,7 +26,9 @@ const base = {
 
 export const TelemetryEvent = z.discriminatedUnion("span", [
   z.object({ ...base, span: z.literal("run.start"), stages_total: N }).strict(),
-  z.object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional() }).strict(),
+  z
+    .object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional(), interventions: N.optional() })
+    .strict(),
   z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional() }).strict(),
   z
     .object({
@@ -41,6 +43,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       lines_deleted: N,
       context: z.enum(["ok", "polluted", "unknown"]).optional(), // context guard verdict
       next: Id.optional(), // the stage the graph goes to next, or "end"
+      interventions: N.optional(), // messages, pauses and stops from a person (their content is never recorded)
     })
     .strict(),
   z

@@ -162,7 +162,15 @@ export function materialize(h: HomeSetup) {
   h.links.filter((l) => existsSync(l.target) && !existsSync(l.path)).forEach((l) => symlinkSync(l.target, l.path));
 }
 
-export const HARNESSES: Record<string, HarnessAdapter> = { opencode, claude, codex, antigravity, cursor };
+// Tests only: a scripted ACP agent (test/fake-agent.ts), available when JIG_FAKE_AGENT points to it.
+const fake: HarnessAdapter = {
+  id: "fake",
+  bin: "bun",
+  hint: "tests only: set JIG_FAKE_AGENT",
+  plan: () => ({ launch: { cmd: process.execPath, args: [process.env.JIG_FAKE_AGENT ?? ""], env: {} }, home: noHome }),
+};
+
+export const HARNESSES: Record<string, HarnessAdapter> = { opencode, claude, codex, antigravity, cursor, ...(process.env.JIG_FAKE_AGENT ? { fake } : {}) };
 
 export function adapter(id: string): HarnessAdapter {
   const a = HARNESSES[id];

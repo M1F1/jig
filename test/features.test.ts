@@ -134,7 +134,7 @@ describe("permissions prose", () => {
     const p = permissionsProse(["read", "edit"], { execute: { allow: ["pytest", "ruff"], deny: ["rm"] }, edit: { allow: ["src/**"], deny: [] } });
     expect(p).toContain("- Shell: allowed commands: `pytest`, `ruff`, nothing else; never: `rm`.");
     expect(p).toContain("- File edits: allowed paths: `src/**`.");
-    expect(permissionsProse(["read", "edit", "execute"], {})).toBe("");
+    expect(permissionsProse(["read", "edit", "execute", "delete"], {})).toBe("");
     expect(permissionsProse(["read"], {})).toContain("- Shell: not allowed in this stage.");
   });
 });

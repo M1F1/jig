@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // jig: a harness-agnostic software factory for CLI coding agents.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stringify } from "yaml";
 import { dryRun, printFindings } from "./check.ts";
@@ -13,19 +13,30 @@ import { reportRuns, reportVariants } from "./report.ts";
 import { TELEMETRY, fingerprint, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
 import { readEvents } from "./telemetry.ts";
+import { serveAcp } from "./acp.ts";
+import { type Live, latestRun, parseInput, readLive, reduceState, sendCommand, statusLine } from "./live.ts";
+import { JIG_HOME, JIG_ROOT } from "./util.ts";
+import { helpText, watch } from "./watch.ts";
 
 const HELP = `jig — software factory for CLI coding agents (ACP + MCP), tuned like an ML experiment
 
 usage:
   jig plan  <factory.yaml> [--variant exp/name]          resolved config, gates per stage, fingerprint
   jig check <factory.yaml> [--project dir] [--static]    dry run on this machine, zero tokens
-  jig run   <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check]
+  jig run   <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check] [--watch]
   jig experiment <factory.yaml> <experiment> --project dir (--task ... ) [--task-id id]
   jig report [--run id] [--last n] [--by-variant]
   jig push [--url u] [--token t] [--dry-run]               opt-in upload of telemetry to a jig-telemetry server
                                                            (env: JIG_TELEMETRY_URL, JIG_TELEMETRY_TOKEN)
   jig init <factory.yaml> [--preset python|typescript]     a minimal factory to start from
   jig plugins [--json]                                     available plugins: params, defaults, requirements
+
+watch and steer a run (the same commands in the terminal and in an editor):
+  jig watch [run | last]                                   live view; what you type goes to the agent
+  jig steer <run | last> "<message | /command>"            from another terminal or an agent
+  jig acp <factory.yaml> [--variant exp/name]              jig as an ACP agent for Zed, JetBrains, ...
+  commands: a plain message (mid-turn where the harness supports it), !message or /interrupt <message>,
+            /pause, /approve [note], /reject <what should change>, /stop, /status, /help
 
 compose the graph (every change is validated; the file is written only when the result is valid):
   jig graph show <factory.yaml> [--json | --mermaid] [--variant exp/name]
@@ -70,6 +81,7 @@ const { values: o, positionals: pos } = parseArgs({
     json: { type: "boolean", default: false },
     mermaid: { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
+    watch: { type: "boolean", default: false },
     url: { type: "string" },
     token: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
@@ -255,7 +267,13 @@ async function run(l: Loaded) {
     if (!(await check(l, true))) fail("dry run failed; not starting the run (use --skip-check to override)");
   }
   console.log(`\nrun (${l.variant})`);
-  const r = await runWorkflow({ l, project: o.project!, task: taskText(), taskId: o["task-id"] });
+  // --watch: the live view in this terminal, and what you type goes to the agent
+  let watching: Promise<string> | undefined;
+  const attach = o.watch
+    ? (live: Live, run: string) => (watching = watch({ runDir: runDir(run), subscribe: live.subscribe, send: live.send, input: !!process.stdin.isTTY, color: !!process.stdout.isTTY }))
+    : undefined;
+  const r = await runWorkflow({ l, project: o.project!, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach });
+  await watching;
   console.log(`\n${r.status}  run=${r.run} topo=${r.topo} fp=${r.fp} ${(r.ms / 1000).toFixed(1)}s`);
   r.stages.filter((s) => s.branch).forEach((s) => console.log(`  ${s.visit > 1 ? `${s.id}.${s.visit}` : s.id}: branch ${s.branch}  worktree ${s.worktree}`));
   return r;
@@ -280,6 +298,25 @@ async function experiment(path: string, name: string) {
   reportVariants(readEvents(TELEMETRY).filter((x) => runs.includes(x.run)));
 }
 
+const runDir = (run: string) => join(JIG_HOME, "runs", run);
+const pickRun = (arg: string | undefined) => {
+  const run = !arg || arg === "last" ? latestRun(join(JIG_HOME, "runs")) : arg;
+  if (!run || !existsSync(join(runDir(run), "live.ndjson"))) fail(run ? `run ${run} has no live log` : "no runs yet");
+  return run!;
+};
+
+function steer(run: string, line: string) {
+  const dir = runDir(run);
+  const state = readLive(dir).reduce(reduceState, { stages: {} });
+  const i = parseInput(line);
+  if (i.c === "help") return console.log(helpText());
+  if (i.c === "status") return console.log(statusLine(state));
+  if (i.c === "error") fail(i.message);
+  if (state.ended) fail(`run ${run} ended (${state.ended})`);
+  sendCommand(dir, i as never);
+  console.log(`✓ sent to ${run}${state.stage ? ` (${state.stage})` : ""}`);
+}
+
 function report() {
   const ev = readEvents(TELEMETRY);
   if (o["by-variant"]) return reportVariants(ev);
@@ -302,5 +339,16 @@ else if (cmd === "push") {
   console.log(`${o["dry-run"] ? "would push" : "pushed"} ${r.events} event(s) in ${r.batches} batch(es)${o["dry-run"] ? "" : `: accepted=${r.accepted} duplicates=${r.duplicates} rejected=${r.rejected}`}`);
 }
 else if (cmd === "plugins") plugins();
+else if (cmd === "watch") {
+  const run = pickRun(pos[1]);
+  await watch({ runDir: runDir(run), send: (c) => sendCommand(runDir(run), c), input: !!process.stdin.isTTY, color: !!process.stdout.isTTY });
+  process.exit(0);
+} else if (cmd === "steer") steer(pickRun(pos[1]), pos.slice(2).join(" ") || fail("missing <message | /command>"));
+else if (cmd === "acp") {
+  const version = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;
+  const file = resolve(factoryArg());
+  loadFactory(file, o.variant); // fail early, before the editor connects
+  await serveAcp({ factory: file, variant: o.variant!, version });
+}
 else if (cmd === "init") init(pos[1] ?? fail("missing <factory.yaml>"));
 else fail(`unknown command ${cmd}\n\n${HELP}`);

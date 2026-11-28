@@ -110,17 +110,61 @@ Built-in plugins:
 
 Every slot also accepts `plugin: identity`.
 
+## Watch and steer a run (terminal or editor)
+
+One core, two adapters: the same events and the same commands in a terminal and in an editor.
+
+```sh
+jig run factory.yaml --project . --task "..." --watch      # live view in this terminal; type to steer
+jig watch last                                            # attach to a running run from another terminal
+jig steer last "use fixed amounts, not percentages"       # from a script or another agent
+jig acp factory.yaml                                      # jig as an ACP agent (Zed, JetBrains, ...)
+```
+
+| what you type | what happens |
+|---|---|
+| a plain message | goes to the agent mid-turn (`_session/steering`: OpenCode, Claude, Codex), otherwise with the next prompt |
+| `!message` or `/interrupt message` | cancels the agent's turn and continues with your message (same session, context kept) |
+| `/pause` | cancels the turn and waits for your message |
+| `/approve [note]`, `/reject <what should change>` | answers a `harness: human` stage |
+| `/stop` | ends the run; worktrees and branches stay |
+| `/status`, `/help` | |
+
+**Editor.** In Zed, add jig as a custom agent server, e.g. in `settings.json`:
+
+```json
+"agent_servers": { "jig": { "command": "bun", "args": ["/path/to/jig/src/cli.ts", "acp", "/path/to/factory.yaml"] } }
+```
+
+Your first message is the task, and the run starts in the project's directory. Then:
+- The editor's plan shows the graph's progress, and the running stage's own plan is nested under it.
+- Tool calls, diffs, gate results and rule rejections appear as tool calls.
+- The stop button pauses the agent: your next message continues it.
+- A human stage asks with Approve / Request changes buttons and shows the previous stage's diff.
+
+**Human stage.** `harness: human` is a node that shows the previous stage's changes and waits. An approval sets status `pass`, a rejection `fail_human`. The note or the reason goes into the next stage's prompt as "Notes from a person".
+
+```yaml
+approve: {harness: human, prompt: "Is this plan right for: {task}?", next: {pass: implement, fail_human: plan}, max_visits: 3}
+```
+
+Swapping it for `identity` (no approval) keeps the topology id, so factories with and without a person in the loop can be compared.
+
+**Telemetry** counts interventions (`interventions` on `stage.end` and `run.end`) and never records their text. Runs a person stepped into, or stopped, are kept out of variant comparisons, like harness failures and polluted runs (`steered` column).
+
 ## Data
 
 - `~/.jig/telemetry.jsonl`: numbers and identifiers only (`JIG_HOME` changes the directory).
 - `~/.jig/runs/<run>/<stage>/wt`: the stage worktree, kept after the run, on branch `jig/<run>/<stage>`.
+- `~/.jig/runs/<run>/live.ndjson`: the live log the adapters read (agent text, tool calls, diffs, your messages), and `inbox.ndjson`, the commands. Both are local only and never go to telemetry or `jig push`.
 - `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry. Neither does `permissions.log`, which `JIG_DEBUG=permissions` writes next to each stage.
 - `jig push` uploads telemetry, and only telemetry, to a [jig-telemetry](https://github.com/M1F1/jig-telemetry) server (`JIG_TELEMETRY_URL`, `JIG_TELEMETRY_TOKEN`). It is opt-in, and a cursor remembers how far it got.
 
 ## PoC limitations
 
 - Prose is injected into the prompt instead of being rendered natively per harness (F12a).
-- Feedback comes only after a turn; there is no `_session/steering` yet.
+- Gate feedback still comes after a turn. A person's message goes mid-turn where the harness has `_session/steering` (not Antigravity), otherwise with the next prompt.
+- `jig watch` is a scrolling log, not a full-screen view. The editor adapter runs one run per chat session, and the result stays on a branch: jig does not merge it.
 - The context guard needs 3 earlier runs with the same `fp`, stage and harness before it has a verdict.
 - Reports show means only. Confidence intervals and pairs are planned for M4, and there is no lab yet (M5).
 - Only `deny` command rules are rendered natively. `allow` rules and path rules are enforced by the kernel through permission requests, and Claude auto-allows read-only commands without asking (PRD 11.4).

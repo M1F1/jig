@@ -1,0 +1,3 @@
+[test]
+# every test run gets its own JIG_HOME and the scripted ACP agent (harness: fake)
+preload = ["./test/setup.ts"]
