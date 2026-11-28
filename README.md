@@ -272,6 +272,19 @@ The events and commands are a versioned contract ([docs/LIVE.md](docs/LIVE.md)),
 
 **Telemetry** counts interventions (`interventions` on `stage.end` and `run.end`) and never records their text. Runs a person stepped into, or stopped, are kept out of variant comparisons, like harness failures and polluted runs (`steered` column).
 
+## Browser UI
+
+```sh
+jig ui [--port 4600] [--open]
+```
+
+A local page over `$JIG_HOME/runs`, with no build step and no dependencies:
+- **Runs:** the history, with filters (factory, topo, variant, model, status, task). A live run is marked and first. Select 2 to 6 runs and press Compare.
+- **Run:** the workflow graph (a swarm shows its agents and their messages), a timeline with a lane per stage visit and agent, the live feed as `jig watch` prints it, and the stats. While the run is live, a box steers it with the same commands as `jig watch` (`/approve` and `/reject` buttons appear at a human gate).
+- **Compare:** one column per run; differing values are highlighted and the best number per row is marked. It warns when the runs are not the same task.
+
+It serves on `127.0.0.1` only, because the live log holds content (agent text, diffs, your messages). Commands from the page need the `x-jig-ui` header and the server's own `Origin`, so other web pages cannot steer a run. The page puts every value from a run in as text, never as HTML, under `content-security-policy: default-src 'self'`.
+
 ## Developing jig (with jig)
 
 `AGENTS.md` is the guide for agents and people working on jig: the test pyramid, the module layers and the conventions. Here are the checks:

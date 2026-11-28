@@ -12,6 +12,8 @@ import { push } from "./push.ts";
 import { reportRuns, reportVariants } from "./report.ts";
 import { TELEMETRY, fingerprint, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
+import { startUi } from "./ui.ts";
+import { spawn } from "node:child_process";
 import { readEvents } from "./telemetry.ts";
 import { serveAcp } from "./acp.ts";
 import { type Live, latestRun, parseInput, readLive, reduceState, sendCommand, statusLine } from "./live.ts";
@@ -36,6 +38,7 @@ watch and steer a run (the same commands in the terminal and in an editor):
   jig watch [run | last]                                   live view; what you type goes to the agent
   jig steer <run | last> "<message | /command>"            from another terminal or an agent
   jig stats [run | last] [--json | --md]                   tokens, time, tools and files per agent (stage visit)
+  jig ui [--port 4600] [--open]                            browser UI on 127.0.0.1: live runs, history, comparison
   jig acp <factory.yaml> [--variant exp/name]              jig as an ACP agent for Zed, JetBrains, ...
   commands: a plain message (mid-turn where the harness supports it), !message or /interrupt <message>,
             /pause, /approve [note], /reject <what should change>, /stop, /status, /help
@@ -85,6 +88,8 @@ const { values: o, positionals: pos } = parseArgs({
     md: { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
     watch: { type: "boolean", default: false },
+    port: { type: "string", default: "4600" },
+    open: { type: "boolean", default: false },
     url: { type: "string" },
     token: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
@@ -347,6 +352,12 @@ else if (cmd === "watch") {
   const run = pickRun(pos[1]);
   await watch({ runDir: runDir(run), send: (c) => sendCommand(runDir(run), c), input: !!process.stdin.isTTY, color: !!process.stdout.isTTY });
   process.exit(0);
+} else if (cmd === "ui") {
+  const port = Number(o.port);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`bad --port ${o.port}`);
+  const ui = startUi({ runsDir: join(JIG_HOME, "runs"), uiDir: join(JIG_ROOT, "ui"), port });
+  console.log(`jig ui: ${ui.url}  (127.0.0.1 only; ctrl-c to stop)`);
+  if (o.open) spawn(process.platform === "darwin" ? "open" : "xdg-open", [ui.url], { stdio: "ignore", detached: true }).on("error", () => console.log("could not open a browser; open the URL yourself")).unref();
 } else if (cmd === "stats") {
   const s = statsOf(readLive(runDir(pickRun(pos[1]))));
   if (o.json) console.log(JSON.stringify(s, null, 2));

@@ -1,6 +1,12 @@
 # Spec: `jig ui`, a local browser UI for runs (live, history, compare)
 
-Status: to implement.
+Status: implemented.
+
+Where the build differs from the text below:
+- `GET /api/compare?runs=a,b,c` was added: the comparison rows come from `compareRuns` on the server, so the page needs no copy of that logic.
+- `GET /api/runs/:id` also returns the summary, the timeline and the graph layout, computed by `src/ui-data.ts`.
+- The live log has no task id, so the UI derives it from the task text with the kernel's default formula (`t-` and 8 hex characters of the SHA-256). A run started with `--task-id` shows the derived id, not the one it was given.
+- `POST` also needs a `Host` that is the server's own (against DNS rebinding), and an `Origin` header must be present.
 
 ## Why
 
