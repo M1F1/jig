@@ -89,12 +89,32 @@ describe("permission rules", () => {
       }),
     );
   });
-  test("without rules for a kind, the kind alone decides", () => {
+  test("without rules for a kind, the kind alone decides (inside the worktree)", () => {
     const kind = fc.constantFrom("read", "edit", "delete", "execute", "search", "fetch");
+    const inside = fc.array(word, { minLength: 1, maxLength: 3 }).map((p) => p.join("/"));
     fc.assert(
-      fc.property(kind, fc.subarray(["read", "edit", "delete", "execute", "search", "fetch"] as const), fc.option(fc.string()), (k, allowKinds, subject) =>
+      fc.property(kind, fc.subarray(["read", "edit", "delete", "execute", "search", "fetch"] as const), fc.option(inside), (k, allowKinds, subject) =>
         decide({}, [...allowKinds], k, subject ?? undefined, "/w").allow === (allowKinds as readonly string[]).includes(k),
       ),
+    );
+  });
+  test("no write leaves the worktree: an absolute path elsewhere is rejected under any rules", () => {
+    const path = fc.array(word, { minLength: 1, maxLength: 4 }).map((p) => `/${p.join("/")}`);
+    const rules = fc.record({ allow: fc.array(fc.constantFrom("**", "*", "src/**", "")), deny: fc.array(fc.constantFrom("x/**")) });
+    fc.assert(
+      fc.property(path, rules, fc.constantFrom("edit", "delete", "move"), (p, r, kind) => {
+        fc.pre(!p.startsWith("/wt/") && p !== "/wt");
+        return !decide({ [kind]: r }, ["edit", "delete", "move"], kind, p, "/wt").allow;
+      }),
+    );
+  });
+  test("an allowlist of paths is a scope: what it allows is a subset of it", () => {
+    const rel = fc.array(fc.constantFrom("src", "test", "a.ts", "b.md", ".."), { minLength: 1, maxLength: 4 }).map((p) => p.join("/"));
+    fc.assert(
+      fc.property(rel, fc.array(fc.constantFrom("src/**", "test/*.ts", "b.md"), { minLength: 1 }), (p, allow) => {
+        const d = decide({ edit: { allow, deny: [] } }, ["edit"], "edit", p, "/wt");
+        return !d.allow || d.rule.startsWith("allow.");
+      }),
     );
   });
   test("a path without wildcards matches itself only; ** matches any path", () => {

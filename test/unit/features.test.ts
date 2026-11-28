@@ -73,9 +73,16 @@ describe("permission rules", () => {
   test("path globs, relative to the worktree; deny wins", () => {
     expect(ed("/wt/src/a/b.ts")).toEqual({ allow: true, rule: "allow.0" });
     expect(ed("/wt/src/generated/x.ts")).toEqual({ allow: false, rule: "deny.0" });
-    expect(ed("/wt/README.md")).toEqual({ allow: true, rule: "kind" }); // no rule matched: the kind decides
+    expect(ed("/wt/README.md")).toEqual({ allow: false, rule: "not_allowed" }); // an allowlist of paths is the scope
     expect(globToRegex("tests/*.py").test("tests/test_a.py")).toBe(true);
     expect(globToRegex("tests/*.py").test("tests/sub/test_a.py")).toBe(false);
+  });
+  test("writes outside the worktree are rejected, whatever the rules (absolute, ~, .. past the root)", () => {
+    for (const p of ["/repo/plugins/x.ts", "~/x", "../x", "src/../../x", "/wtx/a.ts"]) expect(decide({}, ["edit"], "edit", p, "/wt")).toEqual({ allow: false, rule: "outside_worktree" });
+    expect(decide({}, ["edit"], "edit", "/wt/src/../a.ts", "/wt")).toEqual({ allow: true, rule: "kind" });
+    expect(decide({}, ["edit"], "edit", "/private/wt/a.ts", ["/wt", "/private/wt"])).toEqual({ allow: true, rule: "kind" }); // the real path
+    expect(decide({}, ["read"], "read", "/elsewhere/a.ts", "/wt")).toEqual({ allow: true, rule: "kind" }); // reading is not changing
+    expect(decide({ edit: { allow: ["test/**"], deny: [] } }, ["edit"], "edit", undefined, "/wt")).toEqual({ allow: false, rule: "no_subject" });
   });
   test("the subject comes from rawInput, or the backticked title (Cursor)", () => {
     expect(subjectOf({ kind: "execute", rawInput: { command: ["git", "diff"] } })).toBe("git diff");
@@ -133,7 +140,7 @@ describe("permissions prose", () => {
   test("tells the agent the rules", () => {
     const p = permissionsProse(["read", "edit"], { execute: { allow: ["pytest", "ruff"], deny: ["rm"] }, edit: { allow: ["src/**"], deny: [] } });
     expect(p).toContain("- Shell: allowed commands: `pytest`, `ruff`, nothing else; never: `rm`.");
-    expect(p).toContain("- File edits: allowed paths: `src/**`.");
+    expect(p).toContain("- File edits: allowed paths: `src/**`, nothing else.");
     expect(permissionsProse(["read", "edit", "execute", "delete"], {})).toBe("");
     expect(permissionsProse(["read"], {})).toContain("- Shell: not allowed in this stage.");
   });

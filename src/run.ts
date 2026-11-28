@@ -5,7 +5,7 @@
 //
 // Style: decisions are pure functions of data (permission, gate verdict, turn summary);
 // IO (agent, git, telemetry) stays at the edges.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Loaded, type Stage, type Swarm, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
 import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
@@ -88,12 +88,21 @@ export const isSteered = (e: { interventions?: number; status?: string }) => (e.
  * is decided by the stage's rules (`permissions`), falling back to `allow_kinds`. The command or path
  * is inspected in memory only: the recorded key is `<kind>:<allow|reject>[:<rule id>]`.
  */
+/** Edge: the worktree as the agent may name it: its path and its real path (/var → /private/var on macOS). */
+const roots = (cwd: string) => {
+  try {
+    return [...new Set([cwd, realpathSync(cwd)])];
+  } catch {
+    return [cwd];
+  }
+};
+
 export function decidePermission(stage: Pick<Stage, "allow_kinds" | "permissions">, proxyTools: string[], params: any, cwd: string) {
   const tc = params?.toolCall ?? {};
   const kind: string = tc.kind ?? "other";
   const described = JSON.stringify(tc);
   const proxyCall = proxyTools.some((t) => described.includes(t));
-  const d = proxyCall || kind === "think" ? { allow: true, rule: "kind" } : decide(stage.permissions, stage.allow_kinds, kind, subjectOf(tc), cwd);
+  const d = proxyCall || kind === "think" ? { allow: true, rule: "kind" } : decide(stage.permissions, stage.allow_kinds, kind, subjectOf(tc), roots(cwd));
   const opts: { kind: string; optionId: string }[] = params?.options ?? [];
   const opt = opts.find((o) => o.kind === (d.allow ? "allow_once" : "reject_once")) ?? opts.find((o) => o.kind.startsWith(d.allow ? "allow" : "reject"));
   return {

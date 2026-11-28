@@ -184,7 +184,12 @@ params: { max_warnings: { type: integer, default: 0 } }   # hyperparameter space
 
 ### Execution
 - F6. Each node is an ACP session opened by the kernel, with MCP servers passed in `session/new`.
-- F7. The kernel answers `session/request_permission` according to the node's policy and records only the decision and the rule id. The policy is `allow_kinds` (per tool kind), refined by `permissions` rules per kind: command prefixes for `execute` (compound commands are split; every segment must be allowed; command substitution is rejected), and path globs for `read`, `edit`, `delete` and `move`. `deny` wins. Execute `deny` prefixes are also rendered natively for each harness as a hard wall (section 11.4), and the rules are stated to the agent in the prompt.
+- F7. The kernel answers `session/request_permission` according to the node's policy and records only the decision and the rule id. The policy is `allow_kinds` (per tool kind), refined by `permissions` rules per kind: command prefixes for `execute` (compound commands are split; every segment must be allowed; command substitution is rejected), and path globs for `read`, `edit`, `delete` and `move`.
+  - For paths, `allow` is the scope: nothing outside it.
+  - `deny` wins.
+  - Writes outside the stage's worktree are always rejected.
+  - A gate whose plugin files change during a run errors instead of running.
+  - Both rules come from jig's own run on jig (see section 16). Execute `deny` prefixes are also rendered natively for each harness as a hard wall (section 11.4), and the rules are stated to the agent in the prompt.
 - F8. A gate (deterministic plugins) after every turn. On `fail`, feedback goes back as the next prompt, up to `max_rounds`.
 - F9. Check roles: `block` (gate), `warn` (feedback without blocking), `shadow` (measurement only).
 - F9a. Check visibility: `agent`, `gate`, `hidden` (section 5.4). A `hidden` check's data never enters the stage worktree.
@@ -538,3 +543,12 @@ Conclusions:
 5. Exchange format for cross-factory comparison (aggregates, fingerprint anonymization).
 6. Whether and when to add an optional catalog adapter for aart-cli (not required; jig works without it)?
 7. Hermetic Claude on a subscription locally: `setup-token`, or accept the account skill leak (measured by the guard)?
+
+## 16. Dogfooding: jig on jig
+
+`factory/factory.yaml` runs jig on this repo. Its tools and gates are jig's own checks (tsc, Biome, dependency-cruiser, unit and integration tests, and a mutation score). Each run is logged here, with what it showed about jig.
+
+| run | task | result | what it showed |
+|---|---|---|---|
+| rmx09nwb7uujv (2026-11-28) | fix the Biome findings | pass in round 1, 2m28s, 784k tokens (733k cached); 4 files | The agent called every check tool before finishing and fixed its own type error. The diff was clean. Worktrees had no `node_modules` → `workspace.link`. |
+| rmx09s65q94mi (2026-11-28) | mutation score of `src/swarm.ts` ≥ 75%, tests only | pass in round 3, 17m40s, 5.4M tokens (5.27M cached); mutation score 56.3% → 99.1% | The mutation gate never produced a report (Stryker does not link a symlinked `node_modules`), and the agent fixed the plugin. It also wrote outside its worktree, into the jig checkout the gate runs from, and past an edit allowlist of `test/**`. → Path allowlists became scopes, writes outside the worktree are rejected, and a gate whose plugin changed errors. Shell commands still need a container to be contained. |

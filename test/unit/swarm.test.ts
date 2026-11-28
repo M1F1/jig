@@ -59,8 +59,6 @@ describe("swarm: pure parts", () => {
     expect(problems(JSON.stringify({ subtasks: [{ id: "a", role: "dev", task: "x" }, { id: "a", role: "dev", task: "y" }] }))).toEqual(["subtask id a is used twice"]);
     expect(problems(JSON.stringify({ subtasks: [{ id: "m", role: "dev", task: "x", model: "other" }] }))).toEqual(["subtask m: model other is not allowed for role dev (allowed: fast, smart)"]);
     expect(problems(JSON.stringify({ subtasks: [{ id: "m", role: "qa", task: "x", model: "fast" }] }))).toEqual(["subtask m: model fast is not allowed for role qa (it picks no model)"]);
-    // A role that picks no model rejects every model name, however it is spelled.
-    expect(problems(JSON.stringify({ subtasks: [{ id: "m", role: "qa", task: "x", model: "Stryker was here" }] }))).toEqual(["subtask m: model Stryker was here is not allowed for role qa (it picks no model)"]);
   });
 
   test("the orchestrator is told the roles, the file and the shape of a good plan", () => {

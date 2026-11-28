@@ -75,12 +75,19 @@ workflow:
     allow_kinds: [read, search, edit]
     permissions:
       execute: { allow: [pytest, ruff, git diff], deny: [rm, git push] }   # command prefixes
-      edit:    { allow: ["src/**", "tests/**"], deny: [pyproject.toml] }    # path globs
+      edit:    { allow: ["src/**", "tests/**"], deny: [pyproject.toml] }    # path globs: the scope
     max_visits: 2
   review:
     harness: claude
     next: { pass: end, fail_gate: implement }    # statuses: pass, fail_gate, fail_hidden, fail_require, gate_error, fail, default
 ```
+
+Rules decide every permission request:
+- **Commands.** `allow` adds to `allow_kinds`, and `deny` takes away, segment by segment.
+- **Paths.** `allow` is the whole scope: a path outside it is rejected, and inside it `deny` wins.
+- **The worktree.** A stage never writes outside its own worktree (`outside_worktree`), whatever its rules say.
+
+Shell commands can still write anywhere a path rule does not see. Running stages in a container is what closes that gap.
 
 Without `next`, a pass goes to the next declared stage and any failure ends the run. `toolsets:` holds named groups of MCP tools that a stage includes with `tools: [name]`. The `context_guard:` block sets `tolerance` and `min_samples`.
 

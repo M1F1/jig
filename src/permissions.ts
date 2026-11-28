@@ -1,6 +1,8 @@
 // Per-command / per-path permission rules. Pure functions only.
 //
-// A stage refines `allow_kinds` with rules per tool kind:
+// A stage refines `allow_kinds` with rules per tool kind. For paths, `allow` is the scope: nothing
+// outside it (`deny` wins inside it). For commands, `allow` adds to the kind and `deny` takes away.
+// Writes outside the stage's worktree are always rejected.
 //   permissions:
 //     execute: { allow: ["git diff", "bun test"], deny: ["rm", "git push"] }   # command prefixes
 //     edit:    { allow: ["src/**", "PLAN.md"],   deny: ["src/generated/**"] }  # path globs
@@ -50,9 +52,22 @@ export const globToRegex = (glob: string) =>
       .join("")}$`,
   );
 
-/** Absolute paths inside the worktree become relative; anything else stays as is (and matches no relative glob). */
-export const relativePath = (path: string, cwd: string) =>
-  path.startsWith(cwd.endsWith("/") ? cwd : `${cwd}/`) ? path.slice(cwd.replace(/\/$/, "").length + 1) : path.replace(/^\.\//, "");
+/**
+ * The path relative to the worktree, normalized (`.` and `..` resolved), or null when it is outside:
+ * an absolute path under none of `roots` (the worktree, and its real path), `~`, or `..` past the root.
+ */
+export function relativePath(path: string, roots: string | string[]): string | null {
+  const rs = [roots].flat().map((r) => r.replace(/\/+$/, ""));
+  const root = rs.find((r) => path === r || path.startsWith(`${r}/`));
+  const rel = root !== undefined ? path.slice(root.length + 1) : /^[/~]/.test(path) ? null : path;
+  if (rel === null) return null;
+  const parts = rel
+    .split("/")
+    .reduce<string[] | null>((acc, p) => (acc === null ? null : p === "" || p === "." ? acc : p === ".." ? (acc.length ? acc.slice(0, -1) : null) : [...acc, p]), []);
+  return parts === null ? null : parts.join("/");
+}
+
+const WRITE_KINDS: ToolKind[] = ["edit", "delete", "move"];
 
 const firstIndex = (patterns: string[], pred: (p: string) => boolean) => patterns.findIndex(pred);
 
@@ -60,11 +75,15 @@ const firstIndex = (patterns: string[], pred: (p: string) => boolean) => pattern
  * Decide a permission request. `subject` is the command (execute) or path (path kinds),
  * when the harness provides it. Rules refine `allow_kinds`; without a matching rule the kind decides.
  */
-export function decide(perms: Permissions, allowKinds: ToolKind[], kind: string, subject: string | undefined, cwd: string): Decision {
+export function decide(perms: Permissions, allowKinds: ToolKind[], kind: string, subject: string | undefined, cwd: string | string[]): Decision {
   const byKind = { allow: allowKinds.includes(kind as ToolKind), rule: "kind" };
+  const isPath = PATH_KINDS.includes(kind as ToolKind);
+  // a stage changes its own worktree only, whatever its rules say
+  if (WRITE_KINDS.includes(kind as ToolKind) && subject !== undefined && relativePath(subject, cwd) === null) return { allow: false, rule: "outside_worktree" };
   const rules = perms[kind as ToolKind];
   if (!rules || (rules.allow.length === 0 && rules.deny.length === 0)) return byKind;
-  if (subject === undefined) return rules.deny.length ? { allow: false, rule: "no_subject" } : byKind;
+  // a path allowlist is a scope: without a path, the request cannot be shown to be inside it
+  if (subject === undefined) return rules.deny.length || (isPath && rules.allow.length) ? { allow: false, rule: "no_subject" } : byKind;
 
   if (kind === "execute") {
     const segs = segments(subject);
@@ -77,12 +96,15 @@ export function decide(perms: Permissions, allowKinds: ToolKind[], kind: string,
     return byKind;
   }
 
-  if (PATH_KINDS.includes(kind as ToolKind)) {
+  if (isPath) {
     const rel = relativePath(subject, cwd);
-    const deny = firstIndex(rules.deny, (g) => globToRegex(g).test(rel));
+    const test = (g: string) => rel !== null && globToRegex(g).test(rel);
+    const deny = firstIndex(rules.deny, test);
     if (deny >= 0) return { allow: false, rule: `deny.${deny}` };
-    const allow = firstIndex(rules.allow, (g) => globToRegex(g).test(rel));
+    const allow = firstIndex(rules.allow, test);
     if (allow >= 0) return { allow: true, rule: `allow.${allow}` };
+    // paths: `allow` is the whole scope, so a path outside it is denied (commands: the kind decides)
+    if (rules.allow.length) return { allow: false, rule: "not_allowed" };
   }
   return byKind;
 }
@@ -129,9 +151,11 @@ export function permissionsProse(allowKinds: ToolKind[], perms: Permissions): st
     if (!r || (!r.allow.length && !r.deny.length)) return base ? [] : [`- ${what}: not allowed in this stage.`];
     return [
       `- ${what}: ${r.allow.length ? `allowed ${kind === "execute" ? "commands" : "paths"}: ${list(r.allow)}` : base ? "allowed" : "not allowed"}` +
-        `${r.allow.length && !base ? ", nothing else" : ""}${r.deny.length ? `; never: ${list(r.deny)}` : ""}.`,
+        `${r.allow.length && (!base || kind !== "execute") ? ", nothing else" : ""}${r.deny.length ? `; never: ${list(r.deny)}` : ""}.`,
     ];
   };
   const lines = [...kindLine("execute", "Shell"), ...kindLine("edit", "File edits"), ...kindLine("delete", "Deleting files")];
-  return lines.length ? `## Permissions\nRequests outside these rules are rejected.\n${lines.join("\n")}` : "";
+  return lines.length
+    ? `## Permissions\nRequests outside these rules are rejected. You may change files in your working directory only.\n${lines.join("\n")}`
+    : "";
 }

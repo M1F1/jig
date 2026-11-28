@@ -1,7 +1,7 @@
 // Plugin manifests and the check runner. A check's output (compiler errors etc.) goes only
 // to the agent as feedback; telemetry gets the counts.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
@@ -45,11 +45,21 @@ export type Manifest = z.infer<typeof Manifest>;
 
 export type Plugin = { manifest: Manifest; dir: string; hash: string };
 
+/** Edge: a hash of everything in a plugin's directory (manifest and scripts): part of the fingerprint. */
+export const pluginHash = (dir: string) =>
+  sha(
+    readdirSync(dir, { recursive: true })
+      .map(String)
+      .filter((f) => !/(^|\/)(node_modules|__pycache__|\.venv)(\/|$)/.test(f) && statSync(join(dir, f)).isFile())
+      .sort()
+      .map((f) => `${f}\0${sha(readFileSync(join(dir, f), "utf8"))}`)
+      .join("\n"),
+  ).slice(0, 12);
+
 const readPlugin = (dir: string): Plugin | null => {
   const f = join(dir, "plugin.yaml");
   if (!existsSync(f)) return null;
-  const text = readFileSync(f, "utf8");
-  return { manifest: Manifest.parse(parse(text)), dir, hash: sha(text).slice(0, 12) };
+  return { manifest: Manifest.parse(parse(readFileSync(f, "utf8"))), dir, hash: pluginHash(dir) };
 };
 
 export const loadPlugins = (cfg: Factory, factoryDir: string): Map<string, Plugin> =>
@@ -73,6 +83,7 @@ export type Check = {
   output: Manifest["output"];
   timeout_ms: number;
   pluginDir: string;
+  pluginHash?: string; // at load time; a check whose plugin changed since then does not run
   params: Record<string, unknown>;
   requires: Manifest["requires"];
 };
@@ -103,6 +114,7 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
     output: m.output,
     timeout_ms: m.run.timeout_ms,
     pluginDir: p.dir,
+    pluginHash: p.hash,
     params,
     requires: m.requires,
   };
@@ -147,6 +159,9 @@ export type CheckResult = { status: "pass" | "fail" | "error" | "identity"; find
 
 export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): CheckResult {
   if (c.plugin === "identity") return { status: "identity", findings: 0, ms: 0, lines: [], output: "" };
+  // the gate's own code must not change under it (an agent can reach a plugin's files)
+  if (c.pluginHash && c.pluginDir && pluginHash(c.pluginDir) !== c.pluginHash)
+    return { status: "error", findings: 0, ms: 0, lines: [], output: `plugin ${c.plugin} changed during the run (${c.pluginDir})` };
   const t0 = Date.now();
   // reports and caches go to a scratch dir, never into the worktree (it is committed as the handoff)
   const out = mkdtempSync(join(tmpdir(), "jig-check-"));
