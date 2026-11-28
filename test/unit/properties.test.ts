@@ -11,6 +11,7 @@ import { junitFailures } from "../../src/plugins.ts";
 import { containerMounts, dockerArgs } from "../../src/runner.ts";
 import { statsOf, totals } from "../../src/stats.ts";
 import { parseSubtasks, pool, swarmStatus } from "../../src/swarm.ts";
+import { type Team, messageRule } from "../../src/team.ts";
 import { canonical, satisfies } from "../../src/util.ts";
 
 const word = fc.stringMatching(/^[a-z][a-z0-9]{0,5}$/);
@@ -280,6 +281,56 @@ describe("billing: subscription never leaks an API key to the agent", () => {
         if (!a.cfg || !b.cfg) throw new Error([...a.problems, ...b.problems].join("; "));
         const l = (cfg: NonNullable<typeof a.cfg>) => ({ cfg, dir: ".", path: "f.yaml", variant: "base" });
         return topology(a.cfg) === topology(b.cfg) && fingerprint(l(a.cfg), new Map()) !== fingerprint(l(b.cfg), new Map());
+      }),
+    );
+  });
+});
+
+describe("team: channels and waits", () => {
+  const role = fc.constantFrom("coder", "writer", "qa");
+  const pair = fc.tuple(role, role);
+  const team = (channels: [string, string][] | undefined): Team => ({ channels, ask_timeout_s: 300, max_messages: 20 });
+  const topo = (channels: [string, string][]) => {
+    const r = resolveFactory({
+      version: 1,
+      workflow: {
+        plan: { harness: "fake", prompt: "p" },
+        build: { harness: "fake", prompt: "b", swarm: { from: "plan", roles: { coder: {}, writer: {}, qa: {} }, team: { channels } } },
+      },
+    });
+    if (!r.cfg) throw new Error(r.problems.join("; "));
+    return topology(r.cfg);
+  };
+
+  test("the order of channels and of the roles in a pair does not change the topology id", () => {
+    fc.assert(
+      fc.property(fc.array(pair, { maxLength: 6 }), fc.nat(), (channels, k) => {
+        const flipped = [...channels].reverse().map(([a, b]): [string, string] => [b, a]);
+        const at = k % (flipped.length || 1);
+        return topo(channels) === topo([...flipped.slice(at), ...flipped.slice(0, at)]);
+      }),
+    );
+  });
+
+  test("messageRule never allows a message outside the channels", () => {
+    fc.assert(
+      fc.property(fc.array(pair, { maxLength: 4 }), fc.array(role, { minLength: 2, maxLength: 5 }), fc.nat(), fc.nat(), (channels, rs, i, j) => {
+        const roles = Object.fromEntries(rs.map((r, n) => [`a${n}`, r]));
+        const from = `a${i % rs.length}`;
+        const to = `a${j % rs.length}`;
+        const v = messageRule(team(channels), roles, from, to);
+        return !v.ok || (from !== to && channels.some(([x, y]) => (x === roles[from] && y === roles[to]) || (x === roles[to] && y === roles[from])));
+      }),
+    );
+  });
+
+  test("a cycle of waits is always rejected", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 2, max: 8 }), (n) => {
+        const ids = Array.from({ length: n }, (_, i) => `a${i}`);
+        const roles = Object.fromEntries(ids.map((id) => [id, "coder"]));
+        const waits = Object.fromEntries(ids.slice(0, -1).map((id, i) => [id, ids[i + 1]])); // a0 → a1 → ... → a(n-1)
+        return !messageRule(team(undefined), roles, ids[n - 1], ids[0], { sent: {}, waits }, "ask").ok;
       }),
     );
   });

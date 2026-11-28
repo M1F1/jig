@@ -7,6 +7,10 @@
 // As an orchestrator: SUBTASKS writes a
 // plan of two subtasks (dev role, files A.md and B.md), SUBTASKS_CONFLICT two that both write X.md,
 // SUBTASKS_BAD an invalid plan first and a valid one when told what is wrong.
+// In a swarm with `team`: TELL=<to>:<text> calls team__tell, ASK=<to>:<question> calls team__ask and
+// writes the result to its notes (ANSWER: ...); a message with an ask id is answered with
+// team__answer ("answer to #<id>"), unless DEAF. LONG works for 20 s (until cancelled).
+// These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPeer, lineReader, spawnRpc } from "../src/rpc.ts";
@@ -30,11 +34,42 @@ async function callAll(update: (u: unknown) => void) {
 }
 
 let notes = join(process.cwd(), "NOTES.md");
+let allServers: McpServer[] = [];
+let deaf = false;
+
+/** Call one tool of the jig proxy, the way a harness would, and give its text. */
+async function callProxyTool(name: string, args: Record<string, unknown>): Promise<string> {
+  const s = allServers[0];
+  if (!s) return "no MCP server";
+  const rpc = spawnRpc(s.command, s.args, { env: { ...(process.env as Record<string, string>), ...Object.fromEntries(s.env.map((e) => [e.name, e.value])) }, stderr: "ignore" });
+  try {
+    await rpc.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } }, 10_000);
+    await rpc.request("tools/list", {}, 10_000);
+    const r = await rpc.request<{ content: { text: string }[] }>("tools/call", { name, arguments: args }, 3_700_000);
+    return r.content.map((c) => c.text).join("");
+  } finally {
+    await rpc.close();
+  }
+}
+
+/** A message with an ask id: answer it, as the message says. */
+const reactTo = async (text: string) => {
+  const id = /\(ask #(\d+);/.exec(text)?.[1];
+  if (id && !deaf) await callProxyTool("team__answer", { id: Number(id), text: `answer to #${id}` });
+};
 
 const plan = (text: string) => {
   const conflict = text.includes("SUBTASKS_CONFLICT");
   const bad = text.includes("SUBTASKS_BAD") && !text.includes("check (subtasks) failed");
-  const subtasks = bad
+  // SUBTASKS_ASK: a asks b, who is busy for a moment and answers; SUBTASKS_DEAF: b is busy for 20 s and never answers
+  const team = text.includes("SUBTASKS_DEAF")
+    ? ["FILE=A.md ASK=build/b:ping", "FILE=B.md LONG DEAF"]
+    : text.includes("SUBTASKS_ASK")
+      ? ["FILE=A.md ASK=build/b:ping", "FILE=B.md BRIEF"]
+      : undefined;
+  const subtasks = team
+    ? team.map((task, i) => ({ id: i ? "b" : "a", role: "dev", task }))
+    : bad
     ? [{ id: "a", role: "nobody", task: "x" }]
     : [
         { id: "a", role: "dev", task: `FILE=${conflict ? "X" : "A"}.md part a` },
@@ -57,6 +92,7 @@ const peer = createPeer((l) => process.stdout.write(l), {
     if (method === "initialize") return { protocolVersion: 1, agentInfo: { name: "fake", version: "1.0.0" } };
     if (method === "session/new") {
       servers = params?.mcpServers ?? [];
+      allServers = servers;
       return { sessionId: "s1", configOptions: modelOptions() };
     }
     if (method === "session/set_config_option") {
@@ -66,6 +102,7 @@ const peer = createPeer((l) => process.stdout.write(l), {
     if (method === "_session/steering") {
       if (noSteer) throw new Error("Method not found");
       appendFileSync(notes, `STEER: ${params.prompt[0].text}\n`);
+      await reactTo(params.prompt[0].text);
       return { outcome: "injected" };
     }
     if (method === "session/prompt") {
@@ -95,7 +132,13 @@ const peer = createPeer((l) => process.stdout.write(l), {
         await callAll(update);
         servers = []; // once
       }
-      const work = text.includes("SLOW") ? 200 : text.includes("BRIEF") ? 30 : 0; // × 50 ms, until cancelled
+      // the team markers: only this agent's own part of the prompt (the others' tasks are listed after it)
+      const own = text.split("Other agents work on these")[0];
+      deaf ||= own.includes("DEAF");
+      for (const [, to, what] of own.matchAll(/TELL=([^:\s]+):(\S+)/g)) appendFileSync(notes, `TELL ${to}: ${await callProxyTool("team__tell", { to, text: what })}\n`);
+      for (const [, to, what] of own.matchAll(/ASK=([^:\s]+):(\S+)/g)) appendFileSync(notes, `ANSWER: ${await callProxyTool("team__ask", { to, question: what })}\n`);
+      await reactTo(text);
+      const work = own.includes("LONG") ? 400 : text.includes("SLOW") ? 200 : text.includes("BRIEF") ? 30 : 0; // × 50 ms, until cancelled
       for (let i = 0; i < work && !cancelled; i++) await Bun.sleep(50);
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: cancelled ? "Stopped." : "Done." } });
       update({ sessionUpdate: "usage_update", used: 1000, size: 200000, cost: { amount: 0.0123, currency: "USD" } }); // cumulative, in USD, as Claude Code reports it

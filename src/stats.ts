@@ -6,6 +6,10 @@ import type { FileChange, LiveEvent } from "./live.ts";
 export type ToolUse = { calls: number; failed: number; denied: number; ms: number; findings: number; budget?: number };
 export type Tokens = { in: number; out: number; total: number; cached: number };
 
+/** Messages between agents of a swarm: sent (tells, asks and answers), received, asks sent, answers given, asks that timed out. */
+export type TeamStats = { sent: number; received: number; asks: number; answered: number; timed_out: number };
+const noTeam = (): TeamStats => ({ sent: 0, received: 0, asks: 0, answered: 0, timed_out: 0 });
+
 export type StageStats = {
   key: string; // stage.visit
   stage: string;
@@ -25,6 +29,7 @@ export type StageStats = {
   gates: { pass: number; fail: number };
   rejected: number; // rejected by the stage's permission rules
   messages: number; // messages from a person
+  team: TeamStats; // messages between the agents of a swarm
   changes: FileChange[];
   branch: string;
 };
@@ -35,7 +40,7 @@ export const emptyStats = (): RunStats => ({ stages: [] });
 
 const fresh = (stage: string, visit: number, harness: string): StageStats => ({
   key: `${stage}.${visit}`, stage, visit, harness, status: "running", rounds: 0, turns: 0, ms: 0,
-  tokens: { in: 0, out: 0, total: 0, cached: 0 }, kinds: {}, jig: {}, gates: { pass: 0, fail: 0 }, rejected: 0, messages: 0, changes: [], branch: "",
+  tokens: { in: 0, out: 0, total: 0, cached: 0 }, kinds: {}, jig: {}, gates: { pass: 0, fail: 0 }, rejected: 0, messages: 0, team: noTeam(), changes: [], branch: "",
 });
 
 const bump = (r: Record<string, number>, k: string, n = 1) => ({ ...r, [k]: (r[k] ?? 0) + n });
@@ -71,6 +76,13 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
       if (u.sessionUpdate !== "tool_call") return s;
       return onStage(s, e.stage, e.visit, (x) => ({ ...x, kinds: bump(x.kinds, u.kind ?? "other") }));
     }
+    case "message": {
+      // the sender's stage carries sent/asks/answered; the recipient's (an agent runs one visit) received
+      const sender = onStage(s, e.stage, e.visit, (x) => ({
+        ...x, team: { ...x.team, sent: x.team.sent + 1, asks: x.team.asks + (e.kind === "ask" ? 1 : 0), answered: x.team.answered + (e.kind === "answer" ? 1 : 0) },
+      }));
+      return onStage(sender, e.to, 1, (x) => ({ ...x, team: { ...x.team, received: x.team.received + 1 } }));
+    }
     case "tool":
       return onStage(s, e.stage, e.visit, (x) => {
         const name = `${e.server}__${e.tool}`;
@@ -78,6 +90,7 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
         const denied = e.status.startsWith("denied");
         return {
           ...x,
+          team: e.server === "team" && e.tool === "ask" && e.status === "timeout" ? { ...x.team, timed_out: x.team.timed_out + 1 } : x.team,
           jig: {
             ...x.jig,
             [name]: {
@@ -152,8 +165,12 @@ export const toolsLine = (x: StageStats) => {
   const jig = Object.entries(x.jig)
     .map(([name, t]) => `${short(name)}×${t.calls}${t.budget !== undefined ? `/${t.budget}` : ""}${t.failed ? ` (${t.failed} failed)` : ""}${t.denied ? ` (${t.denied} denied)` : ""}${t.findings ? ` [${t.findings} finding(s)]` : ""}`)
     .join(" ");
-  return [own, jig && `jig: ${jig}`].filter(Boolean).join(" · ");
+  return [own, jig && `jig: ${jig}`, teamLine(x.team)].filter(Boolean).join(" · ");
 };
+
+/** Pure: the team's messages of a stage, or "" when there are none. */
+export const teamLine = (t: TeamStats) =>
+  t.sent || t.received || t.timed_out ? `messages: ${t.sent} sent, ${t.received} received, ${t.asks} ask(s), ${t.answered} answered, ${t.timed_out} timed out` : "";
 
 const pad = (rows: string[][]) => {
   const w = rows[0].map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length)));

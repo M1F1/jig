@@ -9,10 +9,12 @@
 //
 // Started by the harness as: bun src/proxy.ts   (JIG_PROXY_CONFIG=<path to json>)
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { LIVE_VERSION } from "./live.ts";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { LIVE_VERSION, type MessageKind, readLiveFile } from "./live.ts";
 import { type Check, render, runCheck } from "./plugins.ts";
 import { type Rpc, type RpcMessage, lineReader, parseMessage, spawnRpc } from "./rpc.ts";
+import { type ProxyTeam, answerRule, askOutcome, firstLineOf, messageRule, nextMessageId, reachable, teamState, unread } from "./team.ts";
 import { type Ctx, type EventBody, createSink } from "./telemetry.ts";
 
 export type Upstream = { name: string; command: string; args: string[]; env: Record<string, string>; allow: string[] };
@@ -27,7 +29,18 @@ export type ProxyConfig = {
   report?: string; // dry run: per-upstream status (with tool names) is written here, not to telemetry
   live?: string; // the run's live log (local only), for jig watch and editors
   liveAt?: { stage: string; visit: number }; // how the live view names this stage (a swarm agent: swarm/subtask)
+  team?: ProxyTeam; // a swarm agent whose swarm has `team`: exposes the team__* tools
 };
+
+/** The team__* tools: arguments are checked in the call, so a harness that ignores the schema gets an error, not a crash. */
+const str = { type: "string" };
+const TEAM_TOOL_DEFS: Tool[] = [
+  { name: "team__agents", description: "List the agents of this swarm you may message: id, role, and the first line of their task.", inputSchema: { type: "object", properties: {} } },
+  { name: "team__tell", description: "Send a message to another agent (`to`: its id, or `all`). It does not wait.", inputSchema: { type: "object", properties: { to: str, text: str }, required: ["to", "text"] } },
+  { name: "team__ask", description: "Ask another agent a question and wait for its answer (or for a timeout).", inputSchema: { type: "object", properties: { to: str, question: str }, required: ["to", "question"] } },
+  { name: "team__answer", description: "Answer an ask you received (`id`: the ask id in the message).", inputSchema: { type: "object", properties: { id: { type: "number" }, text: str }, required: ["id", "text"] } },
+  { name: "team__inbox", description: "Messages sent to you that you have not read through this tool yet.", inputSchema: { type: "object", properties: {} } },
+];
 
 /** Pure: a short, single-line summary of tool arguments for the live view. */
 export const argsSummary = (args: unknown) => {
@@ -36,7 +49,7 @@ export const argsSummary = (args: unknown) => {
 };
 
 type Tool = { name: string; description?: string; inputSchema: unknown };
-type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check };
+type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check } | { kind: "team"; tool: string };
 type UpstreamReport = { server: string; ok: boolean; missing: string[]; error?: string };
 type Composed = { tools: Tool[]; routes: [string, Route][]; report: UpstreamReport; event: EventBody; rpc?: Rpc };
 
@@ -138,9 +151,10 @@ export function startProxy(cfg: ProxyConfig) {
     });
     if (cfg.report) writeFileSync(cfg.report, JSON.stringify(ups.map((u) => u.report)));
     const checks = cfg.checks.map(checkTool);
+    const team = cfg.team ? TEAM_TOOL_DEFS : [];
     return {
-      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools)],
-      routes: new Map<string, Route>([...checks.map(([, r]) => r), ...ups.flatMap((u) => u.routes)]),
+      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team],
+      routes: new Map<string, Route>([...checks.map(([, r]) => r), ...ups.flatMap((u) => u.routes), ...team.map((t): [string, Route] => [t.name, { kind: "team", tool: t.name.slice("team__".length) }])]),
       rpcs: ups.flatMap((u) => (u.rpc ? [u.rpc] : [])),
     };
   };
@@ -165,6 +179,103 @@ export function startProxy(cfg: ProxyConfig) {
     }
   };
 
+  // ----- team: messages between the agents of a swarm. State is read from the run's live log on every call. -----
+  const readSeen: number[] = []; // ids this agent has read through team__inbox
+  /** Edge: a message id nobody else has: the log's next id, claimed with an atomic mkdir (several proxies write the log). */
+  const claimId = (floor: number): number => {
+    const dir = join(dirname(cfg.live!), "message-ids");
+    mkdirSync(dir, { recursive: true });
+    for (let n = floor; ; n++) {
+      try {
+        mkdirSync(join(dir, String(n)));
+        return n;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      }
+    }
+  };
+  const sendMessage = (to: string, kind: MessageKind, text: string, reply_to?: number) => {
+    const id = claimId(nextMessageId(readLiveFile(cfg.live!)));
+    appendFileSync(cfg.live!, `${JSON.stringify({ v: LIVE_VERSION, ts: Date.now(), e: "message", to, kind, id, ...(reply_to !== undefined ? { reply_to } : {}), text, ...at, src: "proxy" })}\n`);
+    return id;
+  };
+
+  const callTeam = async (tool: string, args: unknown) => {
+    const t0 = Date.now();
+    const team = cfg.team!;
+    const self = at.stage;
+    const roles = Object.fromEntries(team.agents.map((a) => [a.id, a.role]));
+    const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+    const done = (status: "ok" | "tool_error" | "denied_rule" | "timeout", text: string, isError = false) => {
+      record({ span: "tool", server: "team", tool, status, ms: Date.now() - t0, bytes: text.length }, { args: argsSummary(args) });
+      return textResult(text, isError);
+    };
+    const deny = (reason: string) => done("denied_rule", reason, true);
+    if (!cfg.live) return done("tool_error", "team messages need the run's live log, which this session does not have", true);
+    const timeoutMs = team.ask_timeout_s * 1000;
+    const state = () => teamState(readLiveFile(cfg.live!), Date.now(), timeoutMs);
+    const need = (k: string) => (typeof a[k] === "string" && (a[k] as string).trim() ? (a[k] as string) : undefined);
+
+    switch (tool) {
+      case "agents": {
+        const ended = state().ended;
+        const lines = reachable(team, roles, self).filter((id) => !ended.includes(id)).map((id) => `- ${id} (${roles[id]}): ${firstLineOf(team.agents.find((x) => x.id === id)!.task)}`);
+        return done("ok", lines.length ? lines.join("\n") : "no agents you may message");
+      }
+      case "tell": {
+        const to = need("to");
+        const text = need("text");
+        if (!to || !text) return deny("team__tell needs `to` and `text`");
+        const s = state();
+        const targets = to === "all" ? reachable(team, roles, self).filter((id) => !s.ended.includes(id)) : [to];
+        if (!targets.length) return deny("there is no one to tell");
+        if (to !== "all" && s.ended.includes(to)) return deny(`${to} has finished`);
+        // every recipient counts as a message; check them all before sending any
+        const verdicts = targets.map((t, i) => messageRule(team, roles, self, t, { sent: { ...s.sent, [self]: (s.sent[self] ?? 0) + i }, waits: s.waits }, "tell"));
+        const bad = verdicts.find((v) => !v.ok);
+        if (bad && !bad.ok) return deny(bad.reason);
+        targets.forEach((t) => sendMessage(t, "tell", text));
+        return done("ok", `sent to ${targets.join(", ")}`);
+      }
+      case "ask": {
+        const to = need("to");
+        const question = need("question");
+        if (!to || !question) return deny("team__ask needs `to` and `question`");
+        const s = state();
+        if (s.ended.includes(to)) return deny(`${to} has finished`);
+        const v = messageRule(team, roles, self, to, s, "ask");
+        if (!v.ok) return deny(v.reason);
+        const id = sendMessage(to, "ask", question);
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const out = askOutcome(readLiveFile(cfg.live), id, to);
+          if (out) return "answer" in out ? done("ok", out.answer) : done("tool_error", out.finished);
+          if (Date.now() >= deadline) return done("timeout", `no answer within ${team.ask_timeout_s} s`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+      case "answer": {
+        const id = typeof a.id === "number" ? a.id : Number(a.id);
+        const text = need("text");
+        if (!Number.isInteger(id) || !text) return deny("team__answer needs the ask `id` and `text`");
+        const events = readLiveFile(cfg.live);
+        const r = answerRule(events, self, id);
+        if (!r.ok) return deny(r.reason);
+        const v = messageRule(team, roles, self, r.ask.stage, teamState(events, Date.now(), timeoutMs), "answer");
+        if (!v.ok) return deny(v.reason);
+        sendMessage(r.ask.stage, "answer", text, id);
+        return done("ok", "answered");
+      }
+      case "inbox": {
+        const msgs = unread(readLiveFile(cfg.live), self, readSeen);
+        readSeen.push(...msgs.map((m) => m.id));
+        return done("ok", msgs.length ? msgs.map((m) => `#${m.id} from ${m.stage} (${m.kind}): ${m.text}`).join("\n") : "no new messages");
+      }
+      default:
+        return deny(`unknown team tool ${tool}`);
+    }
+  };
+
   const callTool = async (name: string, args: unknown) => {
     const { server, tool } = splitName(name);
     const route = (await composed)?.routes.get(name);
@@ -178,6 +289,7 @@ export function startProxy(cfg: ProxyConfig) {
       record({ span: "tool", server, tool, status: "denied_budget", ms: 0, bytes: 0 });
       return textResult(`Budget for ${name} is exhausted in this stage.`, true);
     }
+    if (route.kind === "team") return callTeam(route.tool, args);
     return route.kind === "check" ? callCheck(route.check, server, tool) : callUpstream(route, args, server, tool);
   };
 

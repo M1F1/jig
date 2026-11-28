@@ -17,6 +17,7 @@ import { type Ctx, Id, type Sink, type TelemetryEvent, createSink, readEvents } 
 import { JIG_HOME, JIG_ROOT, addArgs, binDirs, canonical, git, linkWorkspace, sha } from "./util.ts";
 import { captureEnv, envId } from "./env.ts";
 import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
+import { type ProxyTeam, deliveryText, expiryText, firstLineOf } from "./team.ts";
 
 export const TELEMETRY = join(JIG_HOME, "telemetry.jsonl");
 const DEBUG_PERMISSIONS = (process.env.JIG_DEBUG ?? "").split(",").includes("permissions");
@@ -199,7 +200,7 @@ type StageInput = {
   ctx: Ctx; sink: Sink; human: Human; say: (s: string) => void;
   handoff?: string; // from the previous stage, added to the first prompt
   /** A swarm agent: telemetry names the swarm stage with an index and role; the live view uses `id` (swarm/subtask). */
-  agent?: { swarm: string; index: number; role: string; name: string; notes: string[]; control: (c: Controller | undefined) => void };
+  agent?: { swarm: string; index: number; role: string; name: string; notes: string[]; control: (c: Controller | undefined) => void; team?: ProxyTeam };
 };
 
 /** Visit 1 of "implement" lives in implement/, visit 2 in implement.2/ (branch jig/<run>/implement.2). */
@@ -315,11 +316,11 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const feeds = p.agent ? [] : swarmsFrom(l.cfg, id);
   const checks = { ...own, gates: [...own.gates, ...feeds.map((f) => subtasksCheck(f.id, l.path, l.variant))] };
   const upstreams = upstreamsFor(l.cfg, stage, l.dir);
-  const proxyTools = proxyToolNames(checks, upstreams);
+  const proxyTools = proxyToolNames(checks, upstreams, p.agent?.team);
   const log: AgentEvent[] = []; // append-only, in memory
 
   const s = await openSession({
-    stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
+    stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at, team: p.agent?.team,
     links: linked.map((l) => join(p.project, l)),
     handlers: {
       notification: (method, params) => {
@@ -575,8 +576,8 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
   const each = (f: (c: Controller) => void) => [...controls.values()].forEach(f);
   human.current = {
     steer: (t) => {
-      const m = /^@([a-z0-9-]+)\s+([\s\S]+)$/.exec(t);
-      const one = m ? controls.get(`${id}/${m[1]}`) : undefined;
+      const m = /^@([a-z0-9-]+(?:\/[a-z0-9-]+)?)\s+([\s\S]+)$/.exec(t); // @api or @build/api
+      const one = m ? controls.get(m[1].includes("/") ? m[1] : `${id}/${m[1]}`) : undefined;
       return one ? one.steer(m![2]) : each((c) => c.steer(t));
     },
     pause: () => each((c) => c.pause()),
@@ -585,6 +586,35 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
     answer: () => {},
   };
   const notes = human.notes.splice(0);
+
+  // agents that talk: the proxies write `message` events to the live log; this follows it and hands each
+  // message to the recipient's session (Controller.steer: mid-turn where the harness can, else next round)
+  const team = sw.team;
+  const held = new Map<string, string[]>(); // for an agent that has not started yet
+  const answered = new Set<number>();
+  const finished = new Set<string>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const deliver = (to: string, text: string) => {
+    const c = controls.get(to);
+    if (c) c.steer(text);
+    else if (!finished.has(to)) held.set(to, [...(held.get(to) ?? []), text]);
+  };
+  const stopTeam =
+    team &&
+    live.subscribe((e) => {
+      if (e.e === "stage.end") finished.add(e.stage);
+      if (e.e !== "message") return;
+      if (e.kind === "answer") return void (e.reply_to !== undefined && answered.add(e.reply_to));
+      deliver(e.to, deliveryText(e));
+      if (e.kind === "ask") {
+        // the proxy ends the wait itself; the recipient is told once that nobody waits any more
+        timers.add(setTimeout(() => !answered.has(e.id) && !finished.has(e.to) && deliver(e.to, expiryText(e)), team.ask_timeout_s * 1000));
+      }
+    });
+  const proxyTeam: ProxyTeam | undefined = team && {
+    ...team,
+    agents: subs.map((s) => ({ id: liveId(s), role: s.role, task: firstLineOf(s.task) })),
+  };
   const stopped = (s: { id: string }): StageResult => ({ id: liveId(s), visit: 1, status: "stopped", rounds: 0, tokens: 0, ms: 0, sha: p.base, branch: "", worktree: "", context: "unknown", next: "end" });
   const agents = await pool(subs, sw.parallel, async (s, i) => {
     if (human.stopped) return stopped(s);
@@ -593,7 +623,12 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
         ...p, id: liveId(s), visit: 1, stage: stages[i],
         agent: {
           swarm: id, index: i + 1, role: s.role, name: `${name}-${s.id}`, notes,
-          control: (c) => (c ? controls.set(liveId(s), c) : controls.delete(liveId(s))),
+          control: (c) => {
+            if (!c) return void controls.delete(liveId(s));
+            controls.set(liveId(s), c);
+            held.get(liveId(s))?.splice(0).forEach((t) => c.steer(t)); // sent before this agent started
+          },
+          team: proxyTeam,
         },
       });
     } catch (e) {
@@ -603,6 +638,8 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
     }
   });
   human.current = undefined;
+  stopTeam?.();
+  timers.forEach(clearTimeout);
 
   // fan-in: merge the agents that passed, in plan order; a conflicting branch is left out and reported
   const stageDir = join(p.runDir, name);

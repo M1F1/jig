@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { channelPairs } from "./team.ts";
 
 export const ToolKind = z.enum(["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"]);
 export type ToolKind = z.infer<typeof ToolKind>;
@@ -86,6 +87,19 @@ export const Role = z
 export type Role = z.infer<typeof Role>;
 
 /**
+ * How the agents of a swarm talk (`swarm.team`). Without it they cannot message each other.
+ * `channels` are role pairs that may talk, both ways; omitted, every pair may.
+ */
+export const Team = z
+  .object({
+    channels: z.array(z.tuple([z.string(), z.string()])).optional(),
+    ask_timeout_s: z.number().int().min(10).max(3600).default(300),
+    max_messages: z.number().int().min(1).max(200).default(20),
+  })
+  .strict();
+export type Team = z.infer<typeof Team>;
+
+/**
  * A swarm: the stage `from` (the orchestrator) writes subtasks to `file`; jig validates them as a
  * gate on that stage, then runs one agent per subtask (at most `parallel` at a time), each in its
  * own worktree with its role's harness, model and permissions, and merges their branches.
@@ -97,6 +111,7 @@ export const Swarm = z
     roles: z.record(z.string(), Role),
     parallel: z.number().int().min(1).default(2),
     max_agents: z.number().int().min(1).default(8),
+    team: Team.optional(),
   })
   .strict();
 export type Swarm = z.infer<typeof Swarm>;
@@ -236,6 +251,8 @@ export function topology(cfg: Factory): string {
       const swarm = st.swarm && {
         from: st.swarm.from,
         roles: Object.keys(st.swarm.roles).sort().map((r) => ({ role: r, gate: [...st.swarm!.roles[r].gate].sort() })),
+        // channels are shape; the timeout and the message limit are bindings (fp only)
+        ...(st.swarm.team ? { team: { channels: channelPairs(st.swarm.team) } } : {}),
       };
       return { id, edges, max_visits: st.max_visits, gate: [...st.gate].sort(), require: [...st.require].sort(), ...(swarm ? { swarm } : {}) };
     }),
@@ -293,6 +310,7 @@ const swarmProblems = (cfg: Factory, id: string, st: Stage, sw: Swarm): string[]
   ...(sw.from === id ? [`stage ${id}: a swarm cannot be its own orchestrator`] : []),
   ...(cfg.workflow[sw.from]?.swarm ? [`stage ${id}: swarm.from ${sw.from} is a swarm itself`] : []),
   ...(isHumanStage(st) || isIdentityStage(st) ? [`stage ${id}: a swarm needs an agent harness (the default for its roles)`] : []),
+  ...(sw.team?.channels ?? []).flatMap(([a, b]) => [a, b].filter((r) => !sw.roles[r]).map((r) => `stage ${id}: team channel [${a}, ${b}]: role ${r} is not a role of the swarm`)),
   ...(Object.keys(sw.roles).length === 0 ? [`stage ${id}: swarm.roles is empty`] : []),
   ...Object.entries(sw.roles).flatMap(([r, role]) => [
     ...(/^[a-z][a-z0-9_-]{0,31}$/.test(r) ? [] : [`stage ${id}: role ${r} must be a short lowercase name`]),

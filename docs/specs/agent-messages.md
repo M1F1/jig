@@ -1,6 +1,6 @@
 # Spec: agents of a swarm talk to each other (`swarm.team`)
 
-Status: to implement.
+Status: implemented. Notes: the per-stage counts in `jig stats --json` are under `team` (the existing `messages` field counts a person's messages); the telemetry tool statuses gained `timeout` and `denied_rule`.
 
 ## Why
 

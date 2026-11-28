@@ -10,6 +10,7 @@ import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
 import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
 import { ACP_CLIENT_CAPABILITIES, type Rpc, type RpcHandlers, spawnRpc } from "./rpc.ts";
 import { type DockerSpec, type McpServerSpec, containerMounts, containerName, wrapLaunch } from "./runner.ts";
+import { type ProxyTeam, teamToolNames } from "./team.ts";
 import type { Ctx } from "./telemetry.ts";
 import { JIG_ROOT, expand, expandArgs, git } from "./util.ts";
 
@@ -42,9 +43,10 @@ export const envRefs = (ups: Upstream[]) =>
   ups.flatMap((u) => Object.values(u.env).filter((v) => v.startsWith("ref:env:")).map((v) => v.slice(8)));
 
 /** Tool names the proxy will expose for this stage. */
-export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[]) => [
+export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam) => [
   ...checks.agentTools.map(checkToolName),
   ...upstreams.flatMap((u) => u.allow.map((t) => `${u.name}__${t}`)),
+  ...(team ? teamToolNames() : []),
 ];
 
 export type OpenedSession = {
@@ -75,6 +77,7 @@ export type OpenSessionParams = {
   report?: string;
   live?: string; // the run's live log: the proxy appends tool calls to it
   liveAt?: { stage: string; visit: number };
+  team?: ProxyTeam; // a swarm agent with `swarm.team`: the proxy exposes the team__* tools
   applyOptions: boolean;
   handlers?: RpcHandlers;
   /** Host targets of the worktree's links (workspace.link), mounted read-only in a container. */
@@ -146,6 +149,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     report: p.report,
     live: p.live,
     liveAt: p.liveAt,
+    team: p.team,
   };
   const proxyPath = join(p.stageDir, "proxy.json");
   writeFileSync(proxyPath, JSON.stringify(proxyCfg, null, 2));
@@ -216,7 +220,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
       Promise.resolve(),
     );
   }
-  const exposedProxyTools = proxyToolNames(p.checks, p.upstreams);
+  const exposedProxyTools = proxyToolNames(p.checks, p.upstreams, p.team);
   const agentVersion: string | undefined = init?.agentInfo?.version ?? (a.versionArgs ? cliVersion(launch.cmd, a.versionArgs) : undefined);
   return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, model: modelOf(configOptions), modes, exposedProxyTools };
 }
