@@ -7,7 +7,7 @@ import { resolveFactory } from "../../src/config.ts";
 import type { Live, LiveEvent } from "../../src/live.ts";
 import { TELEMETRY, fileChanges, runWorkflow } from "../../src/run.ts";
 import { readEvents } from "../../src/telemetry.ts";
-import { statsOf } from "../../src/stats.ts";
+import { renderStats, statsOf } from "../../src/stats.ts";
 import { git } from "../../src/util.ts";
 
 
@@ -50,7 +50,9 @@ describe("stats from a real run (scripted agent)", () => {
     expect(s.stages[0].jig.check__policy_notes).toMatchObject({ calls: 1, budget: 3 });
     expect(s.stages[0].tokens).toMatchObject({ in: 8, out: 2, total: 10 });
     expect(s.stages[0].changes.map((c) => [c.path, c.status])).toEqual([["NOTES.md", "A"]]);
-    expect(events.find((e) => e.e === "stage.start")).toMatchObject({ tools: ["check__policy_notes"] });
+    expect(events.find((e) => e.e === "stage.start")).toMatchObject({ tools: ["check__policy_notes"], model: "fake-small", model_name: "Fake Small" });
+    expect(s.stages[0]).toMatchObject({ model: "fake-small", model_name: "Fake Small" });
+    expect(renderStats(s)).toContain("fake-small");
     // the environment: in full next to the run, as identifiers in telemetry
     const env = JSON.parse(require("node:fs").readFileSync(join(process.env.JIG_HOME!, "runs", r.run, "env.json"), "utf8"));
     expect(env).toMatchObject({ os: process.platform, arch: process.arch, bun: Bun.version, harnesses: { fake: expect.any(String) }, tools: { git: expect.stringMatching(/^\d/) } });

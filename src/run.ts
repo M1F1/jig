@@ -13,7 +13,7 @@ import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
 import { runnerFor } from "./runner.ts";
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
-import { type Ctx, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
+import { type Ctx, Id, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, addArgs, binDirs, canonical, git, linkWorkspace, sha } from "./util.ts";
 import { captureEnv, envId } from "./env.ts";
 import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
@@ -339,8 +339,10 @@ async function runStage(p: StageInput): Promise<StageResult> {
       },
     },
   });
-  sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}) });
-  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools });
+  // the model id is an identifier and may go to telemetry; its display name is free text and stays local
+  const idOk = s.model && Id.safeParse(s.model.id).success;
+  sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
+  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
   const gate = emitGate(sink, ctx, live, at);
   let contextStart: number | undefined; // first turn's starting context, for the guard
 

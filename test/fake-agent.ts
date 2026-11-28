@@ -43,6 +43,10 @@ const plan = (text: string) => {
   mkdirSync(join(process.cwd(), ".jig"), { recursive: true });
   writeFileSync(join(process.cwd(), ".jig/subtasks.json"), JSON.stringify({ subtasks }));
 };
+let model = "fake-small";
+const modelOptions = () => [
+  { id: "model", name: "Model", type: "select", currentValue: model, options: [{ value: "fake-small", name: "Fake Small" }, { value: "fake-large", name: "Fake Large" }] },
+];
 let cancelled = false;
 let noSteer = false;
 const peer = createPeer((l) => process.stdout.write(l), {
@@ -53,7 +57,11 @@ const peer = createPeer((l) => process.stdout.write(l), {
     if (method === "initialize") return { protocolVersion: 1, agentInfo: { name: "fake", version: "1.0.0" } };
     if (method === "session/new") {
       servers = params?.mcpServers ?? [];
-      return { sessionId: "s1" };
+      return { sessionId: "s1", configOptions: modelOptions() };
+    }
+    if (method === "session/set_config_option") {
+      if (params.configId === "model") model = params.value;
+      return { configOptions: modelOptions() };
     }
     if (method === "_session/steering") {
       if (noSteer) throw new Error("Method not found");

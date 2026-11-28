@@ -188,3 +188,15 @@ export const hermeticEnv = (extra: Record<string, string>, passThrough: string[]
   ...Object.fromEntries([...ENV_KEEP, ...passThrough].flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]!]]))),
   ...extra,
 });
+
+export type ConfigOption = { id: string; currentValue?: string; options?: { value: string; name?: string; options?: { value: string; name?: string }[] }[] };
+export type ModelInfo = { id: string; name?: string };
+
+/** Pure: the model a session runs on, from its ACP config options (a group's options count too). No model option or no value → undefined. */
+export function modelOf(configOptions: ConfigOption[]): ModelInfo | undefined {
+  const o = configOptions.find((x) => x.id === "model");
+  if (!o || typeof o.currentValue !== "string" || !o.currentValue) return undefined;
+  const flat = (o.options ?? []).flatMap((x) => (x.options ? x.options : [x]));
+  const name = flat.find((x) => x.value === o.currentValue)?.name;
+  return { id: o.currentValue, ...(name ? { name } : {}) };
+}

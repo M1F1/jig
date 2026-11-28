@@ -11,6 +11,8 @@ export type StageStats = {
   stage: string;
   visit: number;
   harness: string;
+  model?: string; // the id the agent ran on, as the harness reported it
+  model_name?: string;
   status: string;
   rounds: number;
   turns: number;
@@ -50,7 +52,7 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
     case "run.start":
       return { ...emptyStats(), run: e.run, task: e.task };
     case "stage.start":
-      return { ...s, stages: [...s.stages.filter((x) => x.key !== `${e.stage}.${e.visit}`), fresh(e.stage, e.visit, e.harness)] };
+      return { ...s, stages: [...s.stages.filter((x) => x.key !== `${e.stage}.${e.visit}`), { ...fresh(e.stage, e.visit, e.harness), ...(e.model ? { model: e.model } : {}), ...(e.model_name ? { model_name: e.model_name } : {}) }] };
     case "turn":
       return onStage(s, e.stage, e.visit, (x) => ({
         ...x,
@@ -163,12 +165,12 @@ export function renderStats(s: RunStats): string {
   if (!s.stages.length) return "no stages yet\n";
   const t = totals(s);
   const rows = [
-    ["stage", "harness", "status", "rounds", "time", "tokens", "files"],
+    ["stage", "harness", "model", "status", "rounds", "time", "tokens", "files"],
     ...s.stages.map((x) => [
-      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens),
+      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens),
       x.changes.length ? `${x.changes.length} +${x.changes.reduce((a, c) => a + c.added, 0)}/-${x.changes.reduce((a, c) => a + c.deleted, 0)}` : "-",
     ]),
-    ["total", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), String(artifacts(s).length)],
+    ["total", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), String(artifacts(s).length)],
   ];
   const detail = s.stages.flatMap((x) => {
     const tools = toolsLine(x);
@@ -196,10 +198,10 @@ export function statsMarkdown(s: RunStats): string {
   const t = totals(s);
   const row = (c: string[]) => `| ${c.join(" | ")} |`;
   const table = [
-    row(["stage", "harness", "status", "rounds", "time", "tokens", "tools"]),
-    row(["---", "---", "---", "---:", "---:", "---:", "---"]),
-    ...s.stages.map((x) => row([x.key, x.harness, x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
-    row(["**total**", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
+    row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "tools"]),
+    row(["---", "---", "---", "---", "---:", "---:", "---:", "---"]),
+    ...s.stages.map((x) => row([x.key, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
+    row(["**total**", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
   ];
   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);
   return `${[...table, ...(files.length ? ["", "**files**", ...files] : []), ...(s.branch ? ["", `result: branch \`${s.branch}\``] : [])].join("\n")}\n`;

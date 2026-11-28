@@ -49,6 +49,6 @@ describe("stats: a pure reduction over the live log", () => {
     expect(text).toContain("2.5k (2.2k in / 300 out)");
     expect(text).toContain("edit×2 read×1 · jig: check:types×1/3 (1 denied) [2 finding(s)] tracker__get_issue×1");
     expect(text).toContain("A PLAN.md  +6 -1  (plan.1, implement.1)");
-    expect(statsMarkdown(statsOf(EVENTS))).toContain("| implement.1 | claude | pass | 2 | 3.0s |");
+    expect(statsMarkdown(statsOf(EVENTS))).toContain("| implement.1 | claude | - | pass | 2 | 3.0s |");
   });
 });

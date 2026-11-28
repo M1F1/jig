@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } fr
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
-import { type HarnessAdapter, type HomeSetup, type Launch, adapter, hermeticEnv, materialize } from "./harness.ts";
+import { type ConfigOption, type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
 import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
 import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
 import { ACP_CLIENT_CAPABILITIES, type Rpc, type RpcHandlers, spawnRpc } from "./rpc.ts";
@@ -53,7 +53,8 @@ export type OpenedSession = {
   agentVersion?: string;
   adapter: HarnessAdapter;
   pin?: string;
-  configOptions: { id: string; currentValue?: string; options?: { value: string }[] }[];
+  configOptions: ConfigOption[];
+  model?: ModelInfo; // what the agent runs on, after the stage options were applied
   modes: string[];
   exposedProxyTools: string[];
 };
@@ -195,18 +196,23 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     throw new Error(`session/new: ${(e as Error).message.replace(/^session\/new: /, "")}`);
   }
   const sessionId: string = sn.sessionId;
-  const configOptions = sn.configOptions ?? [];
+  let configOptions: ConfigOption[] = sn.configOptions ?? [];
   const modes: string[] = sn.modes?.availableModes?.map((m: { id: string }) => m.id) ?? configOptions.find((o: { id: string }) => o.id === "mode")?.options?.map((o: { value: string }) => o.value) ?? [];
 
   if (p.applyOptions) {
     if (launch.modeId) await conn.request("session/set_mode", { sessionId, modeId: launch.modeId }, 30_000);
     // sequential on purpose: some harnesses reject concurrent config changes
     await Object.entries(p.stage.options).reduce<Promise<unknown>>(
-      (prev, [configId, value]) => prev.then(() => conn.request("session/set_config_option", { sessionId, configId, value }, 30_000)),
+      (prev, [configId, value]) =>
+        prev.then(async () => {
+          const r: any = await conn.request("session/set_config_option", { sessionId, configId, value }, 30_000);
+          // the reply carries the full, updated list; without it, record the value we set
+          configOptions = Array.isArray(r?.configOptions) ? r.configOptions : configOptions.map((o) => (o.id === configId ? { ...o, currentValue: value } : o));
+        }),
       Promise.resolve(),
     );
   }
   const exposedProxyTools = proxyToolNames(p.checks, p.upstreams);
   const agentVersion: string | undefined = init?.agentInfo?.version ?? (a.versionArgs ? cliVersion(launch.cmd, a.versionArgs) : undefined);
-  return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, modes, exposedProxyTools };
+  return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, model: modelOf(configOptions), modes, exposedProxyTools };
 }
