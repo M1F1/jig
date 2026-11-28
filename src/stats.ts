@@ -182,12 +182,12 @@ export function renderStats(s: RunStats): string {
     return tools || extra ? [`  ${x.key}: ${[tools, extra].filter(Boolean).join(" · ")}`] : [];
   });
   const files = artifacts(s).map((f) => `  ${f.status} ${f.path}  +${f.added} -${f.deleted}  (${f.stages.join(", ")})`);
-  return [
+  return `${[
     ...pad(rows),
     ...(detail.length ? ["", "tools", ...detail] : []),
     ...(files.length ? ["", "files", ...files] : []),
     ...(s.branch ? ["", `result: branch ${s.branch}  (git merge ${s.branch})`] : []),
-  ].join("\n") + "\n";
+  ].join("\n")}\n`;
 }
 
 /** Pure: the same stats as Markdown (editors). */
@@ -202,5 +202,5 @@ export function statsMarkdown(s: RunStats): string {
     row(["**total**", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
   ];
   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);
-  return [...table, ...(files.length ? ["", "**files**", ...files] : []), ...(s.branch ? ["", `result: branch \`${s.branch}\``] : [])].join("\n") + "\n";
+  return `${[...table, ...(files.length ? ["", "**files**", ...files] : []), ...(s.branch ? ["", `result: branch \`${s.branch}\``] : [])].join("\n")}\n`;
 }

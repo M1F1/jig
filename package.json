@@ -7,7 +7,11 @@
   "bin": {
     "jig": "./src/cli.ts"
   },
-  "files": ["src", "plugins", "README.md"],
+  "files": [
+    "src",
+    "plugins",
+    "README.md"
+  ],
   "engines": {
     "bun": ">=1.3"
   },
@@ -15,18 +19,29 @@
     "jig": "bun src/cli.ts",
     "demo:init": "bun scripts/demo-init.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit -p ."
+    "test:unit": "bun test test/unit",
+    "test:int": "bun test test/integration",
+    "test:e2e": "JIG_E2E=1 bun test test/e2e",
+    "typecheck": "tsc --noEmit -p .",
+    "lint": "biome lint",
+    "arch": "depcruise src plugins test --output-type err --progress none",
+    "mutate": "stryker run",
+    "verify": "bun run typecheck && bun run lint && bun run arch && bun run test:unit && bun run test:int"
   },
   "dependencies": {
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
-    "typescript": "5.9.3",
     "@agentclientprotocol/claude-agent-acp": "0.113.0",
     "@agentclientprotocol/codex-acp": "2.12.1",
-    "@opencode/cli": "2.4.2"
+    "@biomejs/biome": "2.6.7",
+    "@opencode/cli": "2.4.2",
+    "@stryker-mutator/core": "10.1.1",
+    "@types/bun": "1.4.5",
+    "dependency-cruiser": "18.7.2",
+    "fast-check": "4.10.2",
+    "typescript": "5.9.3"
   },
   "trustedDependencies": [
     "@opencode/cli"

@@ -1,0 +1,17 @@
+id: mutation
+version: 1
+kind: check
+description: Mutation tests with Stryker (TS/JS). Passes when the mutation score of the mutated files reaches `break`; otherwise a summary line and one finding per surviving mutant (file:line, the change the tests did not notice). The project's stryker.config.json applies; `mutate` narrows it.
+determinism: deterministic
+requires:
+  - { bin: bun, hint: "https://bun.sh" }
+  - { bin: stryker, version: ">=8", hint: "bun add -d --exact @stryker-mutator/core (then a stryker.config.json with a command test runner)" }
+run:
+  cmd: [bun, "{plugin_dir}/mutation.ts", "{cwd}", "{out}", "{params.break}", "{params.mutate}"]
+  timeout_ms: 1800000
+output: { format: lines }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }
+params:
+  break: { type: string, default: "60" } # minimal mutation score, in percent
+  mutate: { type: "string[]", default: [] } # files or globs; empty = the config's `mutate`

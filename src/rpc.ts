@@ -56,7 +56,7 @@ export type Peer = Omit<Rpc, "close" | "stderrTail" | "exited"> & {
 export function createPeer(write: (line: string) => void, handlers: RpcHandlers = {}): Peer {
   const pending = new Map<number, (m: RpcMessage) => void>();
   let nextId = 1;
-  const send = (m: RpcMessage) => write(JSON.stringify(m) + "\n");
+  const send = (m: RpcMessage) => write(`${JSON.stringify(m)}\n`);
   const failAll = (message: string) => {
     pending.forEach((r) => r({ jsonrpc: "2.0", error: { message } }));
     pending.clear();

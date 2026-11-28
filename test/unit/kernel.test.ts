@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { loadFactory } from "../src/config.ts";
-import type { Check, CheckResult } from "../src/plugins.ts";
-import { loadPlugins } from "../src/plugins.ts";
-import { adapter } from "../src/harness.ts";
-import { decidePermission, diffStats, evaluateGates, finalStatus, fingerprint, isHarnessFailure, summarizeTurn, toEvents } from "../src/run.ts";
-import { TelemetryEvent } from "../src/telemetry.ts";
-import { expandArgs, satisfies } from "../src/util.ts";
+import { loadFactory } from "../../src/config.ts";
+import type { Check, CheckResult } from "../../src/plugins.ts";
+import { loadPlugins } from "../../src/plugins.ts";
+import { adapter } from "../../src/harness.ts";
+import { decidePermission, diffStats, evaluateGates, finalStatus, fingerprint, isHarnessFailure, summarizeTurn, toEvents } from "../../src/run.ts";
+import { TelemetryEvent } from "../../src/telemetry.ts";
+import { expandArgs, satisfies } from "../../src/util.ts";
 
-const DEMO = join(import.meta.dir, "../examples/demo/factory.yaml");
+const DEMO = join(import.meta.dir, "../../examples/demo/factory.yaml");
 const check = (over: Partial<Check> = {}): Check => ({
   slot: "deterministic.types", plugin: "tsc", role: "block", visibility: "gate", renderer: "top_n",
   cmd: [], env: {}, output: { format: "tsc" }, timeout_ms: 1000, pluginDir: "", params: {}, requires: [], ...over,

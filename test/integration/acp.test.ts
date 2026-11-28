@@ -5,22 +5,9 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { emptyMap, planUpdate, toUpdates } from "../src/acp.ts";
-import { createPeer, lineReader } from "../src/rpc.ts";
-import { git, JIG_HOME } from "../src/util.ts";
+import { createPeer, lineReader } from "../../src/rpc.ts";
+import { git, JIG_HOME } from "../../src/util.ts";
 
-describe("events → editor updates (pure)", () => {
-  test("tool call ids are unique per stage visit; the agent's plan nests under its stage", () => {
-    let [m] = toUpdates(emptyMap(), { e: "run.start", run: "r1", task: "t", variant: "base", topo: "t1", stages: [{ id: "plan", harness: "x" }, { id: "implement", harness: "y" }], project: "/p" });
-    [m] = toUpdates(m, { e: "stage.start", stage: "implement", visit: 2, harness: "y" });
-    const [, tc] = toUpdates(m, { e: "agent", stage: "implement", visit: 2, update: { sessionUpdate: "tool_call", toolCallId: "t1", kind: "edit" } });
-    expect(tc).toEqual([{ sessionUpdate: "tool_call", toolCallId: "implement.2/t1", kind: "edit" }]);
-    const [m2, pl] = toUpdates(m, { e: "agent", stage: "implement", visit: 2, update: { sessionUpdate: "plan", entries: [{ content: "write tests", priority: "low", status: "pending" }] } });
-    expect(pl).toEqual([planUpdate(m2)]);
-    expect((pl[0] as { entries: { content: string; status: string }[] }).entries.map((x) => `${x.content}:${x.status}`)).toEqual(["plan:pending", "implement:in_progress", "↳ write tests:pending"]);
-    expect(toUpdates(m, { e: "agent", stage: "implement", visit: 2, update: { sessionUpdate: "available_commands_update" } })[1]).toEqual([]);
-  });
-});
 
 const repo = () => {
   const dir = mkdtempSync(join(tmpdir(), "jig-acp-"));
@@ -41,7 +28,7 @@ const agent = { harness: "fake", prompt: "{task}", allow_kinds: ["read", "edit"]
 
 /** A minimal editor: records updates, answers permission requests with `choose`. */
 function editor(factory: string, choose: (params: any) => string | undefined) {
-  const child = spawn(process.execPath, [join(import.meta.dir, "../src/cli.ts"), "acp", factory], { env: process.env, stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [join(import.meta.dir, "../../src/cli.ts"), "acp", factory], { env: process.env, stdio: ["pipe", "pipe", "inherit"] });
   const updates: any[] = [];
   const asked: any[] = [];
   const peer = createPeer((l) => child.stdin.write(l), {

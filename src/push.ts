@@ -40,7 +40,7 @@ export async function push(p: { file: string; url: string; token: string; dryRun
   // sequential: the cursor advances only after the server stored a batch
   const total = await bs.reduce<Promise<{ offset: number; accepted: number; duplicates: number; rejected: number }>>(async (accP, batch) => {
     const acc = await accP;
-    const body = batch.join("\n") + "\n";
+    const body = `${batch.join("\n")}\n`;
     const res = await fetch(`${base}/v1/events`, { method: "POST", headers: { authorization: `Bearer ${p.token}`, "content-type": "application/x-ndjson" }, body });
     if (!res.ok) throw new Error(`server answered ${res.status}${res.status === 401 ? " (check JIG_TELEMETRY_TOKEN; it needs the ingest scope)" : ""}`);
     const r = (await res.json()) as { accepted: number; duplicates: number; rejected: number };

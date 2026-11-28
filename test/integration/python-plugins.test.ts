@@ -3,11 +3,12 @@ import { describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Factory } from "../src/config.ts";
-import { junitFailures, loadPlugins, resolveCheck, runCheck } from "../src/plugins.ts";
-import { which } from "../src/util.ts";
+import { Factory } from "../../src/config.ts";
+import { loadPlugins, resolveCheck, runCheck } from "../../src/plugins.ts";
+import { which } from "../../src/util.ts";
 
-const ROOT = join(import.meta.dir, "..");
+
+const ROOT = join(import.meta.dir, "../..");
 const PROJECT = join(ROOT, "examples/python/project");
 const has = (bin: string) => which(bin) !== null;
 
@@ -61,7 +62,7 @@ describe("python plugins on the clean demo project", () => {
 });
 
 describe("python plugins find problems", () => {
-  const dir = project({ "src/pricing/cart.py": BROKEN + "\n\n\n# type: ignore\n" });
+  const dir = project({ "src/pricing/cart.py": `${BROKEN}\n\n\n# type: ignore\n` });
   test.skipIf(!has("ruff"))("ruff: unused import", () => {
     const r = run("lint", dir);
     expect(r.status).toBe("fail");
@@ -82,16 +83,4 @@ describe("python plugins find problems", () => {
   });
   test("banned-patterns with a python glob", () => expect(run("banned", dir)).toMatchObject({ status: "fail", findings: 1 }));
   test("no caches left behind either", () => expect(files(dir).filter((f) => CACHES.test(f))).toEqual([]));
-});
-
-describe("junit parsing", () => {
-  test("failures and errors, not passes or skips", () => {
-    const xml = `<testsuites><testsuite>
-      <testcase classname="tests.a" name="ok"/>
-      <testcase classname="tests.a" name="bad"><failure message="assert 1 == 2&#10;more">trace</failure></testcase>
-      <testcase classname="tests.b" name="boom"><error message="ImportError: x &amp; y"/></testcase>
-      <testcase classname="tests.b" name="skip"><skipped message="later"/></testcase>
-    </testsuite></testsuites>`;
-    expect(junitFailures(xml)).toEqual(["tests.a::bad: failure: assert 1 == 2", "tests.b::boom: error: ImportError: x & y"]);
-  });
 });

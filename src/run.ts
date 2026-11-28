@@ -13,7 +13,7 @@ import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { type Ctx, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
-import { JIG_HOME, JIG_ROOT, binDirs, canonical, git, sha } from "./util.ts";
+import { JIG_HOME, JIG_ROOT, addArgs, binDirs, canonical, git, linkWorkspace, sha } from "./util.ts";
 import { captureEnv, envId } from "./env.ts";
 import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
 
@@ -297,6 +297,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const branch = `jig/${p.ctx.run}/${name}`;
   mkdirSync(stageDir, { recursive: true });
   git(p.project, ["worktree", "add", "-q", "-b", branch, wt, p.base]);
+  const linked = linkWorkspace(p.project, wt, l.cfg.workspace.link);
 
   const dirs = binDirs(wt, p.project, JIG_ROOT);
   const own = stageChecks(l.cfg, p.plugins, stage, l.dir);
@@ -486,8 +487,8 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const next = p.agent || isHarnessFailure(status) || status === "stopped" ? "end" : nextStage(l.cfg, id, status);
 
   // handoff: commit whatever the stage produced
-  git(wt, ["add", "-A"]);
-  if (git(wt, ["status", "--porcelain"]) !== "") git(wt, ["commit", "-q", "-m", `jig: ${name} (${p.ctx.run})`]);
+  git(wt, addArgs(linked));
+  if (git(wt, ["diff", "--cached", "--name-only"]) !== "") git(wt, ["commit", "-q", "-m", `jig: ${name} (${p.ctx.run})`]);
   const head = git(wt, ["rev-parse", "HEAD"]);
   const d = diffStats(git(wt, ["diff", "--numstat", p.base, head]));
   const ms = Date.now() - t0;
@@ -588,6 +589,7 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
   const branch = `jig/${p.ctx.run}/${name}`;
   mkdirSync(stageDir, { recursive: true });
   git(p.project, ["worktree", "add", "-q", "-b", branch, wt, p.base]);
+  linkWorkspace(p.project, wt, l.cfg.workspace.link); // the swarm's own gates run on the merged tree
   const tryMerge = (r: StageResult) => {
     try {
       git(wt, ["merge", "--no-ff", "-q", "-m", `jig: merge ${r.id} (${p.ctx.run})`, r.branch]);

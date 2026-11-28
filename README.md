@@ -104,11 +104,13 @@ A manifest is `plugins/<id>/plugin.yaml` with:
 Output formats: `tsc`, `lines`, `regex` (`pattern`), `junit` (`file`) and `exit-code`. `run.env` and the `{out}` scratch dir keep reports and caches out of the worktree.
 
 Built-in plugins:
-- TypeScript: `tsc`.
+- TypeScript: `tsc` (types), `biome` (lint), `depcruise` (module architecture, like tach), `bun-test` (from the JUnit report), `mutation` (Stryker; passes at a minimal mutation score, and each surviving mutant is a finding). Tools are found in the project's `node_modules/.bin` first.
 - Python: `ruff`, `ruff-format`, `mypy`, `pytest` (from the JUnit report). Tools are found in the project's `.venv/bin` first.
 - Any language: `banned-patterns` (with a `glob`) and `command`.
 
 Every slot also accepts `plugin: identity`.
+
+Each stage works in a fresh git worktree, which has no `node_modules` or `.venv`. Add `workspace: {link: [node_modules]}` and jig links the project's own copies into every worktree, so the gates find their tools. Links are never committed, and jig never installs anything.
 
 ## Swarms: an orchestrator and agents in parallel
 
@@ -203,6 +205,19 @@ Swapping it for `identity` (no approval) keeps the topology id, so factories wit
 The events and commands are a versioned contract ([docs/LIVE.md](docs/LIVE.md)), so another UI (a browser view, say) can be built on them without jig's code.
 
 **Telemetry** counts interventions (`interventions` on `stage.end` and `run.end`) and never records their text. Runs a person stepped into, or stopped, are kept out of variant comparisons, like harness failures and polluted runs (`steered` column).
+
+## Developing jig (with jig)
+
+`AGENTS.md` is the guide for agents and people working on jig: the test pyramid, the module layers and the conventions. Here are the checks:
+
+| command | what |
+|---|---|
+| `bun run verify` | typecheck, Biome lint, architecture (dependency-cruiser), unit and integration tests |
+| `bun run test:unit` | pure functions and fast-check properties, in milliseconds |
+| `bun run mutate` | Stryker mutation tests on the pure core |
+| `bun run test:e2e` | the demo factory on real OpenCode (`JIG_E2E=1`) |
+
+jig is also changed with jig: `factory/factory.yaml` runs an agent on this repo with the same checks, as tools and as gates. The `kind/tests` variant makes it write tests only, gated by the mutation score.
 
 ## Data
 

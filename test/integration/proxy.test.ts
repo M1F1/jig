@@ -4,12 +4,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadFactory } from "../src/config.ts";
-import { loadPlugins, resolveCheck } from "../src/plugins.ts";
-import type { ProxyConfig } from "../src/proxy.ts";
-import { spawnRpc } from "../src/rpc.ts";
-import { readEvents } from "../src/telemetry.ts";
-import { JIG_ROOT, binDirs } from "../src/util.ts";
+import { loadFactory } from "../../src/config.ts";
+import { loadPlugins, resolveCheck } from "../../src/plugins.ts";
+import type { ProxyConfig } from "../../src/proxy.ts";
+import { spawnRpc } from "../../src/rpc.ts";
+import { readEvents } from "../../src/telemetry.ts";
+import { JIG_ROOT, binDirs } from "../../src/util.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "jig-proxy-test-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));

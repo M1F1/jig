@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const JIG_HOME = process.env.JIG_HOME ?? join(homedir(), ".jig");
 export const JIG_ROOT = join(import.meta.dir, "..");
@@ -48,6 +48,19 @@ export const expandArgs = (args: string[], vars: Record<string, unknown>): strin
     const v = whole ? lookup(whole[1], vars) : undefined;
     return Array.isArray(v) ? expandArgs(v.map(String), vars) : [expand(a, vars)];
   });
+
+/** Edge: link project paths that exist there and not in the worktree (untracked: node_modules, .venv). */
+export function linkWorkspace(project: string, wt: string, paths: string[]): string[] {
+  const linked = paths.filter((p) => existsSync(join(project, p)) && !existsSync(join(wt, p)));
+  linked.forEach((p) => {
+    mkdirSync(dirname(join(wt, p)), { recursive: true });
+    symlinkSync(join(project, p), join(wt, p));
+  });
+  return linked;
+}
+
+/** Pure: `git add` for a stage's handoff: everything except the linked paths. */
+export const addArgs = (linked: string[]) => ["add", "-A", "--", ".", ...linked.map((p) => `:(exclude)${p}`)];
 
 export function git(cwd: string, args: string[]): string {
   const r = spawnSync("git", ["-c", "user.name=jig", "-c", "user.email=jig@localhost", ...args], { cwd, encoding: "utf8" });

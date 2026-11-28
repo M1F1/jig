@@ -1,0 +1,41 @@
+# jig on jig: the factory jig uses to change its own code. Same gates as `bun run verify`, also
+# exposed to the agent as tools (check__*), so it can run them before it finishes.
+#   bun run jig run factory/factory.yaml --project . --task "..."                  a change to jig
+#   bun run jig run factory/factory.yaml --project . --variant kind/tests --task "Raise the mutation score of src/swarm.ts"
+version: 1
+skeleton: sdlc@1
+workspace: {link: [node_modules]} # the worktree uses the installed dev tools (tsc, biome, depcruise, stryker)
+
+slots:
+  deterministic:
+    types: {plugin: tsc, visibility: agent}
+    lint: {plugin: biome, visibility: agent}
+    arch: {plugin: depcruise, visibility: agent, params: {paths: [src, plugins, test]}}
+  tests:
+    unit: {plugin: bun-test, visibility: agent, params: {paths: [test/unit]}}
+    integration: {plugin: bun-test, params: {paths: [test/integration]}}
+  quality:
+    mutation: {plugin: mutation, visibility: agent, params: {break: "75", mutate: [src/swarm.ts]}}
+
+workflow:
+  implement:
+    harness: opencode
+    prose: prose/implement.md
+    prompt: "{task}"
+    allow_kinds: [read, search, edit, execute]
+    permissions:
+      execute: {deny: ["git push", "git reset --hard", "rm -rf", "bun add", "bun install", "npm"]}
+    gate: [deterministic.types, deterministic.lint, deterministic.arch, tests.unit, tests.integration]
+    budget: {check__tests_unit: 12, check__deterministic_types: 12, check__deterministic_lint: 8, check__deterministic_arch: 6}
+    max_rounds: 3
+    timeout_s: 1800
+
+experiments:
+  kind:
+    variants:
+      feature: {}
+      # make the unit tests catch more broken code: tests only, gated by the mutation score
+      tests:
+        workflow.implement.gate: [deterministic.types, deterministic.lint, tests.unit, quality.mutation]
+        workflow.implement.permissions: {edit: {allow: ["test/**"]}, execute: {deny: ["git push", "git reset --hard", "rm -rf", "bun add", "bun install", "npm"]}}
+        workflow.implement.budget: {check__quality_mutation: 4, check__tests_unit: 15}

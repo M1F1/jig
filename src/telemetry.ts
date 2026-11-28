@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
 
-export const Id = z.string().regex(/^[A-Za-z0-9_.:@+\-\[\]]{1,96}$/, "not an identifier");
+export const Id = z.string().regex(/^[A-Za-z0-9_.:@+\-[\]]{1,96}$/, "not an identifier");
 const N = z.number().int().nonnegative();
 const Counts = z.record(Id, N);
 const Status = Id;
@@ -124,7 +124,7 @@ export function createSink(file: string, source: "kernel" | "proxy"): Sink {
   let rejected = 0;
   const emit = (ctx: Ctx, body: EventBody) => {
     const parsed = TelemetryEvent.safeParse({ v: 1, ts: Date.now(), source, ...ctx, ...body });
-    if (parsed.success) return appendFileSync(file, JSON.stringify(parsed.data) + "\n");
+    if (parsed.success) return appendFileSync(file, `${JSON.stringify(parsed.data)}\n`);
     rejected++;
     process.stderr.write(`jig: telemetry record rejected (${parsed.error.issues.map((i) => i.path.join(".")).join(", ")})\n`);
   };

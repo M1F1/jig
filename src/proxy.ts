@@ -211,7 +211,7 @@ export function startProxy(cfg: ProxyConfig) {
     lineReader(async (line) => {
       const m = parseMessage(line);
       if (!m || m.id === undefined) return; // notifications need no answer
-      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, ...(await handle(m)) }) + "\n");
+      process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, ...(await handle(m)) })}\n`);
     }),
   );
   const shutdown = async () => {

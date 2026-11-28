@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Factory, loadFactory, nextStage, validate } from "../src/config.ts";
-import { adapter } from "../src/harness.ts";
-import { decide, globToRegex, segments, subjectOf } from "../src/permissions.ts";
-import { contextHistory, contextVerdict, runStatus } from "../src/run.ts";
+import { Factory, loadFactory, nextStage, validate } from "../../src/config.ts";
+import { adapter } from "../../src/harness.ts";
+import { decide, globToRegex, segments, subjectOf } from "../../src/permissions.ts";
+import { contextHistory, contextVerdict, runStatus } from "../../src/run.ts";
 
 const stage = (extra: Record<string, unknown> = {}) => ({ harness: "opencode", prompt: "{task}", ...extra });
 const factory = (workflow: Record<string, unknown>, extra: Record<string, unknown> = {}) => Factory.parse({ version: 1, workflow, ...extra });
@@ -129,7 +129,7 @@ describe("context guard", () => {
 });
 
 describe("permissions prose", () => {
-  const { permissionsProse } = require("../src/permissions.ts");
+  const { permissionsProse } = require("../../src/permissions.ts");
   test("tells the agent the rules", () => {
     const p = permissionsProse(["read", "edit"], { execute: { allow: ["pytest", "ruff"], deny: ["rm"] }, edit: { allow: ["src/**"], deny: [] } });
     expect(p).toContain("- Shell: allowed commands: `pytest`, `ruff`, nothing else; never: `rm`.");
@@ -140,7 +140,7 @@ describe("permissions prose", () => {
 });
 
 describe("push batching", () => {
-  const { batches } = require("../src/push.ts");
+  const { batches } = require("../../src/push.ts");
   test("complete lines only, in batches; the partial tail waits", () => {
     expect(batches('{"a":1}\n{"b":2}\n{"c":3}\n{"d":', 2)).toEqual({ batches: [['{"a":1}', '{"b":2}'], ['{"c":3}']], consumed: 24 });
     expect(batches("", 2)).toEqual({ batches: [], consumed: 0 });

@@ -109,6 +109,12 @@ export const Factory = z
     mcp: z.record(z.string(), McpServer).default({}),
     toolsets: z.record(z.string(), z.record(z.string(), z.array(z.string()))).default({}),
     start: z.string().optional(), // first stage; default: the first one declared
+    // what each stage's worktree gets from the project: untracked paths that exist there (node_modules,
+    // .venv) are linked in, never installed, and never committed
+    workspace: z
+      .object({ link: z.array(z.string().regex(/^(?!\/)(?!.*(^|\/)\.\.(\/|$)).+$/, "a path inside the project")).default([]) })
+      .strict()
+      .default({ link: [] }),
     workflow: z.record(z.string(), Stage),
     context_guard: z
       .object({ enabled: z.boolean().default(true), tolerance: z.number().positive().default(0.15), min_samples: z.number().int().min(1).default(3) })

@@ -1,0 +1,15 @@
+id: depcruise
+version: 1
+kind: check
+description: Module architecture with dependency-cruiser (one finding per forbidden import), like tach for Python. Rules live in the project's .dependency-cruiser.cjs.
+determinism: deterministic
+requires:
+  - { bin: depcruise, version: ">=16", hint: "bun add -d --exact dependency-cruiser (then: depcruise --init)" }
+run:
+  cmd: [depcruise, --output-type, err, --progress, none, "{params.paths}"]
+  timeout_ms: 120000
+output: { format: regex, pattern: '^\s+(error|warn) [\w-]+: ' }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }
+params:
+  paths: { type: "string[]", default: ["src"] }

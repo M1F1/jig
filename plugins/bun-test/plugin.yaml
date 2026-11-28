@@ -1,0 +1,15 @@
+id: bun-test
+version: 1
+kind: check
+description: Tests with bun test (one finding per failed test, from the JUnit report).
+determinism: deterministic
+requires:
+  - { bin: bun, version: ">=1.2", hint: "https://bun.sh" }
+run:
+  cmd: [bun, test, --reporter=junit, "--reporter-outfile={out}/junit.xml", "{params.paths}"]
+  timeout_ms: 600000
+output: { format: junit, file: "{out}/junit.xml" }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }
+params:
+  paths: { type: "string[]", default: [] } # empty = all tests

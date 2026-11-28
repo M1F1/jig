@@ -1,0 +1,15 @@
+id: biome
+version: 1
+kind: check
+description: TypeScript/JavaScript lint with Biome (one finding per error or warning). The project's biome.json applies.
+determinism: deterministic
+requires:
+  - { bin: biome, version: ">=2", hint: "bun add -d --exact @biomejs/biome" }
+run:
+  cmd: [biome, lint, --reporter=github, --colors=off, "{params.paths}"]
+  timeout_ms: 60000
+output: { format: regex, pattern: '^::(error|warning) ' }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: top_n }
+params:
+  paths: { type: "string[]", default: ["."] }

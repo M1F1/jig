@@ -101,7 +101,7 @@ const codex: HarnessAdapter = {
     // CODEX_HOME with credentials only (+ deny prefixes as exec-policy rules)
     home: {
       dirs: [join(home, "rules")],
-      files: denyPrefixes(stage.permissions).some(Boolean) ? [{ path: join(home, "rules/jig.rules"), content: native.codex(denyPrefixes(stage.permissions)) + "\n" }] : [],
+      files: denyPrefixes(stage.permissions).some(Boolean) ? [{ path: join(home, "rules/jig.rules"), content: `${native.codex(denyPrefixes(stage.permissions))}\n` }] : [],
       links: [{ target: join(HOME, ".codex/auth.json"), path: join(home, "auth.json") }],
     },
   }),
