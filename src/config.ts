@@ -49,6 +49,12 @@ export const Runner = z.union([
 ]);
 export type Runner = z.infer<typeof Runner>;
 
+/** How an agent is paid for: the user's subscription login (default) or an API key from the operator's environment. */
+export const Billing = z.enum(["subscription", "api"]);
+export type Billing = z.infer<typeof Billing>;
+/** Pure: a stage's billing, else the factory's, else subscription. */
+export const billingFor = (cfg: { billing?: Billing }, stage: { billing?: Billing }): Billing => stage.billing ?? cfg.billing ?? "subscription";
+
 /** Command prefixes (execute) or path globs (edit, read, delete, move): `git diff`, `rm`, `src/**`. Deny wins. */
 const Rules = z.object({ allow: z.array(z.string()).default([]), deny: z.array(z.string()).default([]) }).strict();
 export const Permissions = z.partialRecord(ToolKind, Rules).default({});
@@ -117,6 +123,7 @@ export const Stage = z
     timeout_s: z.number().int().min(1).default(600),
     swarm: Swarm.optional(), // a fan-out node: see Swarm
     runner: Runner.optional(), // default: the factory's runner
+    billing: Billing.optional(), // default: the factory's billing
   })
   .strict();
 export type Stage = z.infer<typeof Stage>;
@@ -127,6 +134,7 @@ export const Factory = z
     version: z.literal(1),
     skeleton: z.string().default("sdlc@1"),
     runner: Runner.optional(), // default: host; a stage may override
+    billing: Billing.optional(), // default: subscription; a stage may override
     plugin_dirs: z.array(z.string()).default([]),
     slots: z.record(z.string(), z.record(z.string(), SlotRef)).default({}),
     mcp: z.record(z.string(), McpServer).default({}),

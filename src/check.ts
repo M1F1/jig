@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type Loaded, type Runner, type Stage, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
+import { type Billing, type Loaded, type Runner, type Stage, billingFor, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
 import { agentStage } from "./swarm.ts";
 import { HARNESSES } from "./harness.ts";
 import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
@@ -41,6 +41,12 @@ function dockerFindings(stage: string, runner: Exclude<NonNullable<Runner>, "hos
   ];
 }
 
+/** Pure: the billing line, and with `api` a failure (with a hint) when none of the adapter's keys is set. */
+export function billingFindings(f: (item: string, ok: boolean, detail?: string) => Finding, billing: Billing, apiKeys: string[], host: Record<string, string | undefined>): Finding[] {
+  const missing = billing === "api" && !apiKeys.some((k) => host[k]);
+  return [f(`billing ${billing}`, !missing, missing ? (apiKeys.length ? `none of ${apiKeys.join(", ")} is set; export one, or use billing: subscription` : "this harness has no API key; it keeps its own auth, use billing: subscription") : "")];
+}
+
 /** Static checks: binaries, plugins, prose, MCP commands, secret refs. */
 function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, Plugin>, dirs: string[]) {
   const f = finding(id);
@@ -54,6 +60,7 @@ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, 
 
   const findings: Finding[] = [
     ...(runner === "host" ? [] : dockerFindings(id, runner)),
+    ...billingFindings(f, billingFor(l.cfg, stage), a.apiKeys, process.env),
     f(`harness ${hid}`, !!bin || runner !== "host", bin ? "" : runner === "host" ? `${a.bin} not found (install: ${a.hint})` : `from image ${runner.docker.image}`),
     ...(stage.prose ? [f("prose", existsSync(resolve(l.dir, stage.prose)), `file ${stage.prose}`)] : []),
     ...(checks.ok
@@ -78,7 +85,7 @@ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, 
 }
 
 /** Live checks, zero tokens: initialize + session/new with the hermetic profile and the composed proxy. */
-async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[], runner: NonNullable<Runner>): Promise<Finding[]> {
+async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[], runner: NonNullable<Runner>, billing: Billing): Promise<Finding[]> {
   const f = finding(id);
   const { id: hid, pin } = parseHarness(stage.harness);
   const tmp = mkdtempSync(join(tmpdir(), "jig-check-"));
@@ -88,7 +95,7 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
   const report = join(tmp, "proxy-report.json");
   try {
     const ctx = { run: "check", variant: "check", fp: "check", task: "check", stage: id, harness: hid };
-    const s = await openSession({ stage, runner, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
+    const s = await openSession({ stage, runner, billing, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
     // most harnesses connect to MCP and list tools during session/new; some only connect (tools come at the first prompt)
     const lazy = s.adapter.listsToolsAtSessionNew === false;
     const ready = () => (lazy ? readEvents(tel).some((e) => e.span === "harness_connected") && (ups.length === 0 || existsSync(report)) : readEvents(tel).some((e) => e.span === "tools_listed"));
@@ -141,7 +148,7 @@ export async function dryRun(l: Loaded, project: string, opts: { live?: boolean 
     if (isIdentityStage(stage)) return [finding(id)("identity stage (no agent, no checks)", true, "")];
     if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
     const st = staticChecks(l, id, stage, plugins, dirs);
-    const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner) : [];
+    const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner, billingFor(l.cfg, stage)) : [];
     return [...st.findings, ...live];
   };
   // sequential on purpose: live checks start agent processes

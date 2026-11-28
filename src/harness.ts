@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Stage } from "./config.ts";
+import type { Billing, Stage } from "./config.ts";
 import { denyPrefixes, native } from "./permissions.ts";
 import { which } from "./util.ts";
 
@@ -22,6 +22,8 @@ export type HomeSetup = { dirs: string[]; files: { path: string; content: string
 export type HarnessAdapter = {
   id: string;
   bin: string;
+  /** Env names that switch this agent to API billing. Empty: it keeps its own auth. */
+  apiKeys: string[];
   hint: string; // shown by `jig check` when the binary is missing
   /** For agents that do not report agentInfo.version over ACP: `<bin> ...versionArgs` prints it. */
   versionArgs?: string[];
@@ -42,6 +44,7 @@ const noHome: HomeSetup = { dirs: [], files: [], links: [] };
 
 const opencode: HarnessAdapter = {
   id: "opencode",
+  apiKeys: [],
   bin: "opencode2",
   hint: "bun add -d @opencode/cli@2.4.2",
   plan: (home, stage, dirs) => ({
@@ -61,6 +64,7 @@ const opencode: HarnessAdapter = {
 
 const claude: HarnessAdapter = {
   id: "claude",
+  apiKeys: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
   bin: "claude-agent-acp",
   hint: "bun add -d @agentclientprotocol/claude-agent-acp@0.113.0 (and Claude Code: `claude` on PATH)",
   plan: (home, stage, dirs) => {
@@ -86,6 +90,7 @@ const claude: HarnessAdapter = {
 
 const codex: HarnessAdapter = {
   id: "codex",
+  apiKeys: ["OPENAI_API_KEY", "CODEX_API_KEY"],
   bin: "codex-acp",
   hint: "bun add -d @agentclientprotocol/codex-acp@2.12.1",
   plan: (home, stage, dirs) => ({
@@ -109,6 +114,7 @@ const codex: HarnessAdapter = {
 
 const antigravity: HarnessAdapter = {
   id: "antigravity",
+  apiKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   bin: "agy",
   hint: "install Antigravity CLI (https://antigravity.google), `agy` on PATH",
   plan: (home, stage, dirs) => {
@@ -128,6 +134,7 @@ const antigravity: HarnessAdapter = {
 
 const cursor: HarnessAdapter = {
   id: "cursor",
+  apiKeys: [],
   bin: "cursor-agent",
   hint: "install Cursor CLI (curl https://cursor.com/install -fsS | bash), `cursor-agent` on PATH",
   versionArgs: ["--version"], // Cursor sends no agentInfo in ACP initialize
@@ -165,6 +172,7 @@ export function materialize(h: HomeSetup) {
 // Tests only: a scripted ACP agent (test/fake-agent.ts), available when JIG_FAKE_AGENT points to it.
 const fake: HarnessAdapter = {
   id: "fake",
+  apiKeys: [],
   bin: "bun",
   hint: "tests only: set JIG_FAKE_AGENT",
   plan: () => ({ launch: { cmd: process.execPath, args: [process.env.JIG_FAKE_AGENT ?? ""], env: {} }, home: noHome }),
@@ -180,14 +188,31 @@ export function adapter(id: string): HarnessAdapter {
 
 // Only what an agent needs to run and authenticate. Everything else in the operator's
 // environment (tokens for other services, etc.) is not passed to the agent.
-const ENV_KEEP = [
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
-  "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-];
-export const hermeticEnv = (extra: Record<string, string>, passThrough: string[] = []): Record<string, string> => ({
-  ...Object.fromEntries([...ENV_KEEP, ...passThrough].flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]!]]))),
-  ...extra,
-});
+const ENV_KEEP = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "CLAUDE_CODE_OAUTH_TOKEN"]; // the OAuth token is a subscription token
+
+/** Every env name that switches some adapter to API billing. */
+export const ALL_API_KEYS: string[] = [...new Set(Object.values(HARNESSES).flatMap((a) => a.apiKeys))];
+
+/**
+ * Pure: the env an agent gets. Under subscription no API key name of any adapter passes, whatever
+ * the host holds; under api only the adapter's own keys pass. `extra` (the launch's own env) is added last.
+ */
+export function agentEnv(
+  host: Record<string, string | undefined>,
+  extra: Record<string, string>,
+  passThrough: string[],
+  billing: Billing,
+  apiKeys: string[],
+  allKeys: string[] = ALL_API_KEYS,
+): Record<string, string> {
+  const blocked = new Set(billing === "api" ? allKeys.filter((k) => !apiKeys.includes(k)) : allKeys);
+  const names = [...new Set([...ENV_KEEP, ...(billing === "api" ? apiKeys : []), ...passThrough])].filter((k) => !blocked.has(k));
+  return { ...Object.fromEntries(names.flatMap((k) => (host[k] === undefined ? [] : [[k, host[k]!]]))), ...extra };
+}
+
+/** Edge: reads the operator's environment. */
+export const hermeticEnv = (extra: Record<string, string>, passThrough: string[] = [], billing: Billing = "subscription", apiKeys: string[] = []): Record<string, string> =>
+  agentEnv(process.env, extra, passThrough, billing, apiKeys);
 
 export type ConfigOption = { id: string; currentValue?: string; options?: { value: string; name?: string; options?: { value: string; name?: string }[] }[] };
 export type ModelInfo = { id: string; name?: string };

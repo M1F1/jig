@@ -3,6 +3,8 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { resolveFactory, topology } from "../../src/config.ts";
+import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
+import { fingerprint } from "../../src/run.ts";
 import { type LiveEvent, parseInput } from "../../src/live.ts";
 import { decide, globToRegex, segments } from "../../src/permissions.ts";
 import { junitFailures } from "../../src/plugins.ts";
@@ -244,6 +246,40 @@ describe("container runner", () => {
       fc.property(path, path, fc.nat(), fc.nat(), (image, cwd, uid, gid) => {
         const args = dockerArgs({ name: "jig-r1-implement", image, network: "none", uid, gid, cwd, home: "/stage/home", env: [], launchEnv: {}, mounts: [], command: ["bun"] });
         return args.includes("-i") && args.includes("--rm") && args.includes("--user") && args.includes(`${uid}:${gid}`);
+      }),
+    );
+  });
+});
+
+describe("billing: subscription never leaks an API key to the agent", () => {
+  const keyNames = fc.constantFrom(...ALL_API_KEYS);
+  const hostEnv = fc.dictionary(fc.oneof(keyNames, word, fc.constantFrom("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN")), fc.string({ minLength: 1 }));
+  const adapterKeys = fc.constantFrom(...Object.values(HARNESSES).map((a) => a.apiKeys));
+  test("under subscription no API key name reaches the agent env, whatever the host holds", () => {
+    fc.assert(
+      fc.property(hostEnv, adapterKeys, fc.array(fc.oneof(keyNames, word)), (host, keys, pass) => {
+        const env = agentEnv(host, {}, pass, "subscription", keys);
+        return ALL_API_KEYS.every((k) => !(k in env));
+      }),
+    );
+  });
+  test("under api only the adapter's own keys pass", () => {
+    fc.assert(
+      fc.property(hostEnv, adapterKeys, (host, keys) => {
+        const env = agentEnv(host, {}, [], "api", keys);
+        return ALL_API_KEYS.every((k) => keys.includes(k) || !(k in env));
+      }),
+    );
+  });
+  test("billing is a binding: it changes the fingerprint, never the topology", () => {
+    fc.assert(
+      fc.property(fc.uniqueArray(word, { minLength: 1, maxLength: 5 }), (ids) => {
+        const wf = Object.fromEntries(ids.map((id) => [id, { harness: "fake", prompt: `do ${id}` }]));
+        const a = resolveFactory({ version: 1, workflow: wf });
+        const b = resolveFactory({ version: 1, billing: "api", workflow: Object.fromEntries(ids.map((id) => [id, { ...wf[id], billing: "subscription" }])) });
+        if (!a.cfg || !b.cfg) throw new Error([...a.problems, ...b.problems].join("; "));
+        const l = (cfg: NonNullable<typeof a.cfg>) => ({ cfg, dir: ".", path: "f.yaml", variant: "base" });
+        return topology(a.cfg) === topology(b.cfg) && fingerprint(l(a.cfg), new Map()) !== fingerprint(l(b.cfg), new Map());
       }),
     );
   });

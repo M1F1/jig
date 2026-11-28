@@ -91,6 +91,10 @@ Shell commands can still write anywhere a path rule does not see. Running stages
 
 Without `next`, a pass goes to the next declared stage and any failure ends the run. `toolsets:` holds named groups of MCP tools that a stage includes with `tools: [name]`. The `context_guard:` block sets `tolerance` and `min_samples`.
 
+## Billing
+
+`billing: subscription | api` says how an agent is paid for. Set it on the factory (the default for every stage) or on one stage. The default is `subscription`: the agent uses the login you made in its own tool (for Claude Code, `CLAUDE_CODE_OAUTH_TOKEN` stays), and jig passes it no API key, even if your shell has `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the like. With `billing: api` the agent gets its own harness's keys (Claude Code: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`; Codex: `OPENAI_API_KEY`, `CODEX_API_KEY`; Antigravity: `GEMINI_API_KEY`, `GOOGLE_API_KEY`; OpenCode keeps its own auth) and you pay API prices. `jig check` prints `billing <mode>` per stage and fails if `api` is set and no key is in your environment. Billing changes the fingerprint, not the topology. The cost in `jig stats` is "at API prices": an estimate from the harness, not a bill.
+
 ## Running stages in a container
 
 Set `runner` at the factory level (the default for every stage), or on a stage to override it:

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
+import { type Billing, type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
 import { type ConfigOption, type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
 import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
 import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
@@ -64,6 +64,7 @@ type DockerRunner = Exclude<NonNullable<Runner>, "host">;
 export type OpenSessionParams = {
   stage: Stage;
   runner: NonNullable<Runner>;
+  billing: Billing;
   checks: StageChecks;
   upstreams: Upstream[];
   cwd: string; // agent cwd (worktree)
@@ -172,7 +173,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
   const dockerCliEnv = () =>
     Object.fromEntries(Object.entries(process.env).flatMap(([k, v]): [string, string][] => (k.startsWith("DOCKER_") && v !== undefined ? [[k, v]] : [])));
   const env =
-    p.runner === "host" ? hermeticEnv(launch.env, envRefs(p.upstreams)) : { ...hermeticEnv(launch.env, envRefs(p.upstreams)), ...dockerCliEnv() };
+    p.runner === "host" ? hermeticEnv(launch.env, envRefs(p.upstreams), p.billing, a.apiKeys) : { ...hermeticEnv(launch.env, envRefs(p.upstreams), p.billing, a.apiKeys), ...dockerCliEnv() };
   const conn = spawnRpc(actualLaunch.cmd, actualLaunch.args, { cwd: p.cwd, env }, p.handlers);
   const close = async () => {
     try {

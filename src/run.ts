@@ -7,7 +7,7 @@
 // IO (agent, git, telemetry) stays at the edges.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Loaded, type Stage, type Swarm, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
+import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
 import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
@@ -319,7 +319,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const log: AgentEvent[] = []; // append-only, in memory
 
   const s = await openSession({
-    stage, runner: runnerFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
+    stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
     links: linked.map((l) => join(p.project, l)),
     handlers: {
       notification: (method, params) => {
@@ -341,8 +341,8 @@ async function runStage(p: StageInput): Promise<StageResult> {
   });
   // the model id is an identifier and may go to telemetry; its display name is free text and stays local
   const idOk = s.model && Id.safeParse(s.model.id).success;
-  sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
-  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
+  sink.emit(ctx, { span: "stage.start", billing: billingFor(l.cfg, stage), ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
+  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, billing: billingFor(l.cfg, stage), ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
   const gate = emitGate(sink, ctx, live, at);
   let contextStart: number | undefined; // first turn's starting context, for the guard
 

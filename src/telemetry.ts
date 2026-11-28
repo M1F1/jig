@@ -37,7 +37,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
   z
     .object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional(), interventions: N.optional() })
     .strict(),
-  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional(), model: Id.optional() }).strict(),
+  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional(), model: Id.optional(), billing: Id.optional() }).strict(),
   z
     .object({
       ...base,

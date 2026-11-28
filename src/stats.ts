@@ -179,7 +179,7 @@ export function renderStats(s: RunStats): string {
       x.rejected ? `${x.rejected} rejected by rules` : "",
       x.messages ? `${x.messages} message(s) from you` : "",
       x.context ? `context ${k(x.context.used)}${x.context.size ? `/${k(x.context.size)}` : ""}` : "",
-      x.cost ? `cost $${x.cost.toFixed(4)}` : "",
+      x.cost ? `cost at API prices $${x.cost.toFixed(4)}` : "",
     ].filter(Boolean).join(" · ");
     return tools || extra ? [`  ${x.key}: ${[tools, extra].filter(Boolean).join(" · ")}`] : [];
   });
@@ -198,10 +198,10 @@ export function statsMarkdown(s: RunStats): string {
   const t = totals(s);
   const row = (c: string[]) => `| ${c.join(" | ")} |`;
   const table = [
-    row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "tools"]),
-    row(["---", "---", "---", "---", "---:", "---:", "---:", "---"]),
-    ...s.stages.map((x) => row([x.key, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
-    row(["**total**", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
+    row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "tools", "cost at API prices"]),
+    row(["---", "---", "---", "---", "---:", "---:", "---:", "---", "---:"]),
+    ...s.stages.map((x) => row([x.key, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
+    row(["**total**", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), "", ""]),
   ];
   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);
   return `${[...table, ...(files.length ? ["", "**files**", ...files] : []), ...(s.branch ? ["", `result: branch \`${s.branch}\``] : [])].join("\n")}\n`;
