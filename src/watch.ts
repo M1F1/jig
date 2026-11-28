@@ -107,7 +107,7 @@ function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
       return out(`  ${mark} gate ${e.slot} ${st.dim(`(${e.plugin}${e.visibility === "hidden" ? ", hidden" : ""})`)}${ok ? "" : ` ${e.findings} finding(s)`}${detail}\n`);
     }
     case "steer":
-      return out(`  ${st.yellow("✉")} you: ${first(e.text, 80)} ${st.dim(`(${e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it"})`)}\n`);
+      return out(`  ${st.yellow("✉")} ${e.from ? `${e.from} → ${e.stage ?? "agent"}` : "you"}: ${first(e.text, 80)} ${st.dim(`(${e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it"})`)}\n`);
     case "message":
       return out(`  ${st.cyan("✉")} ${messageLine(e)}\n`);
     case "waiting": {

@@ -40,6 +40,9 @@ describe("agents of a swarm talk to each other", () => {
       { stage: "build/b", to: "build/a", kind: "answer", reply_to: 1, text: "answer to #1" },
     ]);
     expect(notesOf(res, "B.md")).toContain("Message from build/a (ask #1; answer with team__answer({id: 1, text}))");
+    // the delivery is labelled with its sender, so no UI shows it as a person's message
+    expect(events.find((e) => e.e === "steer" && e.stage === "build/b")).toMatchObject({ from: "build/a" });
+    expect(events[0]).toMatchObject({ e: "run.start", task_id: expect.stringMatching(/^t-[0-9a-f]{8}$/) });
     const st = statsOf(events);
     expect(st.stages.find((s) => s.key === "build/a.1")!.team).toEqual({ sent: 1, received: 1, asks: 1, answered: 0, timed_out: 0 });
     expect(st.stages.find((s) => s.key === "build/b.1")!.team).toEqual({ sent: 1, received: 1, asks: 0, answered: 1, timed_out: 0 });

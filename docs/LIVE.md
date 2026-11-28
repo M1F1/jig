@@ -30,6 +30,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
 - Other changes bump it: renaming or removing a field, or changing what a field means.
 - Readers must ignore event types and fields they do not know.
 - Additive v1 change: `stage.start` gained the optional `billing` (`subscription` or `api`: how the stage's agent is paid for). Readers must ignore it if they do not know it.
+- Additive v1 change: `run.start` gained `task_id`, and `steer` gained `from` (a team message, not a person's).
 - Additive v1 change: the event `message` (agents of a swarm talking to each other). Readers must ignore it if they do not know it.
 - Additive v1 change: `stage.start` gained the optional `model` and `model_name`. Without them (a harness with no `model` option, or a stage with no agent) the model is unknown.
 
@@ -45,7 +46,7 @@ Common fields:
 
 | `e` | fields | when |
 |---|---|---|
-| `run.start` | `run`, `task`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line |
+| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
 | `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text), `billing?` (`subscription` or `api`) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
 | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
 | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
@@ -54,7 +55,7 @@ Common fields:
 | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
 | `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `status`, `findings`, `text?` (the feedback, on failure) | a check ran |
 | `permission` | `stage`, `visit`, `key`, `allow`, `subject?` (command or path) | the stage's rules decided a permission request |
-| `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer` | a person's message reached the run |
+| `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer`, `from?` | a message reached the run: a person's, or with `from` a team message delivered from that agent (the `message` event is the one to count) |
 | `waiting` | `stage`, `for`: `message`, `approval` or `reason`, `question?`, `diff?: [{path, oldText, newText, added, deleted}]` | jig waits for a person |
 | `answer` | `stage`, `approve`, `text?` | a human stage was answered |
 | `message` | `src: "proxy"`, `stage` (the sender, e.g. `build/api`), `visit`, `to` (an agent id), `kind`: `tell`, `ask` or `answer`, `id` (a number, unique in the run), `reply_to?` (an answer's ask id), `text` | an agent of a swarm with `team` sent a message to another. The text is content: local only |

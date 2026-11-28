@@ -14,7 +14,8 @@ export type RunSummary = {
   id: string; start?: number; status: string; live: boolean; task: string; task_id: string; factory: string; topo: string; fp: string; variant: string;
   stages: StageSummary[];
   tokens: { in: number; out: number; cached: number; total: number };
-  cost: number; ms: number; rounds: number; files: number; added: number; deleted: number;
+  cost?: number; // undefined when no stage reported one (never 0 for unknown)
+  ms: number; rounds: number; files: number; added: number; deleted: number;
   gates: { pass: number; fail: number }; tools: number; messages: number;
 };
 
@@ -45,7 +46,7 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
     status: end?.e === "run.end" ? end.status : begin ? "running" : "empty",
     live: !!begin && !end,
     task: begin?.task ?? "",
-    task_id: taskIdOf(begin?.task ?? ""),
+    task_id: begin?.task_id ?? taskIdOf(begin?.task ?? ""), // derived only for runs from before run.start had task_id
     factory: factoryName(factory?.factory),
     topo: factory?.topo ?? begin?.topo ?? "-",
     fp: factory?.fp ?? "-",
@@ -55,7 +56,7 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
       ...(x.model ? { model: x.model } : {}), ...(billing.get(x.key) ? { billing: billing.get(x.key) } : {}),
     })),
     tokens: t.tokens,
-    cost: sum((x) => x.cost ?? 0),
+    cost: stats.stages.some((x) => x.cost !== undefined) ? sum((x) => x.cost ?? 0) : undefined,
     ms: stats.ms ?? t.ms,
     rounds: t.rounds,
     files: files.length,

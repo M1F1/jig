@@ -22,7 +22,7 @@ export const LIVE_VERSION = 1;
 
 /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
 export type LiveEvent = { ts?: number; v?: number } & (
-  | { e: "run.start"; run: string; task: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
+  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
   | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string } // billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
   // written by the jig MCP proxy (another process): every call the agent made through it
@@ -36,7 +36,7 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
   | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; status: string; findings: number; text?: string }
   | { e: "permission"; stage: string; visit: number; key: string; allow: boolean; subject?: string }
-  | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer" }
+  | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
   | { e: "answer"; stage: string; approve: boolean; text?: string }
   | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string; changes?: FileChange[] }

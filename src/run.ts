@@ -185,7 +185,7 @@ export type StageResult = {
  * routes commands from every adapter (terminal, editor) to it.
  */
 type Controller = {
-  steer: (text: string) => void;
+  steer: (text: string, from?: string) => void; // from: the agent a team message came from
   pause: () => void;
   interrupt: (text: string) => void;
   stop: () => void;
@@ -356,30 +356,31 @@ async function runStage(p: StageInput): Promise<StageResult> {
   let resumeWith: string | undefined;
   let wake: ((text: string | null) => void) | undefined;
   const cancelTurn = () => turnActive && s.conn.notify("session/cancel", { sessionId: s.sessionId });
-  const queue = (text: string) => {
+  const steerEvent = (text: string, via: "injected" | "queued" | "resumed", from?: string) => live.emit({ e: "steer", stage: id, text, via, ...(from ? { from } : {}) });
+  const queue = (text: string, from?: string) => {
     queued.push(text);
-    live.emit({ e: "steer", stage: id, text, via: "queued" });
+    steerEvent(text, "queued", from);
   };
   setControl({
-    steer: (text) => {
+    steer: (text, from) => {
       if (wake) {
         const w = wake;
         wake = undefined;
-        live.emit({ e: "steer", stage: id, text, via: "resumed" });
+        steerEvent(text, "resumed", from);
         return w(text);
       }
       if (paused) {
         resumeWith = text;
-        return live.emit({ e: "steer", stage: id, text, via: "resumed" });
+        return steerEvent(text, "resumed", from);
       }
-      if (!turnActive || !steering) return queue(text);
+      if (!turnActive || !steering) return queue(text, from);
       // mid-turn: OpenCode, Claude and Codex accept it (docs/PRD.md 11.1); otherwise after the turn
       s.conn
         .request<any>("_session/steering", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, 30_000)
-        .then((r) => (r?.outcome === "injected" || r?.outcome === "startedNewTurn" ? live.emit({ e: "steer", stage: id, text, via: "injected" }) : queue(text)))
+        .then((r) => (r?.outcome === "injected" || r?.outcome === "startedNewTurn" ? steerEvent(text, "injected", from) : queue(text, from)))
         .catch((e: Error) => {
           if (/not found|unsupported|unknown method/i.test(e.message)) steering = false;
-          queue(text);
+          queue(text, from);
         });
     },
     pause: () => {
@@ -590,14 +591,14 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
   // agents that talk: the proxies write `message` events to the live log; this follows it and hands each
   // message to the recipient's session (Controller.steer: mid-turn where the harness can, else next round)
   const team = sw.team;
-  const held = new Map<string, string[]>(); // for an agent that has not started yet
+  const held = new Map<string, { text: string; from: string }[]>(); // for an agent that has not started yet
   const answered = new Set<number>();
   const finished = new Set<string>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
-  const deliver = (to: string, text: string) => {
+  const deliver = (to: string, text: string, from: string) => {
     const c = controls.get(to);
-    if (c) c.steer(text);
-    else if (!finished.has(to)) held.set(to, [...(held.get(to) ?? []), text]);
+    if (c) c.steer(text, from);
+    else if (!finished.has(to)) held.set(to, [...(held.get(to) ?? []), { text, from }]);
   };
   const stopTeam =
     team &&
@@ -605,10 +606,10 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
       if (e.e === "stage.end") finished.add(e.stage);
       if (e.e !== "message") return;
       if (e.kind === "answer") return void (e.reply_to !== undefined && answered.add(e.reply_to));
-      deliver(e.to, deliveryText(e));
+      deliver(e.to, deliveryText(e), e.stage);
       if (e.kind === "ask") {
         // the proxy ends the wait itself; the recipient is told once that nobody waits any more
-        timers.add(setTimeout(() => !answered.has(e.id) && !finished.has(e.to) && deliver(e.to, expiryText(e)), team.ask_timeout_s * 1000));
+        timers.add(setTimeout(() => !answered.has(e.id) && !finished.has(e.to) && deliver(e.to, expiryText(e), e.stage), team.ask_timeout_s * 1000));
       }
     });
   const proxyTeam: ProxyTeam | undefined = team && {
@@ -626,7 +627,7 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
           control: (c) => {
             if (!c) return void controls.delete(liveId(s));
             controls.set(liveId(s), c);
-            held.get(liveId(s))?.splice(0).forEach((t) => c.steer(t)); // sent before this agent started
+            held.get(liveId(s))?.splice(0).forEach((m) => c.steer(m.text, m.from)); // sent before this agent started
           },
           team: proxyTeam,
         },
@@ -750,7 +751,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const env = captureEnv(cfg, plugins, binDirs(project, JIG_ROOT));
   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env) });
-  live.emit({ e: "run.start", run, task: p.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project });
+  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit

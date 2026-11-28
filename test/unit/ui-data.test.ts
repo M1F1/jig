@@ -53,6 +53,11 @@ describe("compareRuns", () => {
     expect(compareRuns([a, sum({ cost: 1 }), sum({ cost: 3 })]).rows.find((r) => r.key === "cost")!.best).toEqual([0, 1]);
     expect(compareRuns([a, sum({ task_id: "t-other" })]).sameTask).toBe(false);
   });
+  test("an unknown value is never the best: a harness that reports no cost does not win on cost", () => {
+    const none = sum({ id: "n", cost: undefined });
+    expect(compareRuns([none, a, b]).rows.find((r) => r.key === "cost")!.best).toEqual([1]);
+    expect(runSummary("r1", EVENTS.map((e) => (e.e === "turn" ? { ...e, cost: undefined } : e))).cost).toBeUndefined();
+  });
 });
 
 const cfgOf = (n: number, next: (i: number) => unknown) => {

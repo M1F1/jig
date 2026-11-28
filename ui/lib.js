@@ -98,7 +98,7 @@ export function feedLine(e) {
       return { kind: ok ? "gate" : "warn", stage, text: `${ok ? "✓" : e.status === "error" ? "!" : "✗"} gate ${e.slot} (${e.plugin}${e.visibility === "hidden" ? ", hidden" : ""})${ok ? "" : ` ${e.findings} finding(s)`}`, detail: !ok && e.text ? e.text.split("\n").slice(0, 6).join("\n") : undefined };
     }
     case "steer":
-      return { kind: "steer", stage, text: `✉ you: ${first(e.text, 120)}`, detail: e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it" };
+      return { kind: e.from ? "message" : "steer", stage, text: `✉ ${e.from ? `${e.from} → ${stage}` : "you"}: ${first(e.text, 120)}`, detail: e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it" };
     case "message":
       return { kind: "message", stage, text: `✉ ${e.stage} → ${e.to}  ${e.kind} #${e.id}${e.reply_to !== undefined ? ` (to #${e.reply_to})` : ""}: ${first(e.text, 140)}` };
     case "waiting":
