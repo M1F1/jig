@@ -27,7 +27,13 @@ const base = {
 };
 
 export const TelemetryEvent = z.discriminatedUnion("span", [
-  z.object({ ...base, span: z.literal("run.start"), stages_total: N }).strict(),
+  z
+    .object({
+      ...base, span: z.literal("run.start"), stages_total: N,
+      // the environment, as identifiers: env is a hash of the local env.json (tools, versions, system)
+      os: Id.optional(), arch: Id.optional(), container: Id.optional(), jig_version: Id.optional(), env: Id.optional(),
+    })
+    .strict(),
   z
     .object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional(), interventions: N.optional() })
     .strict(),

@@ -210,6 +210,7 @@ The events and commands are a versioned contract ([docs/LIVE.md](docs/LIVE.md)),
 - `~/.jig/runs/<run>/<stage>/wt`: the stage worktree, kept after the run, on branch `jig/<run>/<stage>`.
 - `~/.jig/runs/<run>/live.ndjson`: the live log the adapters read (agent text, tool calls, diffs, your messages), and `inbox.ndjson`, the commands. Both are local only and never go to telemetry or `jig push`.
 - `~/.jig/runs/<run>/factory.json`: the resolved config the run used (variant applied), with its `fp` and `topo`.
+- `~/.jig/runs/<run>/env.json`: the environment the run ran in. It has the OS and its release, the architecture, CPU and memory size, any container, the jig and Bun versions, and the versions of git, of the check binaries the config uses and of each harness. Telemetry gets only `os`, `arch`, `container`, `jig_version` and `env`, a hash of this record, so a comparison shows when its runs did not share an environment. Host name, user name, paths and environment variables are never recorded.
 - `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry. Neither does `permissions.log`, which `JIG_DEBUG=permissions` writes next to each stage.
 - `jig push` uploads telemetry, and only telemetry, to a [jig-telemetry](https://github.com/M1F1/jig-telemetry) server (`JIG_TELEMETRY_URL`, `JIG_TELEMETRY_TOKEN`). It is opt-in, and a cursor remembers how far it got.
 

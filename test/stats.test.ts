@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { stringify } from "yaml";
 import { resolveFactory } from "../src/config.ts";
 import type { Live, LiveEvent } from "../src/live.ts";
-import { fileChanges, runWorkflow } from "../src/run.ts";
+import { TELEMETRY, fileChanges, runWorkflow } from "../src/run.ts";
+import { readEvents } from "../src/telemetry.ts";
 import { artifacts, renderStats, statsMarkdown, statsOf } from "../src/stats.ts";
 import { git } from "../src/util.ts";
 
@@ -99,5 +100,11 @@ describe("stats from a real run (scripted agent)", () => {
     expect(s.stages[0].tokens).toMatchObject({ in: 8, out: 2, total: 10 });
     expect(s.stages[0].changes.map((c) => [c.path, c.status])).toEqual([["NOTES.md", "A"]]);
     expect(events.find((e) => e.e === "stage.start")).toMatchObject({ tools: ["check__policy_notes"] });
+    // the environment: in full next to the run, as identifiers in telemetry
+    const env = JSON.parse(require("node:fs").readFileSync(join(process.env.JIG_HOME!, "runs", r.run, "env.json"), "utf8"));
+    expect(env).toMatchObject({ os: process.platform, arch: process.arch, bun: Bun.version, harnesses: { fake: expect.any(String) }, tools: { git: expect.stringMatching(/^\d/) } });
+    expect(JSON.stringify(env)).not.toContain(require("node:os").userInfo().username);
+    const start = readEvents(TELEMETRY).find((e) => e.run === r.run && e.span === "run.start")!;
+    expect(start).toMatchObject({ os: process.platform, arch: process.arch, env: env.id });
   }, 30_000);
 });

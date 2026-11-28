@@ -14,6 +14,7 @@ import { type Check, type CheckResult, type Plugin, loadPlugins, render, runChec
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { type Ctx, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, binDirs, canonical, git, sha } from "./util.ts";
+import { captureEnv, envId } from "./env.ts";
 import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
 
 export const TELEMETRY = join(JIG_HOME, "telemetry.jsonl");
@@ -686,7 +687,9 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   });
   p.attach?.(live, run);
   say(`  run ${run}  (watch: jig watch ${run})\n`);
-  sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length });
+  const env = captureEnv(cfg, plugins, binDirs(project, JIG_ROOT));
+  writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
+  sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env) });
   live.emit({ e: "run.start", run, task: p.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
