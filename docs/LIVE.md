@@ -30,6 +30,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
 - Other changes bump it: renaming or removing a field, or changing what a field means.
 - Readers must ignore event types and fields they do not know.
 - Additive v1 change: `stage.start` gained the optional `billing` (`subscription` or `api`: how the stage's agent is paid for). Readers must ignore it if they do not know it.
+- Additive v1 change: the event `message` (agents of a swarm talking to each other). Readers must ignore it if they do not know it.
 - Additive v1 change: `stage.start` gained the optional `model` and `model_name`. Without them (a harness with no `model` option, or a stage with no agent) the model is unknown.
 
 ## Events
@@ -56,6 +57,7 @@ Common fields:
 | `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer` | a person's message reached the run |
 | `waiting` | `stage`, `for`: `message`, `approval` or `reason`, `question?`, `diff?: [{path, oldText, newText, added, deleted}]` | jig waits for a person |
 | `answer` | `stage`, `approve`, `text?` | a human stage was answered |
+| `message` | `src: "proxy"`, `stage` (the sender, e.g. `build/api`), `visit`, `to` (an agent id), `kind`: `tell`, `ask` or `answer`, `id` (a number, unique in the run), `reply_to?` (an answer's ask id), `text` | an agent of a swarm with `team` sent a message to another. The text is content: local only |
 | `swarm.start` | `stage`, `visit`, `parallel`, `agents: [{id, subtask, role, harness, model?, task, files?}]` | a swarm starts its agents |
 | `swarm.end` | `stage`, `visit`, `merged`, `conflicts`, `failed` (subtask ids), `branch` | the agents finished and their branches were merged |
 | `stage.end` | `stage`, `visit`, `status`, `next`, `rounds`, `tokens`, `ms`, `files`, `added`, `deleted`, `branch`, `changes?: [{path, status, added, deleted}]` | a stage ended. A swarm stage reports 0 tokens and rounds, because its agents carry them |
@@ -81,7 +83,7 @@ Commands are objects with a `c` field:
 
 | command | meaning |
 |---|---|
-| `{"c": "steer", "text": "..."}` | a message for the running agent: mid-turn where the harness supports it, otherwise with the next prompt. In a swarm it goes to all running agents, or to one with `@<subtask> message` |
+| `{"c": "steer", "text": "..."}` | a message for the running agent: mid-turn where the harness supports it, otherwise with the next prompt. In a swarm it goes to all running agents, or to one with `@<subtask> message` (or `@<swarm>/<subtask> message`) |
 | `{"c": "interrupt", "text": "..."}` | cancel the agent's turn and continue with this message |
 | `{"c": "pause"}` | cancel the agent's turn and wait for a message |
 | `{"c": "stop"}` | end the run; worktrees and branches stay |

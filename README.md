@@ -174,6 +174,36 @@ New statuses: `fail_agent` (an agent did not pass) and `fail_merge` (a branch di
 
 In `jig watch`, lines are labelled with the agent they come from (`┆ build/api`). In an editor, the agents appear in the plan. A message goes to all running agents; `@api message` sends it to one. Telemetry gives each agent the swarm's stage id, plus its index (`agent`) and role (`agent_role`), and never the subtask text. See `examples/swarm`.
 
+### Agents that talk
+
+By default the agents of a swarm work alone. Add `team` to the swarm and they can message each other while they work, for example when the API agent changes a type the UI agent depends on.
+
+```yaml
+swarm:
+  from: analyze
+  roles: {coder: {...}, writer: {...}}
+  team:
+    channels: [[coder, writer], [coder, coder]]   # role pairs that may talk, both ways; omitted = every pair
+    ask_timeout_s: 300                            # how long team__ask waits (10..3600, default 300)
+    max_messages: 20                              # per agent: tells, asks and answers (1..200, default 20)
+```
+
+**Tools.** Every agent of the swarm gets these through the jig MCP proxy:
+
+| tool | what it does |
+|---|---|
+| `team__agents` | the agents it may message: id (like `build/api`), role, the first line of the task |
+| `team__tell` | `to` (an agent id, or `all`), `text`: sent at once |
+| `team__ask` | `to`, `question`: waits for the answer, or `no answer within <n> s` |
+| `team__answer` | `id` (from the message it got), `text` |
+| `team__inbox` | the messages it has not read yet (for harnesses that cannot be steered mid-turn) |
+
+A call that breaks a rule (a pair with no channel, a message to oneself, the limit, or an ask that would wait on itself) returns an error that says why. If the recipient finishes without answering, the waiting ask ends at once.
+
+**Delivery.** Each message is a `message` event in the live log, so `jig watch` shows it (`build/api → build/ui  ask #3: ...`). jig hands it to the recipient's session like a person's message: mid-turn where the harness supports steering, otherwise with the next round. It starts with `Message from build/api` and, for an ask, tells the agent how to answer. The text is content: it stays in the local live log and never goes to telemetry.
+
+**Measuring the effect.** The channels are part of the topology, so a swarm with `team` and the same swarm without it are two topologies, and the timeout and the message limit are bindings of one. To compare them, make an experiment with a variant that sets `workflow.build.swarm.team` and one that leaves it out, and run both on the same task. Telemetry has the `team__*` calls per stage (calls, status, and the `ms` an ask waited; a timeout has the status `timeout`), and `jig stats` shows per agent `messages: N sent, N received, N ask(s), N answered, N timed out`, next to tokens, time and gates.
+
 ## Watch and steer a run (terminal or editor)
 
 One core, two adapters: the same events and the same commands in a terminal and in an editor.

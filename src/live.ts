@@ -9,6 +9,7 @@ import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync
 import { join } from "node:path";
 
 export type FileDiff = { path: string; oldText: string | null; newText: string | null; added: number; deleted: number };
+export type MessageKind = "tell" | "ask" | "answer";
 export type Waiting = "message" | "approval" | "reason";
 /** A file a stage created (A), modified (M), deleted (D) or renamed (R), with line counts. */
 export type FileChange = { path: string; status: string; added: number; deleted: number };
@@ -26,6 +27,8 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
   // written by the jig MCP proxy (another process): every call the agent made through it
   | { e: "tool"; src: "proxy"; stage: string; visit: number; server: string; tool: string; status: string; ms: number; bytes: number; findings?: number; calls: number; budget?: number; args?: string; summary?: string }
+  // written by the jig MCP proxy: a message between the agents of a swarm (`stage` is the sender). The text is content: local only
+  | { e: "message"; src?: "proxy"; stage: string; visit: number; to: string; kind: MessageKind; id: number; reply_to?: number; text: string }
   | { e: "swarm.start"; stage: string; visit: number; parallel: number; agents: { id: string; subtask: string; role: string; harness: string; model?: string; task: string; files?: string[] }[] }
   | { e: "swarm.end"; stage: string; visit: number; merged: string[]; conflicts: string[]; failed: string[]; branch: string }
   | { e: "upstream"; src: "proxy"; stage: string; visit: number; server: string; status: string; tools_exposed: number; tools_total: number; ms: number }
@@ -87,6 +90,15 @@ export function parseInput(line: string): Input {
       return { c: "error", message: `unknown command /${name} (try /help)` };
   }
 }
+
+const firstLine = (s: string, n: number) => {
+  const line = s.trim().split("\n")[0] ?? "";
+  return line.length > n ? `${line.slice(0, n - 1)}…` : line;
+};
+
+/** Pure: one line for a message between agents: `build/api → build/ui  ask #3: ...`. */
+export const messageLine = (e: Extract<LiveEvent, { e: "message" }>) =>
+  `${e.stage} → ${e.to}  ${e.kind} #${e.id}${e.reply_to !== undefined ? ` (to #${e.reply_to})` : ""}: ${firstLine(e.text, 100)}`;
 
 /** Pure: a run's state, reduced from its events (for /status and the adapters). */
 export type LiveState = { run?: string; stage?: string; visit?: number; waiting?: Waiting; ended?: string; stages: Record<string, string> };
@@ -203,8 +215,11 @@ export function createLive(runDir: string): Live {
 
 export const sendCommand = (runDir: string, c: Command) => appendFileSync(inboxFile(runDir), `${JSON.stringify(c)}\n`);
 
-export const readLive = (runDir: string): LiveEvent[] =>
-  existsSync(liveFile(runDir)) ? readFileSync(liveFile(runDir), "utf8").split("\n").filter(Boolean).flatMap((l) => parse<LiveEvent>(l)) : [];
+/** Edge: the events in a live log file (complete lines only). */
+export const readLiveFile = (file: string): LiveEvent[] =>
+  existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => parse<LiveEvent>(l)) : [];
+
+export const readLive = (runDir: string): LiveEvent[] => readLiveFile(liveFile(runDir));
 
 /** The most recently started run that has a live log (for `jig watch` / `jig steer last`). */
 export function latestRun(runsDir: string): string | undefined {

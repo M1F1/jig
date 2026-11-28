@@ -30,6 +30,10 @@ workflow:
       from: analyze
       parallel: 3
       max_agents: 4
+      # the agents may message each other (team__tell, team__ask, ...). To compare with a swarm that
+      # cannot, remove `team`: it is part of the topology, so it makes a different one.
+      team:
+        channels: [[coder, writer]]
       roles:
         coder:
           description: writes TypeScript modules in src/

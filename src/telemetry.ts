@@ -102,7 +102,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       span: z.literal("tool"),
       server: Id,
       tool: Id,
-      status: z.enum(["ok", "error", "tool_error", "denied_not_exposed", "denied_budget"]),
+      status: z.enum(["ok", "error", "tool_error", "denied_not_exposed", "denied_budget", "denied_rule", "timeout"]),
       ms: N,
       bytes: N,
       findings: N.optional(),
