@@ -173,7 +173,10 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
   const dockerCliEnv = () =>
     Object.fromEntries(Object.entries(process.env).flatMap(([k, v]): [string, string][] => (k.startsWith("DOCKER_") && v !== undefined ? [[k, v]] : [])));
   const env =
-    p.runner === "host" ? hermeticEnv(launch.env, envRefs(p.upstreams), p.billing, a.apiKeys) : { ...hermeticEnv(launch.env, envRefs(p.upstreams), p.billing, a.apiKeys), ...dockerCliEnv() };
+    p.runner === "host"
+      ? hermeticEnv(launch.env, envRefs(p.upstreams), p.billing, a.apiKeys)
+      : // `docker run -e NAME` reads the value from the docker CLI's own env, so the runner's names must pass to it
+        { ...hermeticEnv(launch.env, [...envRefs(p.upstreams), ...p.runner.docker.env], p.billing, a.apiKeys), ...dockerCliEnv() };
   const conn = spawnRpc(actualLaunch.cmd, actualLaunch.args, { cwd: p.cwd, env }, p.handlers);
   const close = async () => {
     try {

@@ -75,6 +75,24 @@ docker("running a stage in a container", () => {
     expect(env).toMatchObject({ container: "docker", image: expect.any(String) });
   }, 90_000);
 
+  test("the runner's env names reach the agent; under subscription an API key never does", async () => {
+    process.env.JIG_TEST_TOKEN = "tok-1";
+    process.env.ANTHROPIC_API_KEY = "sk-test";
+    try {
+      const project = repo();
+      const raw = workflow("ENV=JIG_TEST_TOKEN ENV=ANTHROPIC_API_KEY");
+      (raw.runner.docker as Record<string, unknown>).env = ["JIG_TEST_TOKEN", "ANTHROPIC_API_KEY"];
+      const r = await launch(raw, project, []);
+      expect(r.status).toBe("pass");
+      const notes = git(project, ["show", `jig/${r.run}/implement:NOTES.md`]);
+      expect(notes).toContain("ENV JIG_TEST_TOKEN=tok-1");
+      expect(notes).toContain("ENV ANTHROPIC_API_KEY=<unset>");
+    } finally {
+      delete process.env.JIG_TEST_TOKEN;
+      delete process.env.ANTHROPIC_API_KEY;
+    }
+  }, 90_000);
+
   test("a direct write outside the worktree does not reach the host, and the run still ends", async () => {
     const project = repo();
     const outside = mkdtempSync(join(tmpdir(), "jig-docker-escape-"));

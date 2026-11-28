@@ -74,6 +74,8 @@ const peer = createPeer((l) => process.stdout.write(l), {
       cancelled = false;
       const file = /FILE=(\S+)/.exec(text)?.[1];
       if (file) notes = join(process.cwd(), file);
+      // ENV=<NAME> records whether the agent got that variable (and its value), to test what passes in
+      for (const [, name] of text.matchAll(/ENV=(\w+)/g)) appendFileSync(notes, `ENV ${name}=${process.env[name] ?? "<unset>"}\n`);
       const outside = /ESCAPE=(\S+)/.exec(text)?.[1];
       if (outside) {
         // Edge: a shell-free write outside the worktree; a container makes it land nowhere on the host
