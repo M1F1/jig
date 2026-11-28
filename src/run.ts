@@ -7,13 +7,14 @@
 // IO (agent, git, telemetry) stays at the edges.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Loaded, type Stage, isHumanStage, isIdentityStage, nextStage, parseHarness, topology } from "./config.ts";
+import { type Loaded, type Stage, type Swarm, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
 import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { type Ctx, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, binDirs, canonical, git, sha } from "./util.ts";
+import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
 
 export const TELEMETRY = join(JIG_HOME, "telemetry.jsonl");
 const DEBUG_PERMISSIONS = (process.env.JIG_DEBUG ?? "").split(",").includes("permissions");
@@ -164,6 +165,7 @@ const emitGate = (sink: Sink, ctx: Ctx, live: Live, at: { stage: string; visit: 
 
 export type StageResult = {
   id: string; visit: number; status: string; rounds: number; tokens: number; ms: number; sha: string; branch: string; worktree: string; context: string; next: string;
+  handoff?: string; // what jig tells the next stage (a swarm's merge report)
 };
 
 /**
@@ -184,6 +186,9 @@ type Human = { live: Live; current?: Controller; stopped: boolean; notes: string
 type StageInput = {
   l: Loaded; id: string; visit: number; stage: Stage; plugins: Map<string, Plugin>; project: string; runDir: string; base: string; prevBase: string; task: string;
   ctx: Ctx; sink: Sink; human: Human; say: (s: string) => void;
+  handoff?: string; // from the previous stage, added to the first prompt
+  /** A swarm agent: telemetry names the swarm stage with an index and role; the live view uses `id` (swarm/subtask). */
+  agent?: { swarm: string; index: number; role: string; name: string; notes: string[]; control: (c: Controller | undefined) => void };
 };
 
 /** Visit 1 of "implement" lives in implement/, visit 2 in implement.2/ (branch jig/<run>/implement.2). */
@@ -269,11 +274,14 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const { live } = human;
   const t0 = Date.now();
   const harness = parseHarness(stage.harness).id;
-  const ctx: Ctx = { ...p.ctx, stage: id, harness, ...(p.visit > 1 ? { visit: p.visit } : {}) };
+  const ctx: Ctx = p.agent
+    ? { ...p.ctx, stage: p.agent.swarm, harness, ...(p.visit > 1 ? { visit: p.visit } : {}), agent: p.agent.index, agent_role: p.agent.role }
+    : { ...p.ctx, stage: id, harness, ...(p.visit > 1 ? { visit: p.visit } : {}) };
   const at = { stage: id, visit: p.visit };
-  const name = visitName(id, p.visit);
-  human.stage = 0;
+  const name = p.agent?.name ?? visitName(id, p.visit);
+  if (!p.agent) human.stage = 0;
   if (isHumanStage(stage)) return humanStage(p, ctx);
+  if (isSwarmStage(stage)) return runSwarm({ ...p, stage }, ctx);
   if (isIdentityStage(stage)) {
     // an empty node: no agent, no checks; the previous commit passes through
     const next = nextStage(l.cfg, id, "pass");
@@ -290,13 +298,16 @@ async function runStage(p: StageInput): Promise<StageResult> {
   git(p.project, ["worktree", "add", "-q", "-b", branch, wt, p.base]);
 
   const dirs = binDirs(wt, p.project, JIG_ROOT);
-  const checks = stageChecks(l.cfg, p.plugins, stage, l.dir);
+  const own = stageChecks(l.cfg, p.plugins, stage, l.dir);
+  // an orchestrator: its subtask file is checked for the swarms it feeds (a bad plan is gate feedback)
+  const feeds = p.agent ? [] : swarmsFrom(l.cfg, id);
+  const checks = { ...own, gates: [...own.gates, ...feeds.map((f) => subtasksCheck(f.id, l.path, l.variant))] };
   const upstreams = upstreamsFor(l.cfg, stage, l.dir);
   const proxyTools = proxyToolNames(checks, upstreams);
   const log: AgentEvent[] = []; // append-only, in memory
 
   const s = await openSession({
-    stage, checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir),
+    stage, checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
     handlers: {
       notification: (method, params) => {
         if (method !== "session/update") return;
@@ -321,7 +332,8 @@ async function runStage(p: StageInput): Promise<StageResult> {
   let contextStart: number | undefined; // first turn's starting context, for the guard
 
   // ----- the person's side of this stage -----
-  const queued: string[] = human.notes.splice(0); // notes for the next prompt
+  const queued: string[] = p.agent ? [...p.agent.notes] : human.notes.splice(0); // notes for the next prompt
+  const setControl = p.agent?.control ?? ((c: Controller | undefined) => (human.current = c));
   let turnActive = false;
   let steering = true; // until the harness says it has no _session/steering
   let paused = false;
@@ -332,7 +344,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
     queued.push(text);
     live.emit({ e: "steer", stage: id, text, via: "queued" });
   };
-  human.current = {
+  setControl({
     steer: (text) => {
       if (wake) {
         const w = wake;
@@ -376,7 +388,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
       }
     },
     answer: () => {},
-  };
+  });
   /** After a pause: the message to continue with, or null when the run was stopped. */
   const afterPause = async (): Promise<string | null> => {
     paused = false;
@@ -447,10 +459,11 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const prose = stage.prose ? `${readFileSync(resolve(l.dir, stage.prose), "utf8").trim()}\n\n` : "";
   const rules = permissionsProse(stage.allow_kinds, stage.permissions);
   const notes = notesSection(queued.splice(0));
-  const first = `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${notes ? `\n\n${notes}` : ""}`;
+  const brief = feeds.map((f) => `\n\n${orchestratorBrief(f.id, f.swarm)}`).join("");
+  const first = `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
   const g = await rounds(1, first, "task", false, 0, 0).finally(() => {
-    human.current = undefined;
-    human.notes.push(...queued.splice(0)); // a late note goes to the next stage
+    setControl(undefined);
+    if (!p.agent) human.notes.push(...queued.splice(0)); // a late note goes to the next stage
     return s.conn.close();
   });
 
@@ -460,14 +473,16 @@ async function runStage(p: StageInput): Promise<StageResult> {
   hidden.forEach(gate(g.rounds));
   const ev = readEvents(TELEMETRY);
   const usedTools = new Set(
-    ev.flatMap((e) => (e.span === "tool" && e.run === ctx.run && e.stage === id && (e.visit ?? 1) === p.visit && e.status === "ok" ? [`${e.server}__${e.tool}`] : [])),
+    ev.flatMap((e) =>
+      e.span === "tool" && e.run === ctx.run && e.stage === ctx.stage && (e.visit ?? 1) === p.visit && e.agent === ctx.agent && e.status === "ok" ? [`${e.server}__${e.tool}`] : [],
+    ),
   );
   const status = g.status === "stopped" ? "stopped" : finalStatus(g.status, hidden, stage.require, usedTools);
   const guard = l.cfg.context_guard;
   const context = guard.enabled
-    ? contextVerdict(contextHistory(ev, { fp: ctx.fp, stage: id, harness }, ctx.run), contextStart, guard.tolerance, guard.min_samples)
+    ? contextVerdict(contextHistory(ev, { fp: ctx.fp, stage: ctx.stage!, harness }, ctx.run), contextStart, guard.tolerance, guard.min_samples)
     : "unknown";
-  const next = isHarnessFailure(status) || status === "stopped" ? "end" : nextStage(l.cfg, id, status);
+  const next = p.agent || isHarnessFailure(status) || status === "stopped" ? "end" : nextStage(l.cfg, id, status);
 
   // handoff: commit whatever the stage produced
   git(wt, ["add", "-A"]);
@@ -481,6 +496,140 @@ async function runStage(p: StageInput): Promise<StageResult> {
   });
   live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch, changes: fileChanges(wt, p.base, head) });
   return { id, visit: p.visit, status, rounds: g.rounds, tokens: g.tokens, ms, sha: head, branch, worktree: wt, context, next };
+}
+
+/**
+ * A swarm stage: one agent per subtask from the orchestrator (at most `parallel` at a time), each a
+ * full stage of its own (worktree, harness, role permissions and gates); then their branches are
+ * merged into the swarm's worktree and the swarm stage's own gates run on the result.
+ */
+async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx: Ctx): Promise<StageResult> {
+  const { l, id, stage, human, sink } = p;
+  const sw = stage.swarm;
+  const live = human.live;
+  const t0 = Date.now();
+  const at = { stage: id, visit: p.visit };
+  const name = visitName(id, p.visit);
+  sink.emit(ctx, { span: "stage.start" });
+  live.emit({ e: "stage.start", ...at, harness: "swarm" });
+
+  const end = (r: Omit<StageResult, "id" | "visit" | "ms" | "context">, extra: { agents: number; conflicts: number; failed: number; files?: { files: number; added: number; deleted: number } }) => {
+    const ms = Date.now() - t0;
+    const d = extra.files ?? { files: 0, added: 0, deleted: 0 };
+    sink.emit(ctx, {
+      span: "stage.end", status: r.status, rounds: r.rounds, ms, tokens_total: r.tokens, files_changed: d.files, lines_added: d.added, lines_deleted: d.deleted, next: r.next,
+      agents: extra.agents, conflicts: extra.conflicts, failed: extra.failed,
+    });
+    // in the live view the agents carry the tokens and files: the swarm row adds no second count
+    live.emit({ e: "stage.end", ...at, status: r.status, next: r.next, rounds: 0, tokens: 0, ms, files: d.files, added: d.added, deleted: d.deleted, branch: r.branch });
+    return { ...r, id, visit: p.visit, ms, context: "unknown" };
+  };
+
+  // the plan comes from the commit this stage starts from (the orchestrator's, passed through)
+  const text = (() => {
+    try {
+      return git(p.project, ["show", `${p.base}:${sw.file}`]);
+    } catch {
+      return null;
+    }
+  })();
+  const plan = parseSubtasks(text, sw);
+  if (!plan.subtasks) {
+    live.emit({ e: "gate", ...at, round: 1, slot: `swarm.${id}`, plugin: "subtasks", visibility: "gate", status: "fail", findings: plan.problems.length, text: `No valid plan:\n${plan.problems.join("\n")}` });
+    const next = nextStage(l.cfg, id, "fail");
+    return end({ status: "fail", rounds: 0, tokens: 0, sha: p.base, branch: "", worktree: "", next }, { agents: 0, conflicts: 0, failed: 0 });
+  }
+  const subs = plan.subtasks;
+  const stages = subs.map((s) => agentStage(l.cfg, stage, s, subs));
+  const liveId = (s: { id: string }) => `${id}/${s.id}`;
+  live.emit({
+    e: "swarm.start", ...at, parallel: sw.parallel,
+    agents: subs.map((s, i) => ({ id: liveId(s), subtask: s.id, role: s.role, harness: stages[i].harness, ...(stages[i].options.model ? { model: stages[i].options.model } : {}), task: s.task, ...(s.files ? { files: s.files } : {}) })),
+  });
+
+  // a person's commands: "@<subtask> message" goes to that agent, everything else to all running agents
+  const controls = new Map<string, Controller>();
+  const each = (f: (c: Controller) => void) => [...controls.values()].forEach(f);
+  human.current = {
+    steer: (t) => {
+      const m = /^@([a-z0-9-]+)\s+([\s\S]+)$/.exec(t);
+      const one = m ? controls.get(`${id}/${m[1]}`) : undefined;
+      return one ? one.steer(m![2]) : each((c) => c.steer(t));
+    },
+    pause: () => each((c) => c.pause()),
+    interrupt: (t) => each((c) => c.interrupt(t)),
+    stop: () => each((c) => c.stop()),
+    answer: () => {},
+  };
+  const notes = human.notes.splice(0);
+  const stopped = (s: { id: string }): StageResult => ({ id: liveId(s), visit: 1, status: "stopped", rounds: 0, tokens: 0, ms: 0, sha: p.base, branch: "", worktree: "", context: "unknown", next: "end" });
+  const agents = await pool(subs, sw.parallel, async (s, i) => {
+    if (human.stopped) return stopped(s);
+    try {
+      return await runStage({
+        ...p, id: liveId(s), visit: 1, stage: stages[i],
+        agent: {
+          swarm: id, index: i + 1, role: s.role, name: `${name}-${s.id}`, notes,
+          control: (c) => (c ? controls.set(liveId(s), c) : controls.delete(liveId(s))),
+        },
+      });
+    } catch (e) {
+      live.emit({ e: "stage.end", stage: liveId(s), visit: 1, status: "agent_error", next: "end", rounds: 0, tokens: 0, ms: 0, files: 0, added: 0, deleted: 0, branch: "" });
+      p.say(`  ${liveId(s)}: ${(e as Error).message}\n`);
+      return { ...stopped(s), status: "agent_error" };
+    }
+  });
+  human.current = undefined;
+
+  // fan-in: merge the agents that passed, in plan order; a conflicting branch is left out and reported
+  const stageDir = join(p.runDir, name);
+  const wt = join(stageDir, "wt");
+  const branch = `jig/${p.ctx.run}/${name}`;
+  mkdirSync(stageDir, { recursive: true });
+  git(p.project, ["worktree", "add", "-q", "-b", branch, wt, p.base]);
+  const tryMerge = (r: StageResult) => {
+    try {
+      git(wt, ["merge", "--no-ff", "-q", "-m", `jig: merge ${r.id} (${p.ctx.run})`, r.branch]);
+      return true;
+    } catch {
+      try {
+        git(wt, ["merge", "--abort"]);
+      } catch {
+        // nothing to abort
+      }
+      return false;
+    }
+  };
+  const merges = subs.map((s, i) => ({ s, r: agents[i], merged: agents[i].status === "pass" && !!agents[i].branch && tryMerge(agents[i]) }));
+  const merged = merges.filter((m) => m.merged).map((m) => m.s.id);
+  const conflicts = merges.filter((m) => !m.merged && m.r.status === "pass" && m.r.branch).map((m) => m.s.id);
+  const failed = merges.filter((m) => m.r.status !== "pass").map((m) => m.s.id);
+  const head = git(wt, ["rev-parse", "HEAD"]);
+  live.emit({ e: "swarm.end", ...at, merged, conflicts, failed, branch });
+
+  // the swarm stage's own gates check the merged result
+  const dirs = binDirs(wt, p.project, JIG_ROOT);
+  const checks = stageChecks(l.cfg, p.plugins, stage, l.dir);
+  const anyStopped = agents.some((a) => a.status === "stopped");
+  const results = anyStopped ? [] : [...checks.gates, ...checks.hidden].map((c) => ({ c, r: runCheck(c, wt, dirs) }));
+  results.forEach(emitGate(sink, ctx, live, at)(1));
+  const blocking = results.filter(({ c }) => c.role === "block");
+  const gateStatus = blocking.some(({ c, r }) => c.visibility !== "hidden" && r.status === "fail")
+    ? "fail_gate"
+    : blocking.some(({ r }) => r.status === "error")
+      ? "gate_error"
+      : blocking.some(({ c, r }) => c.visibility === "hidden" && r.status === "fail")
+        ? "fail_hidden"
+        : "pass";
+  const status = swarmStatus(agents, conflicts.length, gateStatus);
+  const next = status === "stopped" ? "end" : nextStage(l.cfg, id, status);
+  const tokens = agents.reduce((a, r) => a + r.tokens, 0);
+  const rounds = agents.reduce((a, r) => a + r.rounds, 0);
+  const handoff = swarmHandoff(id, merges.map((m) => ({ sub: m.s, status: m.r.status, branch: m.r.branch })), merged, conflicts);
+  return end(
+    { status, rounds, tokens, sha: head, branch, worktree: wt, next, handoff },
+    { agents: subs.length, conflicts: conflicts.length, failed: failed.length, files: diffStats(git(wt, ["diff", "--numstat", p.base, head])) },
+  );
 }
 
 export type RunResult = { run: string; status: string; fp: string; topo: string; stages: StageResult[]; ms: number };
@@ -509,6 +658,8 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const cfg = p.l.cfg;
 
   // commands from every adapter go to the stage that is running (or wait for the next prompt)
+  // the config this run used, resolved (variant applied), next to the run: what `fp` stands for
+  writeFileSync(join(runDir, "factory.json"), JSON.stringify({ fp, topo: topology(p.l.cfg), variant: p.l.variant, factory: p.l.path, config: p.l.cfg }, null, 2));
   const live = createLive(runDir);
   const human: Human = { live, stopped: false, notes: [], total: 0, stage: 0 };
   live.onCommand((c) => {
@@ -541,7 +692,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit
   type Walk = { results: StageResult[]; stopped?: string };
-  const step = async (id: string, base: string, prevBase: string, visits: Record<string, number>, results: StageResult[]): Promise<Walk> => {
+  const step = async (id: string, base: string, prevBase: string, visits: Record<string, number>, results: StageResult[], handoff?: string): Promise<Walk> => {
     if (id === "end") return { results };
     if (human.stopped) return { results, stopped: "stopped" };
     const stage = cfg.workflow[id];
@@ -552,9 +703,9 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
     }
     say(`  ${visitName(id, visit)} (${stage.harness}) ... `);
     try {
-      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, prevBase, task: p.task, ctx, sink, human, say });
+      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, prevBase, task: p.task, ctx, sink, human, say, handoff });
       say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}\n`);
-      return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r]);
+      return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r], r.handoff);
     } catch (e) {
       say(`error: ${(e as Error).message}\n`);
       return { results, stopped: "error" };

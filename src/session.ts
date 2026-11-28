@@ -67,6 +67,7 @@ export async function openSession(p: {
   binDirs: string[];
   report?: string;
   live?: string; // the run's live log: the proxy appends tool calls to it
+  liveAt?: { stage: string; visit: number };
   applyOptions: boolean;
   handlers?: RpcHandlers;
 }): Promise<OpenedSession> {
@@ -85,6 +86,7 @@ export async function openSession(p: {
     budget: p.stage.budget,
     report: p.report,
     live: p.live,
+    liveAt: p.liveAt,
   };
   const proxyPath = join(p.stageDir, "proxy.json");
   writeFileSync(proxyPath, JSON.stringify(proxyCfg, null, 2));

@@ -12,7 +12,11 @@ export const styles = (color: boolean): Style =>
     ? { dim: ansi("2"), bold: ansi("1"), red: ansi("31"), green: ansi("32"), yellow: ansi("33"), cyan: ansi("36") }
     : { dim: (s) => s, bold: (s) => s, red: (s) => s, green: (s) => s, yellow: (s) => s, cyan: (s) => s };
 
-export type View = { live: LiveState; stats: RunStats; inText: boolean; thought: number; tools: Record<string, string>; plan: string; jigTools: string[] };
+export type View = {
+  live: LiveState; stats: RunStats; inText: boolean; thought: number; tools: Record<string, string>; plan: string; jigTools: string[];
+  swarm?: string; // a swarm is running: lines are labelled with the agent they come from
+  focus?: string; // the stage the last printed line came from
+};
 export const emptyView = (): View => ({ live: { stages: {} }, stats: emptyStats(), inText: false, thought: 0, tools: {}, plan: "", jigTools: [] });
 
 const ICON: Record<string, string> = { read: "▸", search: "⌕", edit: "✎", delete: "✗", move: "↦", execute: "$", fetch: "⇣", think: "…", other: "•" };
@@ -22,8 +26,17 @@ const first = (s: string, n: number) => {
 };
 const bytes = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)}kB` : `${n}B`);
 
-/** Pure: one event → the text to print. */
+/** Pure: one event → the text to print. While a swarm runs, a line from another agent than the last one gets a label. */
 export function render(v: View, e: LiveEvent, st: Style): [View, string] {
+  const stage = "stage" in e && typeof e.stage === "string" ? e.stage : undefined;
+  const switching = !!v.swarm && !!stage && stage !== v.focus && e.e !== "stage.start" && e.e !== "swarm.start";
+  const [next, text] = renderOne(switching ? { ...v, inText: false } : v, e, st);
+  if (!text) return [next, text];
+  if (!switching) return [{ ...next, focus: stage ?? next.focus }, text];
+  return [{ ...next, focus: stage }, `${v.inText ? "\n" : ""}${st.cyan(`  ┆ ${stage}`)}\n${text}`];
+}
+
+function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
   const live = reduceState(v.live, e);
   const stats = reduceStats(v.stats, e);
   // leaving streamed agent text: end the line first
@@ -45,6 +58,14 @@ export function render(v: View, e: LiveEvent, st: Style): [View, string] {
       const ok = e.status === "ok" && !(e.findings ?? 0);
       const result = e.server === "check" ? (e.findings ? st.red(`${e.findings} finding(s)`) : e.summary === "error" ? st.yellow("could not run") : st.green("clean")) : e.status === "ok" ? st.green("ok") : st.red(e.status);
       return out(`  ${ok ? st.cyan("⚙") : st.yellow("⚙")} ${name}${e.args ? st.dim(` ${e.args}`) : ""}  ${result} ${st.dim(`· ${secs(e.ms)} · ${bytes(e.bytes)}${budget}`)}\n`);
+    }
+    case "swarm.start": {
+      const rows = e.agents.map((a) => `    ${st.bold(a.id)} ${st.dim(`· ${a.role} · ${a.harness}${a.model ? `/${a.model}` : ""}${a.files?.length ? ` · ${a.files.join(" ")}` : ""}`)}\n      ${first(a.task, 100)}`);
+      return out(`  ${st.cyan("⑂")} swarm: ${e.agents.length} agent(s), ${e.parallel} at a time\n${rows.join("\n")}\n`, { swarm: e.stage });
+    }
+    case "swarm.end": {
+      const parts = [e.merged.length ? st.green(`merged ${e.merged.join(", ")}`) : "", e.conflicts.length ? st.red(`conflicts ${e.conflicts.join(", ")}`) : "", e.failed.length ? st.red(`failed ${e.failed.join(", ")}`) : ""].filter(Boolean);
+      return out(`\n  ${st.cyan("⑃")} ${e.stage}: ${parts.join(" · ") || "nothing to merge"}\n`, { swarm: undefined, focus: e.stage });
     }
     case "upstream":
       return e.status === "ok" ? quiet() : out(`  ${st.red("!")} mcp ${e.server}: ${e.status}\n`);

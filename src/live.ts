@@ -13,13 +13,21 @@ export type Waiting = "message" | "approval" | "reason";
 /** A file a stage created (A), modified (M), deleted (D) or renamed (R), with line counts. */
 export type FileChange = { path: string; status: string; added: number; deleted: number };
 
+/**
+ * The live contract's version (docs/LIVE.md). Adding events or optional fields keeps it; renaming,
+ * removing or changing the meaning of a field bumps it. Readers ignore events and fields they do not know.
+ */
+export const LIVE_VERSION = 1;
+
 /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
-export type LiveEvent = { ts?: number } & (
+export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "run.start"; run: string; task: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
   | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[] } // tools: what the jig MCP proxy exposes
   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
   // written by the jig MCP proxy (another process): every call the agent made through it
   | { e: "tool"; src: "proxy"; stage: string; visit: number; server: string; tool: string; status: string; ms: number; bytes: number; findings?: number; calls: number; budget?: number; args?: string; summary?: string }
+  | { e: "swarm.start"; stage: string; visit: number; parallel: number; agents: { id: string; subtask: string; role: string; harness: string; model?: string; task: string; files?: string[] }[] }
+  | { e: "swarm.end"; stage: string; visit: number; merged: string[]; conflicts: string[]; failed: string[]; branch: string }
   | { e: "upstream"; src: "proxy"; stage: string; visit: number; server: string; status: string; tools_exposed: number; tools_total: number; ms: number }
   | { e: "agent"; stage: string; visit: number; update: any }
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
@@ -171,7 +179,7 @@ export function createLive(runDir: string): Live {
   const stopForeign = follow<LiveEvent>(liveFile(runDir), (e) => "src" in e && subs.forEach((f) => f(e)), { from: "end", everyMs: 150, flushOnStop: true });
   return {
     emit: (e) => {
-      const ev = { ts: Date.now(), ...e } as LiveEvent;
+      const ev = { v: LIVE_VERSION, ts: Date.now(), ...e } as LiveEvent;
       appendFileSync(liveFile(runDir), `${JSON.stringify(ev)}\n`);
       subs.forEach((f) => f(ev));
     },

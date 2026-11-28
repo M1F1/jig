@@ -10,6 +10,7 @@
 // Started by the harness as: bun src/proxy.ts   (JIG_PROXY_CONFIG=<path to json>)
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { LIVE_VERSION } from "./live.ts";
 import { type Check, render, runCheck } from "./plugins.ts";
 import { type Rpc, type RpcMessage, lineReader, parseMessage, spawnRpc } from "./rpc.ts";
 import { type Ctx, type EventBody, createSink } from "./telemetry.ts";
@@ -25,6 +26,7 @@ export type ProxyConfig = {
   budget: Record<string, number>;
   report?: string; // dry run: per-upstream status (with tool names) is written here, not to telemetry
   live?: string; // the run's live log (local only), for jig watch and editors
+  liveAt?: { stage: string; visit: number }; // how the live view names this stage (a swarm agent: swarm/subtask)
 };
 
 /** Pure: a short, single-line summary of tool arguments for the live view. */
@@ -108,11 +110,11 @@ const textResult = (text: string, isError = false) => ({ result: { content: [{ t
 export function startProxy(cfg: ProxyConfig) {
   const sink = createSink(cfg.telemetry, "proxy");
   const emit = (b: EventBody) => sink.emit(cfg.ctx, b);
-  const at = { stage: cfg.ctx.stage ?? "-", visit: cfg.ctx.visit ?? 1 };
+  const at = cfg.liveAt ?? { stage: cfg.ctx.stage ?? "-", visit: cfg.ctx.visit ?? 1 };
   const live = (e: Record<string, unknown>) => {
     if (!cfg.live) return;
     try {
-      appendFileSync(cfg.live, `${JSON.stringify({ ts: Date.now(), ...e, ...at, src: "proxy" })}\n`);
+      appendFileSync(cfg.live, `${JSON.stringify({ v: LIVE_VERSION, ts: Date.now(), ...e, ...at, src: "proxy" })}\n`);
     } catch {
       // the live view is best effort; the agent's tool call must not fail because of it
     }

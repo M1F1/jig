@@ -140,6 +140,8 @@ export const totals = (s: RunStats) =>
 export const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
 export const secs = (ms: number) => (ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
 const tokensCell = (t: Tokens) => `${k(t.total)}${t.in || t.out ? ` (${k(t.in)} in / ${k(t.out)} out${t.cached ? ` / ${k(t.cached)} cached` : ""})` : ""}`;
+// stages without an agent of their own (a swarm's tokens are its agents' rows)
+const NO_AGENT = new Set(["human", "identity", "swarm"]);
 const short = (name: string) => name.replace(/^check__/, "check:");
 
 /** One line: the tools a stage used. */
@@ -163,7 +165,7 @@ export function renderStats(s: RunStats): string {
   const rows = [
     ["stage", "harness", "status", "rounds", "time", "tokens", "files"],
     ...s.stages.map((x) => [
-      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, x.status, String(x.rounds), secs(x.ms), x.harness === "human" || x.harness === "identity" ? "-" : tokensCell(x.tokens),
+      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens),
       x.changes.length ? `${x.changes.length} +${x.changes.reduce((a, c) => a + c.added, 0)}/-${x.changes.reduce((a, c) => a + c.deleted, 0)}` : "-",
     ]),
     ["total", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), String(artifacts(s).length)],
@@ -196,7 +198,7 @@ export function statsMarkdown(s: RunStats): string {
   const table = [
     row(["stage", "harness", "status", "rounds", "time", "tokens", "tools"]),
     row(["---", "---", "---", "---:", "---:", "---:", "---"]),
-    ...s.stages.map((x) => row([x.key, x.harness, x.status, String(x.rounds), secs(x.ms), x.harness === "human" || x.harness === "identity" ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
+    ...s.stages.map((x) => row([x.key, x.harness, x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
     row(["**total**", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
   ];
   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);

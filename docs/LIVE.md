@@ -1,0 +1,93 @@
+# The live contract (v1)
+
+What a run looks like while it happens, and how to steer it. `jig watch`, `jig steer`, `jig stats` and `jig acp` (editors) all read and write it. A separate UI, such as a browser view, can use it the same way without depending on jig's code.
+
+**Privacy.** These files hold content: agent text, tool arguments, diffs, your messages, subtask descriptions. They stay on the machine that ran jig, next to `run.json`. They never go to telemetry or `jig push`. A UI that serves them over HTTP should listen on localhost only.
+
+## Files
+
+Each run has its own directory, `$JIG_HOME/runs/<run>/` (`JIG_HOME` defaults to `~/.jig`):
+
+| file | direction | what |
+|---|---|---|
+| `live.ndjson` | jig → you | events, one JSON object per line, append-only |
+| `inbox.ndjson` | you → jig | commands, one JSON object per line, append-only |
+| `run.json` | jig → you | written at the end: stages, statuses, branches, worktrees |
+
+The most recent run is the one whose `live.ndjson` was created last.
+
+Rules for reading `live.ndjson`:
+- Follow it like `tail -f` and only parse complete lines, the ones ending in `\n`.
+- Two processes write to it: the kernel, and the MCP proxy, whose lines have `"src": "proxy"`. Lines are whole, but proxy lines may arrive slightly out of `ts` order.
+- The file is finished when a `run.end` line appears.
+
+To write a command, append one line to `inbox.ndjson`. The run only reads commands appended after it started.
+
+## Versioning
+
+- Every event has `"v": 1`.
+- Some changes keep the version: adding an event type, or adding an optional field.
+- Other changes bump it: renaming or removing a field, or changing what a field means.
+- Readers must ignore event types and fields they do not know.
+
+## Events
+
+Common fields:
+- `e`: the event type.
+- `v`: the contract version.
+- `ts`: milliseconds since the epoch.
+- `stage` and `visit`, where they apply:
+  - `stage` is a stage id from `factory.yaml`. For a swarm agent it is `<swarm stage>/<subtask id>`, for example `build/api`.
+  - `visit` is the n-th entry into the stage, starting at 1.
+
+| `e` | fields | when |
+|---|---|---|
+| `run.start` | `run`, `task`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line |
+| `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
+| `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
+| `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
+| `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` | an agent turn ended |
+| `tool` | `src: "proxy"`, `stage`, `visit`, `server`, `tool`, `status`, `ms`, `bytes`, `findings?`, `calls`, `budget?`, `args?`, `summary?` | the agent called a tool through jig's MCP proxy. `server: "check"` means a check exposed as a tool |
+| `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
+| `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `status`, `findings`, `text?` (the feedback, on failure) | a check ran |
+| `permission` | `stage`, `visit`, `key`, `allow`, `subject?` (command or path) | the stage's rules decided a permission request |
+| `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer` | a person's message reached the run |
+| `waiting` | `stage`, `for`: `message`, `approval` or `reason`, `question?`, `diff?: [{path, oldText, newText, added, deleted}]` | jig waits for a person |
+| `answer` | `stage`, `approve`, `text?` | a human stage was answered |
+| `swarm.start` | `stage`, `visit`, `parallel`, `agents: [{id, subtask, role, harness, model?, task, files?}]` | a swarm starts its agents |
+| `swarm.end` | `stage`, `visit`, `merged`, `conflicts`, `failed` (subtask ids), `branch` | the agents finished and their branches were merged |
+| `stage.end` | `stage`, `visit`, `status`, `next`, `rounds`, `tokens`, `ms`, `files`, `added`, `deleted`, `branch`, `changes?: [{path, status, added, deleted}]` | a stage ended. A swarm stage reports 0 tokens and rounds, because its agents carry them |
+| `run.end` | `run`, `status`, `ms`, `tokens`, `branch?` | last line |
+
+Stage statuses:
+- `pass`
+- `fail_gate`
+- `fail_hidden`
+- `fail_require`
+- `gate_error`
+- `fail_human`
+- `fail_agent`
+- `fail_merge`
+- `stopped`
+- harness failures: `timeout`, `agent_error`, `refusal`
+
+`jig stats --json` gives the same events reduced to stats per stage visit: tokens, time, tools and files (`src/stats.ts`).
+
+## Commands
+
+Commands are objects with a `c` field:
+
+| command | meaning |
+|---|---|
+| `{"c": "steer", "text": "..."}` | a message for the running agent: mid-turn where the harness supports it, otherwise with the next prompt. In a swarm it goes to all running agents, or to one with `@<subtask> message` |
+| `{"c": "interrupt", "text": "..."}` | cancel the agent's turn and continue with this message |
+| `{"c": "pause"}` | cancel the agent's turn and wait for a message |
+| `{"c": "stop"}` | end the run; worktrees and branches stay |
+| `{"c": "approve", "text"?: "..."}` | answer a human stage: accept, with an optional note for the next stage |
+| `{"c": "reject", "text"?: "..."}` | answer a human stage: request changes (jig asks for the reason if it is missing) |
+
+A line a person types becomes a command through `parseInput` in `src/live.ts`:
+- plain text is `steer`;
+- `!text` is `interrupt`, and `!` alone is `pause`;
+- `/approve`, `/reject`, `/pause`, `/interrupt` and `/stop` map to those commands;
+- `/status`, `/stats` and `/help` are answered by the adapter itself.

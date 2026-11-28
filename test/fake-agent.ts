@@ -2,7 +2,10 @@
 // in its cwd, so tests can see what reached the agent. A prompt containing SLOW works for up to
 // 10 s and BRIEF for 1.5 s (until cancelled); NOSTEER makes it answer _session/steering with "method not found";
 // MCP makes it call every tool of the MCP servers it was given (the jig proxy), once.
-import { appendFileSync } from "node:fs";
+// FILE=<name> makes it write to <name> instead of NOTES.md. As an orchestrator: SUBTASKS writes a
+// plan of two subtasks (dev role, files A.md and B.md), SUBTASKS_CONFLICT two that both write X.md,
+// SUBTASKS_BAD an invalid plan first and a valid one when told what is wrong.
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPeer, lineReader, spawnRpc } from "../src/rpc.ts";
 
@@ -24,7 +27,20 @@ async function callAll(update: (u: unknown) => void) {
   }
 }
 
-const notes = join(process.cwd(), "NOTES.md");
+let notes = join(process.cwd(), "NOTES.md");
+
+const plan = (text: string) => {
+  const conflict = text.includes("SUBTASKS_CONFLICT");
+  const bad = text.includes("SUBTASKS_BAD") && !text.includes("check (subtasks) failed");
+  const subtasks = bad
+    ? [{ id: "a", role: "nobody", task: "x" }]
+    : [
+        { id: "a", role: "dev", task: `FILE=${conflict ? "X" : "A"}.md part a` },
+        { id: "b", role: "dev", task: `FILE=${conflict ? "X" : "B"}.md part b` },
+      ];
+  mkdirSync(join(process.cwd(), ".jig"), { recursive: true });
+  writeFileSync(join(process.cwd(), ".jig/subtasks.json"), JSON.stringify({ subtasks }));
+};
 let cancelled = false;
 let noSteer = false;
 const peer = createPeer((l) => process.stdout.write(l), {
@@ -46,6 +62,9 @@ const peer = createPeer((l) => process.stdout.write(l), {
       const text: string = params.prompt.map((b: { text?: string }) => b.text ?? "").join("");
       noSteer ||= text.includes("NOSTEER");
       cancelled = false;
+      const file = /FILE=(\S+)/.exec(text)?.[1];
+      if (file) notes = join(process.cwd(), file);
+      if (text.includes("SUBTASKS") || text.includes("check (subtasks) failed")) plan(text);
       const update = (u: unknown) => peer.notify("session/update", { sessionId: "s1", update: u });
       update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking about the task." } });
       update({ sessionUpdate: "tool_call", toolCallId: "t1", kind: "edit", title: "Edit NOTES.md", status: "in_progress" });

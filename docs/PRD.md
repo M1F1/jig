@@ -202,6 +202,14 @@ params: { max_warnings: { type: integer, default: 0 } }   # hyperparameter space
   - `harness: human` stages, with status `fail_human`, that show the previous stage's diff.
   - Adapters: `jig watch`/`jig steer`, and `jig acp`, where jig is an ACP agent for Zed and JetBrains.
   - Interventions are counted, never recorded, and steered runs are kept out of comparisons.
+  - The live log is a versioned contract (docs/LIVE.md) for other UIs.
+- F12f. **Swarm** stages ✅:
+  - An orchestrator stage writes subtasks, which jig validates as a gate.
+  - jig runs one agent per subtask in parallel. Each runs in its own worktree, with its role's harness, model, permissions and gates.
+  - jig merges the branches and gates the result. Statuses: `fail_agent`, `fail_merge`.
+  - The topology id includes the roles, not the subtasks.
+  - Telemetry has the agent index and role, never the subtask text.
+  - Next: messages between agents (`team__ask` / `team__tell` over channels declared in the config).
 - F12d. **Graph edges** from the config (R4: never from the agent): `next` per stage status (`pass`, `fail_gate`, `fail_hidden`, `fail_require`, `gate_error`, `fail` for any failure, `default`), `start`, and `max_visits` per stage. Without `next`, a pass goes to the next declared stage and a failure ends the run. Each visit gets its own worktree and branch (`<stage>.<n>`).
 - F12c. The kernel normalizes the node outcome (e.g. "blocked by policy") regardless of the harness's `stopReason`.
 

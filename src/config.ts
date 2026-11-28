@@ -33,6 +33,47 @@ const Rules = z.object({ allow: z.array(z.string()).default([]), deny: z.array(z
 export const Permissions = z.partialRecord(ToolKind, Rules).default({});
 export type Permissions = z.infer<typeof Permissions>;
 
+/**
+ * A swarm role: a stage template for the agents the orchestrator assigns to it. Unset fields come
+ * from the swarm stage. `models` lists the models the orchestrator may pick per subtask
+ * (as the harness's `model` option); without it the role's own options apply.
+ */
+export const Role = z
+  .object({
+    description: z.string().default(""), // shown to the orchestrator
+    harness: z.string().optional(),
+    options: z.record(z.string(), z.string()).optional(),
+    models: z.array(z.string()).optional(),
+    prose: z.string().optional(),
+    mcp: z.record(z.string(), z.array(z.string())).optional(),
+    tools: z.array(z.string()).optional(),
+    allow_kinds: z.array(ToolKind).optional(),
+    permissions: Permissions.optional(),
+    gate: z.array(z.string()).default([]), // the agent's own gates (the swarm stage's gate runs after the merge)
+    require: z.array(z.string()).optional(),
+    budget: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    max_rounds: z.number().int().min(1).optional(),
+    timeout_s: z.number().int().min(1).optional(),
+  })
+  .strict();
+export type Role = z.infer<typeof Role>;
+
+/**
+ * A swarm: the stage `from` (the orchestrator) writes subtasks to `file`; jig validates them as a
+ * gate on that stage, then runs one agent per subtask (at most `parallel` at a time), each in its
+ * own worktree with its role's harness, model and permissions, and merges their branches.
+ */
+export const Swarm = z
+  .object({
+    from: z.string(),
+    file: z.string().default(".jig/subtasks.json"),
+    roles: z.record(z.string(), Role),
+    parallel: z.number().int().min(1).default(2),
+    max_agents: z.number().int().min(1).default(8),
+  })
+  .strict();
+export type Swarm = z.infer<typeof Swarm>;
+
 /** Where to go after a stage: a stage id or "end", per stage status (pass, fail_gate, ..., fail = any failure, default). */
 const Next = z.union([z.string(), z.record(z.string(), z.string())]);
 
@@ -53,9 +94,11 @@ export const Stage = z
     next: Next.optional(), // default: the next stage in declaration order on pass, end otherwise
     max_visits: z.number().int().min(1).default(1), // how many times edges may enter this stage
     timeout_s: z.number().int().min(1).default(600),
+    swarm: Swarm.optional(), // a fan-out node: see Swarm
   })
   .strict();
 export type Stage = z.infer<typeof Stage>;
+export const isSwarmStage = (st: Stage): st is Stage & { swarm: Swarm } => st.swarm !== undefined;
 
 export const Factory = z
   .object({
@@ -149,9 +192,15 @@ export function topology(cfg: Factory): string {
       const st = cfg.workflow[id];
       // fail_human counts only where it is routed explicitly: existing topology ids stay the same,
       // and a human stage swapped for identity keeps its edges
-      const statuses = [...STAGE_STATUSES.filter((s) => s !== "fail" && s !== "fail_human"), ...(routes(st, "fail_human") ? ["fail_human"] : []), "fail"];
+      // (the same for every status added later: it changes topo only where it is routed)
+      const statuses = [...CORE_STATUSES.filter((s) => s !== "fail"), ...STAGE_STATUSES.filter((s) => !CORE_STATUSES.includes(s) && routes(st, s)), "fail"];
       const edges = Object.fromEntries(statuses.map((status) => [status, nextStage(cfg, id, status)]));
-      return { id, edges, max_visits: st.max_visits, gate: [...st.gate].sort(), require: [...st.require].sort() };
+      // a swarm's shape is its orchestrator and roles (with their gates), not the subtasks, which vary per run
+      const swarm = st.swarm && {
+        from: st.swarm.from,
+        roles: Object.keys(st.swarm.roles).sort().map((r) => ({ role: r, gate: [...st.swarm!.roles[r].gate].sort() })),
+      };
+      return { id, edges, max_visits: st.max_visits, gate: [...st.gate].sort(), require: [...st.require].sort(), ...(swarm ? { swarm } : {}) };
     }),
     slots: Object.entries(cfg.slots).flatMap(([g, s]) => Object.keys(s).map((n) => `${g}.${n}`)).sort(),
   };
@@ -174,7 +223,9 @@ const withToolsets = (cfg: Factory): Factory => ({
   ),
 });
 
-export const STAGE_STATUSES = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail_human", "fail"] as const;
+export const STAGE_STATUSES = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail_human", "fail_agent", "fail_merge", "fail"] as const;
+// statuses every topology id was computed with; later ones count only where routed explicitly
+const CORE_STATUSES: readonly string[] = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail"];
 
 const routes = (st: Stage, status: string) => typeof st.next === "object" && st.next !== null && status in st.next;
 
@@ -190,6 +241,7 @@ export function validate(cfg: Factory): string[] {
         ? [`stage ${id}: a human stage has no gate, mcp, tools or require`]
         : []),
       ...st.tools.filter((t) => !cfg.toolsets[t]).map((t) => `stage ${id}: toolset ${t} is not defined in toolsets:`),
+      ...(st.swarm ? swarmProblems(cfg, id, st, st.swarm) : []),
       ...Object.keys(st.mcp).filter((m) => !cfg.mcp[m]).map((m) => `stage ${id}: mcp server ${m} is not defined in mcp:`),
       ...(typeof st.next === "string" ? target(id, st.next) : Object.entries(st.next ?? {}).flatMap(([k, to]) => [
         ...((STAGE_STATUSES as readonly string[]).includes(k) || k === "default" ? [] : [`stage ${id}: next has unknown status ${k}`]),
@@ -198,6 +250,23 @@ export function validate(cfg: Factory): string[] {
     ]),
   ];
 }
+
+const swarmProblems = (cfg: Factory, id: string, st: Stage, sw: Swarm): string[] => [
+  ...(!cfg.workflow[sw.from] ? [`stage ${id}: swarm.from ${sw.from} is not a stage`] : []),
+  ...(sw.from === id ? [`stage ${id}: a swarm cannot be its own orchestrator`] : []),
+  ...(cfg.workflow[sw.from]?.swarm ? [`stage ${id}: swarm.from ${sw.from} is a swarm itself`] : []),
+  ...(isHumanStage(st) || isIdentityStage(st) ? [`stage ${id}: a swarm needs an agent harness (the default for its roles)`] : []),
+  ...(Object.keys(sw.roles).length === 0 ? [`stage ${id}: swarm.roles is empty`] : []),
+  ...Object.entries(sw.roles).flatMap(([r, role]) => [
+    ...(/^[a-z][a-z0-9_-]{0,31}$/.test(r) ? [] : [`stage ${id}: role ${r} must be a short lowercase name`]),
+    ...role.gate.filter((g) => !slotRef(cfg, g)).map((g) => `stage ${id}: role ${r}: gate ${g} is not a slot in slots:`),
+    ...Object.keys(role.mcp ?? {}).filter((m) => !cfg.mcp[m]).map((m) => `stage ${id}: role ${r}: mcp server ${m} is not defined in mcp:`),
+    ...(role.tools ?? []).filter((t) => !cfg.toolsets[t]).map((t) => `stage ${id}: role ${r}: toolset ${t} is not defined in toolsets:`),
+  ]),
+];
+
+/** Pure: the swarm stages fed by an orchestrator stage. */
+export const swarmsFrom = (cfg: Factory, id: string) => Object.entries(cfg.workflow).flatMap(([sid, st]) => (st.swarm?.from === id ? [{ id: sid, swarm: st.swarm }] : []));
 
 /** Pure: the stage to run after `id` finished with `status`, or "end". */
 export function nextStage(cfg: Factory, id: string, status: string): string {

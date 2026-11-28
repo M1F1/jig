@@ -1,0 +1,48 @@
+# jig swarm example: an orchestrator splits the task, a swarm of agents does the parts in parallel
+# (each in its own worktree, with its role's harness, model and permissions), jig merges them and
+# checks the result. Runs on the demo project:
+#   bun run demo:init && bun run jig run examples/swarm/factory.yaml --project .demo/project \
+#     --task "Add src/strings.ts exporting reverse(s: string): string and src/arrays.ts exporting chunk<T>(xs: T[], n: number): T[][], each with a JSDoc comment; add a README.md section listing both."
+# The demo project has a deliberate type error (issue ENG-1), so the coders' tsc gate fails until
+# `integrate` fixes it: the run goes build → fail_agent → integrate, which shows that edge.
+version: 1
+skeleton: sdlc@1
+
+slots:
+  deterministic:
+    types: {plugin: tsc}
+
+workflow:
+  analyze:
+    harness: opencode
+    prose: prose/analyze.md
+    prompt: "{task}"
+    allow_kinds: [read, search, edit]
+    permissions: {edit: {allow: [".jig/**"]}} # the orchestrator only writes the plan
+    max_rounds: 2
+
+  build:
+    harness: opencode # the default for the roles
+    prompt: "The whole task, for context: {task}"
+    allow_kinds: [read, search, edit]
+    max_rounds: 2
+    swarm:
+      from: analyze
+      parallel: 3
+      max_agents: 4
+      roles:
+        coder:
+          description: writes TypeScript modules in src/
+          gate: [deterministic.types]
+        writer:
+          description: writes documentation (README.md, comments); no code changes
+          permissions: {edit: {allow: ["README.md", "docs/**"]}}
+    gate: [deterministic.types] # on the merged result
+    next: {pass: end, fail_merge: integrate, fail_agent: integrate}
+
+  integrate:
+    harness: opencode
+    prompt: "Finish the task: {task}"
+    allow_kinds: [read, search, edit, execute]
+    gate: [deterministic.types]
+    max_rounds: 2

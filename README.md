@@ -110,6 +110,32 @@ Built-in plugins:
 
 Every slot also accepts `plugin: identity`.
 
+## Swarms: an orchestrator and agents in parallel
+
+A `swarm` stage runs one agent per subtask, at most `parallel` at a time.
+- **Where the subtasks come from.** The stage named in `from` (the orchestrator) writes them to `.jig/subtasks.json`. jig tells the orchestrator the format and the roles, and checks the file as a gate, so a bad plan goes back to it as feedback.
+- **What each agent gets.** Its own worktree, plus its role's harness, model, permissions and gates. The orchestrator assigns the role, and can pick the model from the role's `models` list. Its `files` narrow what the agent may edit.
+- **How the work comes back together.** jig merges the agents' branches and runs the swarm stage's own gates on the result. The next stage is told what was merged and what was not.
+
+```yaml
+analyze: {harness: claude, prompt: "{task}", allow_kinds: [read, search, edit], permissions: {edit: {allow: [".jig/**"]}}}
+build:
+  harness: opencode            # the default for the roles
+  prompt: "The whole task, for context: {task}"
+  swarm:
+    from: analyze
+    parallel: 3
+    roles:
+      coder:  {description: "writes TypeScript in src/", models: [fast-model, smart-model], gate: [deterministic.types]}
+      writer: {description: "documentation only", permissions: {edit: {allow: ["README.md", "docs/**"]}}}
+  gate: [deterministic.types]  # after the merge
+  next: {pass: end, fail_merge: integrate, fail_agent: integrate}
+```
+
+New statuses: `fail_agent` (an agent did not pass) and `fail_merge` (a branch did not merge). The topology id includes the orchestrator and the role names with their gates. It does not include the subtasks, which differ from run to run, or the roles' harnesses and models. So "one agent" and "a swarm" for the same task are two topologies, and the bindings of a swarm are variants of one.
+
+In `jig watch`, lines are labelled with the agent they come from (`┆ build/api`). In an editor, the agents appear in the plan. A message goes to all running agents; `@api message` sends it to one. Telemetry gives each agent the swarm's stage id, plus its index (`agent`) and role (`agent_role`), and never the subtask text. See `examples/swarm`.
+
 ## Watch and steer a run (terminal or editor)
 
 One core, two adapters: the same events and the same commands in a terminal and in an editor.
@@ -128,6 +154,7 @@ jig acp factory.yaml                                      # jig as an ACP agent 
 | `/pause` | cancels the turn and waits for your message |
 | `/approve [note]`, `/reject <what should change>` | answers a `harness: human` stage |
 | `/stop` | ends the run; worktrees and branches stay |
+| `@<subtask> message` | in a swarm: a message for one agent (plain text goes to all) |
 | `/status`, `/stats`, `/help` | where the run is; tokens, time, tools and files so far |
 
 **What you see.** For each stage:
@@ -173,6 +200,8 @@ approve: {harness: human, prompt: "Is this plan right for: {task}?", next: {pass
 
 Swapping it for `identity` (no approval) keeps the topology id, so factories with and without a person in the loop can be compared.
 
+The events and commands are a versioned contract ([docs/LIVE.md](docs/LIVE.md)), so another UI (a browser view, say) can be built on them without jig's code.
+
 **Telemetry** counts interventions (`interventions` on `stage.end` and `run.end`) and never records their text. Runs a person stepped into, or stopped, are kept out of variant comparisons, like harness failures and polluted runs (`steered` column).
 
 ## Data
@@ -180,6 +209,7 @@ Swapping it for `identity` (no approval) keeps the topology id, so factories wit
 - `~/.jig/telemetry.jsonl`: numbers and identifiers only (`JIG_HOME` changes the directory).
 - `~/.jig/runs/<run>/<stage>/wt`: the stage worktree, kept after the run, on branch `jig/<run>/<stage>`.
 - `~/.jig/runs/<run>/live.ndjson`: the live log the adapters read (agent text, tool calls, diffs, your messages), and `inbox.ndjson`, the commands. Both are local only and never go to telemetry or `jig push`.
+- `~/.jig/runs/<run>/factory.json`: the resolved config the run used (variant applied), with its `fp` and `topo`.
 - `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry. Neither does `permissions.log`, which `JIG_DEBUG=permissions` writes next to each stage.
 - `jig push` uploads telemetry, and only telemetry, to a [jig-telemetry](https://github.com/M1F1/jig-telemetry) server (`JIG_TELEMETRY_URL`, `JIG_TELEMETRY_TOKEN`). It is opt-in, and a cursor remembers how far it got.
 

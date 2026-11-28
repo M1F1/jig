@@ -22,6 +22,8 @@ const base = {
   stage: Id.optional(),
   harness: Id.optional(),
   visit: N.optional(), // n-th entry into the stage (graph loops); absent = 1
+  agent: N.optional(), // a swarm agent: its index (1..n) within the swarm stage; absent = the stage itself
+  agent_role: Id.optional(), // a swarm agent's role (a name from factory.yaml, never the orchestrator's text)
 };
 
 export const TelemetryEvent = z.discriminatedUnion("span", [
@@ -44,6 +46,9 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       context: z.enum(["ok", "polluted", "unknown"]).optional(), // context guard verdict
       next: Id.optional(), // the stage the graph goes to next, or "end"
       interventions: N.optional(), // messages, pauses and stops from a person (their content is never recorded)
+      agents: N.optional(), // a swarm stage: how many agents ran
+      conflicts: N.optional(), // a swarm stage: agent branches that did not merge
+      failed: N.optional(), // a swarm stage: agents that did not pass
     })
     .strict(),
   z
@@ -100,7 +105,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
 ]);
 export type TelemetryEvent = z.infer<typeof TelemetryEvent>;
 
-export type Ctx = { run: string; variant: string; fp: string; topo?: string; task: string; stage?: string; harness?: string; visit?: number };
+export type Ctx = { run: string; variant: string; fp: string; topo?: string; task: string; stage?: string; harness?: string; visit?: number; agent?: number; agent_role?: string };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 export type EventBody = DistributiveOmit<TelemetryEvent, keyof Ctx | "v" | "ts" | "source">;

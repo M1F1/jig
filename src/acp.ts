@@ -52,6 +52,16 @@ export function toUpdates(m0: MapState, e: LiveEvent): [MapState, unknown[]] {
       const next = { ...setStage(m, e.stage, "running"), current: e.stage, agentPlan: [] };
       return [next, [text(`\n\n### ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness}\n\n`), planUpdate(next)]];
     }
+    case "swarm.start": {
+      // the agents go into the plan under the swarm stage
+      const i = m.stages.findIndex((s) => s.id === e.stage);
+      const agents = e.agents.map((a) => ({ id: a.id, status: "pending" }));
+      const next = { ...m, stages: [...m.stages.slice(0, i + 1), ...agents, ...m.stages.slice(i + 1).filter((s) => !s.id.startsWith(`${e.stage}/`))] };
+      const list = e.agents.map((a) => `- **${a.subtask}** · ${a.role} · ${a.harness}${a.model ? `/${a.model}` : ""}: ${a.task.split("\n")[0]}`).join("\n");
+      return [next, [text(`\n**swarm:** ${e.agents.length} agent(s), ${e.parallel} at a time\n${list}\n`), planUpdate(next)]];
+    }
+    case "swarm.end":
+      return [m, [text(`\n\n**${e.stage}:** ${[e.merged.length ? `merged ${e.merged.join(", ")}` : "", e.conflicts.length ? `conflicts ${e.conflicts.join(", ")}` : "", e.failed.length ? `failed ${e.failed.join(", ")}` : ""].filter(Boolean).join(" · ") || "nothing to merge"}\n`)]];
     case "prompt": {
       const title = e.why === "task" ? `jig → ${e.stage}: task` : e.why === "gates" ? `jig → ${e.stage}: gate feedback` : `jig → ${e.stage}: your ${e.why === "notes" ? "notes" : "message"}`;
       const id = `jig/${e.stage}.${e.visit}/prompt/${e.round}`;

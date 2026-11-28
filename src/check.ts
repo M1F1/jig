@@ -3,7 +3,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type Loaded, type Stage, isHumanStage, isIdentityStage, parseHarness } from "./config.ts";
+import { type Loaded, type Stage, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
+import { agentStage } from "./swarm.ts";
 import { HARNESSES } from "./harness.ts";
 import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
 import { type Upstream, resolveSecret } from "./proxy.ts";
@@ -107,7 +108,17 @@ const hidMode = (hid: string, stage: Stage) => HARNESSES[hid]?.plan("/nonexisten
 export async function dryRun(l: Loaded, project: string, opts: { live?: boolean } = {}): Promise<Finding[]> {
   const plugins = loadPlugins(l.cfg, l.dir);
   const dirs = binDirs(resolve(project), JIG_ROOT);
-  const forStage = async (id: string, stage: Stage) => {
+  const forStage = async (id: string, stage: Stage): Promise<Finding[]> => {
+    if (isSwarmStage(stage)) {
+      // each role is checked as the stage its agents will run
+      const roles = Object.keys(stage.swarm.roles);
+      const head = finding(id)(`swarm: ${roles.length} role(s), subtasks from ${stage.swarm.from} (${stage.swarm.file}), ${stage.swarm.parallel} at a time`, true, "");
+      const own = staticChecks(l, id, { ...stage, swarm: undefined }, plugins, dirs).findings.filter((f) => f.item.startsWith("gate"));
+      return roles.reduce<Promise<Finding[]>>(
+        async (acc, role) => [...(await acc), ...(await forStage(`${id}/${role}`, agentStage(l.cfg, stage, { id: "check", role, task: "check" }, [])))],
+        Promise.resolve([head, ...own.map((f) => ({ ...f, item: `${f.item} (after merge)` }))]),
+      );
+    }
     if (isIdentityStage(stage)) return [finding(id)("identity stage (no agent, no checks)", true, "")];
     if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
     const st = staticChecks(l, id, stage, plugins, dirs);
