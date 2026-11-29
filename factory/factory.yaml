@@ -12,8 +12,8 @@ slots:
     lint: {plugin: biome, visibility: agent}
     arch: {plugin: depcruise, visibility: agent, params: {paths: [src, plugins, test]}}
   tests:
-    unit: {plugin: bun-test, visibility: agent, params: {paths: [test/unit]}}
-    integration: {plugin: bun-test, params: {paths: [test/integration]}}
+    unit: {plugin: bun-test, visibility: agent, params: {paths: [./test/unit]}} # ./: a path, not a name filter (bench/ holds hidden tests)
+    integration: {plugin: bun-test, params: {paths: [./test/integration]}}
   quality:
     mutation: {plugin: mutation, visibility: agent, params: {break: "75", mutate: [src/swarm.ts]}}
 
