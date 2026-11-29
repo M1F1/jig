@@ -55,3 +55,8 @@ experiments:
     repeats: 1
     variants:
       sonnet: {}
+  model:
+    repeats: 1
+    variants:
+      sonnet: {}
+      haiku: {workflow.implement.options: {model: haiku}}
