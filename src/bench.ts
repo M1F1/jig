@@ -13,7 +13,7 @@ import { canonical, git, sha, short } from "./util.ts";
 const TaskId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,95}$/, "must match [a-z0-9][a-z0-9._-]* (at most 96 characters)");
 
 const SuiteTask = z
-  .object({ id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional() })
+  .object({ id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional(), kind: z.enum(["feature", "bug", "refactor", "other"]).default("other") })
   .strict()
   .refine((t) => (t.file === undefined) !== (t.text === undefined), { message: "needs exactly one of file and text" });
 
@@ -32,7 +32,7 @@ export function parseSuite(raw: unknown): { suite: SuiteFile; problems: [] } | {
   return twice.length ? { problems: twice.map((id) => `duplicate task id ${id}`) } : { suite: r.data, problems: [] };
 }
 
-export type Task = { id: string; text: string; solution?: string };
+export type Task = { id: string; text: string; kind?: "feature" | "bug" | "refactor" | "other"; solution?: string };
 /** A loaded suite: absolute paths, task texts read, and the hash of what a run depends on. */
 export type Suite = { path: string; project: string; base?: string; tasks: Task[]; hash: string };
 
@@ -66,7 +66,7 @@ export function loadSuite(path: string): Suite {
     ...suite.tasks.flatMap((t) => [t.file, t.solution].flatMap((f) => (f !== undefined && !existsSync(at(f)) ? [`task ${t.id}: file ${f} not found`] : []))),
   ];
   if (problems.length) return reject(problems);
-  const tasks = suite.tasks.map((t) => ({ id: t.id, text: t.text ?? readFileSync(at(t.file!), "utf8"), ...(t.solution ? { solution: at(t.solution) } : {}) }));
+  const tasks = suite.tasks.map((t) => ({ id: t.id, kind: t.kind, text: t.text ?? readFileSync(at(t.file!), "utf8"), ...(t.solution ? { solution: at(t.solution) } : {}) }));
   return { path: abs, project, ...(suite.base ? { base: suite.base } : {}), tasks, hash: suiteHash(suite, tasks) };
 }
 
