@@ -5,8 +5,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   type BenchReport, type BenchState, FAILURES_IN_A_ROW, type CellStatus, type Stop, type Suite, type Task,
-  benchPlan, benchReport, cellDone, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, selectTasks, shouldStop,
+  benchPlan, benchReport, cellDone, lensOf, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, selectTasks, shouldStop,
 } from "./bench.ts";
+import { parse } from "yaml";
+import { readLive } from "./live.ts";
+import { runRecord } from "./metrics.ts";
+import { type Lens, parseLens } from "./objective.ts";
 import { dryRun, printFindings } from "./check.ts";
 import { type Loaded, loadFactory } from "./config.ts";
 import { type Check, loadPlugins, runCheck } from "./plugins.ts";
@@ -30,11 +34,25 @@ export function loadState(id: string): BenchState {
   return JSON.parse(readFileSync(stateFile(id), "utf8")) as BenchState;
 }
 
-export const reportOf = (id: string): BenchReport => {
+/** Edge: read an `--objective` file. Throws with every problem found. */
+function loadLens(path: string, tasks: string[]): Lens {
+  if (!existsSync(path)) throw new Error(`objective ${path}: not found`);
+  const r = parseLens(parse(readFileSync(path, "utf8")), tasks);
+  if (!r.lens) throw new Error(`objective ${path}: ${r.problems.join("; ")}`);
+  return r.lens;
+}
+
+/** Edge: a benchmark's report from its state, telemetry and live logs; `objective` re-reads it under another lens. */
+export function reportOf(id: string, objective?: string): BenchReport {
   const s = loadState(id);
+  const lens = objective === undefined ? s.lens : loadLens(objective, s.tasks);
   const ids = s.cells.flatMap((c) => (c.run ? [c.run] : []));
-  return benchReport(s.cells, runNumbers(readEvents(TELEMETRY), ids), s);
-};
+  const runs = runNumbers(readEvents(TELEMETRY), ids).map((r) => {
+    const record = runRecord(readLive(join(JIG_HOME, "runs", r.run)));
+    return record ? { ...r, record } : r;
+  });
+  return benchReport(s.cells, runs, { ...s, lens });
+}
 
 const fingerprintOf = (l: Loaded) => fingerprint(l, loadPlugins(l.cfg, l.dir));
 
@@ -50,7 +68,11 @@ export function planBench(p: BenchInput) {
   const variants = Object.keys(e.variants).map((v) => `${p.experiment}/${v}`);
   if (!variants.length) throw new Error(`experiment ${p.experiment} has no variants`);
   const repeats = p.repeats ?? e.repeats;
-  return { factory: base.path, suite, tasks, variants, repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
+  // the objectives and kinds of the selected tasks only
+  const selected = suite.tasks.filter((t) => tasks.includes(t.id));
+  const kinds = Object.fromEntries(selected.map((t) => [t.id, t.kind ?? "other"]));
+  const lens = lensOf({ objective: suite.objective, tasks: selected });
+  return { factory: base.path, suite, tasks, kinds, lens, variants,repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
 }
 
 export type BenchOutcome = { id: string; stopped?: Stop | "config_changed" };
@@ -124,6 +146,8 @@ export async function startBench(p: BenchInput & Options): Promise<BenchOutcome>
     tasks: b.tasks,
     variants: b.variants,
     fp: Object.fromEntries(b.variants.map((v) => [v, fingerprintOf(loadFactory(b.factory, v))])),
+    kinds: b.kinds,
+    lens: b.lens,
     cells: pendingCells(b.plan),
   };
   saveState(state);

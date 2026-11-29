@@ -131,14 +131,40 @@ const unxml = (s: string) =>
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 const attr = (tag: string, name: string) => unxml(new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1] ?? "");
 
+const TESTCASE = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+
 /** Pure: failed or errored test cases of a JUnit XML report, as "<classname>::<name>: <message>". */
 export function junitFailures(xml: string): string[] {
-  return [...xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)].flatMap(([, attrs, body]) => {
+  return [...xml.matchAll(TESTCASE)].flatMap(([, attrs, body]) => {
     const bad = body && /<(failure|error)\b([^>]*)/.exec(body);
     if (!bad) return [];
     const msg = attr(bad[2], "message").split("\n")[0].slice(0, 200);
     return [`${[attr(attrs, "classname"), attr(attrs, "name")].filter(Boolean).join("::")}: ${bad[1]}${msg ? `: ${msg}` : ""}`];
   });
+}
+
+/** Pure: the test counts of a JUnit XML report: every testcase passed unless it has a failure or an error. */
+export function junitCounts(xml: string): Record<string, number> {
+  const total = [...xml.matchAll(TESTCASE)].length;
+  const passed = total - junitFailures(xml).length;
+  return { tests_total: total, tests_passed: passed, tests_frac: total ? passed / total : 0 };
+}
+
+const METRIC_LINE = /^JIG_METRIC[ \t]+([a-z][a-z0-9_]*)[ \t]+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[ \t\r]*$/;
+
+/**
+ * Pure: the `JIG_METRIC <name> <number>` lines of a check's stdout, and the stdout without them (they
+ * are not findings). The last line of a name wins; a line with a bad name or number stays ordinary output.
+ */
+export function splitMetrics(stdout: string): { metrics: Record<string, number>; rest: string } {
+  const lines = stdout.split("\n").map((line) => {
+    const m = METRIC_LINE.exec(line);
+    return { line, metric: m && Number.isFinite(Number(m[2])) ? ([m[1], Number(m[2])] as const) : undefined };
+  });
+  return {
+    metrics: Object.fromEntries(lines.flatMap((l) => (l.metric ? [l.metric] : []))),
+    rest: lines.flatMap((l) => (l.metric ? [] : [l.line])).join("\n"),
+  };
 }
 
 /** Pure: finding lines from a check's output. */
@@ -159,13 +185,19 @@ export function parseFindings(o: Manifest["output"], stdout: string, output: str
   }
 }
 
-export type CheckResult = { status: "pass" | "fail" | "error" | "identity"; findings: number; ms: number; lines: string[]; output: string };
+export type CheckResult = {
+  status: "pass" | "fail" | "error" | "identity"; findings: number; ms: number; lines: string[]; output: string;
+  metrics: Record<string, number>; // from `JIG_METRIC` lines and, with a JUnit report, its test counts
+};
+
+/** Pure: the result of a check that did not run its command to a verdict. */
+const noVerdict = (status: "error" | "identity", ms: number, output: string): CheckResult => ({ status, findings: 0, ms, lines: [], output, metrics: {} });
 
 export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): CheckResult {
-  if (c.plugin === "identity") return { status: "identity", findings: 0, ms: 0, lines: [], output: "" };
+  if (c.plugin === "identity") return noVerdict("identity", 0, "");
   // the gate's own code must not change under it (an agent can reach a plugin's files)
   if (c.pluginHash && c.pluginDir && pluginHash(c.pluginDir) !== c.pluginHash)
-    return { status: "error", findings: 0, ms: 0, lines: [], output: `plugin ${c.plugin} changed during the run (${c.pluginDir})` };
+    return noVerdict("error", 0, `plugin ${c.plugin} changed during the run (${c.pluginDir})`);
   const t0 = Date.now();
   // reports and caches go to a scratch dir, never into the worktree (it is committed as the handoff)
   const out = mkdtempSync(join(tmpdir(), "jig-check-"));
@@ -173,19 +205,22 @@ export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): Ch
   try {
     const [bin, ...args] = c.cmd.map(fill);
     const exe = which(bin, [...binDirs(cwd), ...extraBinDirs]);
-    if (!exe) return { status: "error", findings: 0, ms: 0, lines: [], output: `${bin}: not found` };
+    if (!exe) return noVerdict("error", 0, `${bin}: not found`);
     const env = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, fill(v)])) };
     const r = spawnSync(exe, args, { cwd, env, encoding: "utf8", timeout: c.timeout_ms });
-    const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    const { metrics, rest: stdout } = splitMetrics(r.stdout ?? "");
+    const output = `${stdout}${r.stderr ?? ""}`;
     const ms = Date.now() - t0;
-    if (r.error) return { status: "error", findings: 0, ms, lines: [], output: String(r.error.message) };
+    if (r.error) return noVerdict("error", ms, String(r.error.message));
     const reportFile = c.output.format === "junit" ? fill(c.output.file) : undefined;
     const report = reportFile && existsSync(reportFile) ? readFileSync(reportFile, "utf8") : undefined;
     // a junit check that produced no report did not run its tests: an error, not a pass
-    if (c.output.format === "junit" && report === undefined && r.status !== 0) return { status: "error", findings: 0, ms, lines: [], output };
-    const lines = parseFindings(c.output, r.stdout ?? "", output, r.status, report);
+    if (c.output.format === "junit" && report === undefined && r.status !== 0) return noVerdict("error", ms, output);
+    const lines = parseFindings(c.output, stdout, output, r.status, report);
     const failed = r.status !== 0 || lines.length > 0;
-    return { status: failed ? "fail" : "pass", findings: failed ? Math.max(lines.length, 1) : 0, ms, lines, output };
+    // the report's counts win over printed lines: the code under test can print anything
+    const counted = report === undefined ? metrics : { ...metrics, ...junitCounts(report) };
+    return { status: failed ? "fail" : "pass", findings: failed ? Math.max(lines.length, 1) : 0, ms, lines, output, metrics: counted };
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

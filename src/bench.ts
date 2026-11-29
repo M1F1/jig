@@ -4,8 +4,13 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { type Delivery, type RunRecord, TASK_KINDS, type TaskKind, delivery } from "./metrics.ts";
+import { type Interval, mean, median, optional, overlap, total, wilson } from "./numbers.ts";
+import { DEFAULT_LENS, type Lens, Objective, type ObjectiveReport, type Scored, missingMetrics, objectiveReport } from "./objective.ts";
 import type { TelemetryEvent } from "./telemetry.ts";
 import { canonical, git, sha, short } from "./util.ts";
+
+export { type Interval, median, wilson };
 
 // ---------- the suite ----------
 
@@ -13,12 +18,12 @@ import { canonical, git, sha, short } from "./util.ts";
 const TaskId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,95}$/, "must match [a-z0-9][a-z0-9._-]* (at most 96 characters)");
 
 const SuiteTask = z
-  .object({ id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional(), kind: z.enum(["feature", "bug", "refactor", "other"]).default("other") })
+  .object({ id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional(), kind: z.enum(TASK_KINDS).default("other"), objective: Objective.optional() })
   .strict()
   .refine((t) => (t.file === undefined) !== (t.text === undefined), { message: "needs exactly one of file and text" });
 
 export const SuiteFile = z
-  .object({ version: z.literal(1), project: z.string(), base: z.string().optional(), tasks: z.array(SuiteTask).min(1) })
+  .object({ version: z.literal(1), project: z.string(), base: z.string().optional(), objective: Objective.optional(), tasks: z.array(SuiteTask).min(1) })
   .strict();
 export type SuiteFile = z.infer<typeof SuiteFile>;
 
@@ -32,9 +37,15 @@ export function parseSuite(raw: unknown): { suite: SuiteFile; problems: [] } | {
   return twice.length ? { problems: twice.map((id) => `duplicate task id ${id}`) } : { suite: r.data, problems: [] };
 }
 
-export type Task = { id: string; text: string; kind?: "feature" | "bug" | "refactor" | "other"; solution?: string };
+export type Task = { id: string; text: string; kind?: TaskKind; objective?: Objective; solution?: string };
 /** A loaded suite: absolute paths, task texts read, and the hash of what a run depends on. */
-export type Suite = { path: string; project: string; base?: string; tasks: Task[]; hash: string };
+export type Suite = { path: string; project: string; base?: string; objective?: Objective; tasks: Task[]; hash: string };
+
+/** Pure: what a suite optimizes: its objective (the pass rate without one), and the tasks that replace it. */
+export const lensOf = (s: { objective?: Objective; tasks: Pick<Task, "id" | "objective">[] }): Lens => ({
+  objective: s.objective ?? DEFAULT_LENS.objective,
+  tasks: Object.fromEntries(s.tasks.flatMap((t) => (t.objective ? [[t.id, t.objective]] : []))),
+});
 
 /** Pure: changes when the project, the base or a task's id or text changes (solutions never reach a run). */
 export const suiteHash = (s: Pick<SuiteFile, "project" | "base">, tasks: Task[]) =>
@@ -66,8 +77,11 @@ export function loadSuite(path: string): Suite {
     ...suite.tasks.flatMap((t) => [t.file, t.solution].flatMap((f) => (f !== undefined && !existsSync(at(f)) ? [`task ${t.id}: file ${f} not found`] : []))),
   ];
   if (problems.length) return reject(problems);
-  const tasks = suite.tasks.map((t) => ({ id: t.id, kind: t.kind, text: t.text ?? readFileSync(at(t.file!), "utf8"), ...(t.solution ? { solution: at(t.solution) } : {}) }));
-  return { path: abs, project, ...(suite.base ? { base: suite.base } : {}), tasks, hash: suiteHash(suite, tasks) };
+  const tasks = suite.tasks.map((t) => ({
+    id: t.id, kind: t.kind, text: t.text ?? readFileSync(at(t.file!), "utf8"),
+    ...(t.objective ? { objective: t.objective } : {}), ...(t.solution ? { solution: at(t.solution) } : {}),
+  }));
+  return { path: abs, project, ...(suite.base ? { base: suite.base } : {}), ...(suite.objective ? { objective: suite.objective } : {}), tasks, hash: suiteHash(suite, tasks) };
 }
 
 /** Pure: the tasks named in "a,b" (all of them without a filter), in suite order. */
@@ -119,6 +133,9 @@ export type BenchState = {
   tasks: string[]; // in suite order
   variants: string[]; // in experiment order: the first one is the baseline
   fp: Record<string, string>;
+  // how the report reads the runs, as the suite said at the start (absent in older benchmarks)
+  kinds?: Record<string, TaskKind>;
+  lens?: Lens;
   cells: StateCell[];
 };
 
@@ -157,11 +174,11 @@ export type RunNumbers = {
   run: string; status: string; tokens: number; ms: number; rounds: number;
   cost?: number; // USD at API prices; unknown unless every agent session reported one
   topo?: string; steered?: boolean; polluted?: boolean;
+  record?: RunRecord; // from the run's live log, which only this machine has
 };
 
 type E<S extends TelemetryEvent["span"]> = Extract<TelemetryEvent, { span: S }>;
 const of = <S extends TelemetryEvent["span"]>(ev: TelemetryEvent[], s: S) => ev.filter((e): e is E<S> => e.span === s);
-const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 /** Pure: a run's cost in USD. Harnesses report it cumulatively per session (a stage visit, or a swarm agent). */
 function costOf(turns: E<"turn">[]): number | undefined {
@@ -201,30 +218,7 @@ export function runNumbers(ev: TelemetryEvent[], ids: string[]): RunNumbers[] {
 
 // ---------- report ----------
 
-const Z = 1.959964; // 95%
 export const MIN_RUNS = 5;
-
-export type Interval = [low: number, high: number];
-
-/** Pure: the 95% Wilson score interval of a pass rate; [0, 1] without runs. */
-export function wilson(passes: number, n: number): Interval {
-  if (n === 0) return [0, 1];
-  const p = passes / n;
-  const d = 1 + (Z * Z) / n;
-  const center = (p + (Z * Z) / (2 * n)) / d;
-  const half = (Z / d) * Math.sqrt((p * (1 - p)) / n + (Z * Z) / (4 * n * n));
-  // clamped to the observed rate too: rounding must not push 0 or 1 outside
-  return [Math.max(0, Math.min(p, center - half)), Math.min(1, Math.max(p, center + half))];
-}
-
-export function median(xs: number[]): number | undefined {
-  if (!xs.length) return undefined;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
-
-const mean = (xs: number[]) => (xs.length ? total(xs) / xs.length : undefined);
 
 export type VariantReport = {
   variant: string; runs: number; harness_failures: number; passes: number; interval: Interval;
@@ -239,6 +233,8 @@ export type BenchReport = {
   variants: VariantReport[];
   matrix: TaskReport[];
   paired: Paired[];
+  delivery: Delivery[];
+  objective: ObjectiveReport;
   notes: string[];
 };
 
@@ -267,16 +263,22 @@ function pairedOf(matrix: TaskReport[], variant: string, baseline: string): Pair
   };
 }
 
-const optional = <K extends string>(key: K, v: number | undefined) => (v === undefined ? {} : ({ [key]: v } as Record<K, number>));
+/** Pure: a run's metrics; without a live log, only the ones telemetry has. */
+const metricsOf = (r: RunNumbers) =>
+  r.record?.metrics ?? { pass: r.status === "pass" ? 1 : 0, tokens: r.tokens, ms: r.ms, rounds: r.rounds, ...optional("cost_usd", r.cost) };
 
-const overlap = (a: Interval, b: Interval) => a[0] <= b[1] && b[0] <= a[1];
+export type ReportOrder = {
+  variants: string[]; tasks: string[];
+  kinds?: Record<string, TaskKind>; lens?: Lens;
+  id?: string; // the bench id: seeds the bootstrap
+};
 
 /**
  * Pure: the report of a benchmark from its cells and the runs' numbers. `order` gives the variants
- * (the first one is the baseline) and the tasks. Only finished cells count; harness failures are
- * counted apart, and so are runs a person stepped into.
+ * (the first one is the baseline), the tasks, and the lens of the objective section. Only finished
+ * cells count; harness failures are counted apart, and so are runs a person stepped into.
  */
-export function benchReport(cells: StateCell[], runs: RunNumbers[], order: { variants: string[]; tasks: string[] }): BenchReport {
+export function benchReport(cells: StateCell[], runs: RunNumbers[], order: ReportOrder): BenchReport {
   const byId = new Map(runs.map((r) => [r.run, r]));
   const done = cells.filter((c) => c.status === "done");
   const found = done.flatMap((c) => {
@@ -308,6 +310,15 @@ export function benchReport(cells: StateCell[], runs: RunNumbers[], order: { var
   const steered = found.length - valid.length;
   const polluted = valid.filter((c) => c.r.polluted).length;
   const withRuns = variants.filter((v) => v.runs);
+  const lens = order.lens ?? DEFAULT_LENS;
+  const scored: Scored[] = valid.map((c) => ({ task: c.task, variant: c.variant, metrics: metricsOf(c.r) }));
+  const delivered = order.variants.map((variant) =>
+    delivery(variant, valid.filter((c) => c.variant === variant).map((c) => ({
+      kind: order.kinds?.[c.task] ?? "other", passed: c.r.status === "pass", ms: c.r.ms, tokens: c.r.tokens,
+      ...optional("cost", c.r.cost), ...(c.r.record ? { record: c.r.record } : {}),
+    }))),
+  );
+  const unlogged = valid.filter((c) => !c.r.record).length;
   const notes = [
     ...variants.filter((v) => v.runs < MIN_RUNS).map((v) => `too few runs to compare: ${v.variant} has ${v.runs} valid run(s), ${MIN_RUNS} needed`),
     ...(topos.size > 1 ? [`warning: the variants have different topologies (${[...topos].join(", ")}); only the same topology is comparable`] : []),
@@ -315,11 +326,14 @@ export function benchReport(cells: StateCell[], runs: RunNumbers[], order: { var
     ...(steered ? [`${steered} run(s) a person stepped into are not counted`] : []),
     ...(polluted ? [`warning: ${polluted} counted run(s) have a polluted context (see jig report)`] : []),
     ...(missing ? [`${missing} finished run(s) have no result in telemetry`] : []),
+    ...(unlogged ? [`${unlogged} counted run(s) have no live log: their gates, files and check metrics are unknown`] : []),
+    ...(valid.length ? missingMetrics(scored, lens) : []),
   ];
   const cellsWith = (status: CellStatus) => cells.filter((c) => c.status === status).length;
   return {
     cells: { done: cellsWith("done"), pending: cellsWith("pending"), harness_failure: cellsWith("harness_failure") },
-    variants, matrix, paired: others.map((v) => pairedOf(matrix, v, baseline)), notes,
+    variants, matrix, paired: others.map((v) => pairedOf(matrix, v, baseline)),
+    delivery: delivered, objective: objectiveReport(scored, lens, order), notes,
   };
 }
 
@@ -331,6 +345,58 @@ const pad = (rows: string[][]) => {
 };
 const percent = (x: number) => `${Math.round(x * 100)}%`;
 const known = (x: number | undefined, f: (x: number) => string) => (x === undefined ? "-" : f(x));
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+const fixed = (x: number) => x.toFixed(2);
+const value = (x: number) => String(Number(x.toPrecision(4)));
+
+const DELIVERY_ROWS: [string, (d: Delivery) => string][] = [
+  ["passed / runs", (d) => `${d.passed}/${d.runs}`],
+  ["features delivered", (d) => String(d.passed_by_kind.feature)],
+  ["bugs fixed", (d) => String(d.passed_by_kind.bug)],
+  ["lead time (median, passed)", (d) => known(d.lead_time_median_ms, seconds)],
+  ["lead time (p90, passed)", (d) => known(d.lead_time_p90_ms, seconds)],
+  ["passed per agent hour", (d) => known(d.passed_per_agent_hour, fixed)],
+  ["passed per 1M tokens", (d) => known(d.passed_per_mtok, fixed)],
+  ["passed per USD (API prices)", (d) => known(d.passed_per_usd, fixed)],
+  [
+    "change failure rate",
+    ({ change_failure_rate: rate, change_failure_interval: ci, escaped, visible_passed }) =>
+      rate === undefined || !ci ? "-" : `${percent(rate)} (${escaped}/${visible_passed}, ${percent(ci[0])}–${percent(ci[1])})`,
+  ],
+  ["recovery rate", (d) => (d.recovery_rate === undefined ? "-" : `${percent(d.recovery_rate)} (${d.recovered}/${d.failed_gate_runs})`)],
+  ["recovery time (median)", (d) => known(d.recovery_median_ms, seconds)],
+  ["recovery rounds (median)", (d) => known(d.recovery_median_rounds, value)],
+  ["defects (mean)", (d) => known(d.defects_mean, fixed)],
+  ["first time right", (d) => known(d.first_try, percent)],
+];
+
+const renderDelivery = (rows: Delivery[]) => pad([["measure", ...rows.map((d) => d.variant)], ...DELIVERY_ROWS.map(([name, f]) => [name, ...rows.map(f)])]);
+
+/** Pure: the rankings under the objective. */
+function renderObjective(o: ObjectiveReport): string[] {
+  const tasks = o.tasks.flatMap((t) => [
+    `${t.task}${t.objective === o.objective ? "" : `  (objective: ${t.objective})`}${t.all_tied ? "  all variants tie" : ""}`,
+    ...pad([
+      ["rank", "variant", "runs", "score(mean)", "95% interval", "violations", "tie-break medians", ""],
+      ...t.variants.map((v) => [
+        known(v.rank, String), v.variant, String(v.runs), known(v.mean, value),
+        v.interval ? `${value(v.interval[0])}–${value(v.interval[1])}` : "-", known(v.violation_rate, percent),
+        Object.entries(v.tiebreak).map(([name, x]) => `${name}=${value(x)}`).join(" ") || "-", v.tied ? "tied" : "",
+      ]),
+    ]),
+  ]);
+  const overall = pad([["variant", "mean rank", "leads alone"], ...o.overall.map((v) => [v.variant, known(v.mean_rank, fixed), String(v.leads)])]);
+  const p = o.pareto;
+  return [
+    "ranking by task under the objective", ...tasks,
+    "", `overall, over the ${count(o.ranked_tasks, "task")} every variant ran`, ...overall,
+    "",
+    p.front.length
+      ? `Pareto front (${p.metrics.join(", ")}; means over ${count(p.tasks, "task")}): ${p.front.join(", ")}`
+      : "Pareto front: no task under the suite objective has runs of every variant",
+  ];
+}
 
 /** Pure: the report as plain text for a terminal. */
 export function renderBench(r: BenchReport): string {
@@ -352,10 +418,13 @@ export function renderBench(r: BenchReport): string {
     (p) => `  ${p.variant} vs ${p.baseline}: ${p.tasks} task(s): higher ${p.higher}, lower ${p.lower}, equal ${p.equal}; mean difference ${known(p.mean_diff, (d) => `${d > 0 ? "+" : ""}${Math.round(d * 100)} points`)}`,
   );
   return [
+    `objective: ${r.objective.objective}`,
     `cells: ${r.cells.done} done, ${r.cells.pending} pending, ${r.cells.harness_failure} harness failure`,
     "", ...variants,
     "", "passes / runs by task", ...matrix,
     ...(paired.length ? ["", "paired by task (against the baseline)", ...paired] : []),
+    "", "delivery", ...renderDelivery(r.delivery),
+    "", ...renderObjective(r.objective),
     ...(r.notes.length ? ["", ...r.notes] : []),
   ].join("\n");
 }

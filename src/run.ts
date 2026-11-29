@@ -172,6 +172,7 @@ const emitGate = (sink: Sink, ctx: Ctx, live: Live, at: { stage: string; visit: 
   live.emit({
     e: "gate", ...at, round, slot: c.slot, plugin: c.plugin, visibility: c.visibility, status: r.status, findings: r.findings,
     ...(r.status === "fail" || r.status === "error" ? { text: render(c, r) } : {}),
+    ...(Object.keys(r.metrics).length ? { metrics: r.metrics } : {}),
   });
 };
 

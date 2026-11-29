@@ -127,7 +127,8 @@ const made = (variant: string, task: string, outcomes: string, extra: Partial<Ru
   [...outcomes].map((o, i) => {
     const run = `${variant}-${task}-${i}`;
     const cell: StateCell = { variant, task, repeat: i + 1, status: "done", run, failed: [] };
-    const numbers: RunNumbers = { run, status: o === "p" ? "pass" : "fail_hidden", tokens: 100 * (i + 1), ms: 1000, rounds: i + 1, topo: "t1", ...extra };
+    const record = { visible_passed: true, failed_gate: o !== "p", metrics: { pass: o === "p" ? 1 : 0 } };
+    const numbers: RunNumbers = { run, status: o === "p" ? "pass" : "fail_hidden", tokens: 100 * (i + 1), ms: 1000, rounds: i + 1, topo: "t1", record, ...extra };
     return { cell, numbers };
   });
 const report = (xs: ReturnType<typeof made>, tasks: string[], more: StateCell[] = [], variants = ["a", "b"]) =>

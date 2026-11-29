@@ -33,7 +33,7 @@ usage:
   jig report [--run id] [--last n] [--by-variant]
   jig bench <factory.yaml> <experiment> --suite <bench.yaml> [--repeats n] [--tasks a,b] [--seed n] [--max-runs n] [--plan]
   jig bench --resume <bench-id> [--max-runs n]             continue a benchmark
-  jig bench --report <bench-id> [--json]                   pass rates with intervals, paired by task
+  jig bench --report <bench-id> [--json] [--objective f]   pass rates, delivery metrics, ranking by the objective
   jig bench --validate --suite <bench.yaml> <factory.yaml> hidden checks fail before a task and pass with its solution
   jig push [--url u] [--token t] [--dry-run]               opt-in upload of telemetry to a jig-telemetry server
                                                            (env: JIG_TELEMETRY_URL, JIG_TELEMETRY_TOKEN)
@@ -107,6 +107,7 @@ const { values: o, positionals: pos } = parseArgs({
     resume: { type: "string" },
     report: { type: "string" },
     validate: { type: "boolean", default: false },
+    objective: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -326,8 +327,9 @@ const integer = (name: string, v: string, min: number) => (/^\d+$/.test(v) && Nu
 async function bench() {
   const suite = () => o.suite ?? fail("missing --suite <bench.yaml>");
   const maxRuns = o["max-runs"] === undefined ? undefined : integer("max-runs", o["max-runs"], 1);
-  const print = (id: string) => console.log(`\nbench ${id}\n${renderBench(reportOf(id))}`);
-  if (o.report !== undefined) return o.json ? console.log(JSON.stringify(reportOf(o.report), null, 2)) : print(o.report);
+  const print = (id: string, objective?: string) => console.log(`\nbench ${id}\n${renderBench(reportOf(id, objective))}`);
+  if (o.objective !== undefined && o.report === undefined) fail("--objective re-reads a benchmark: use it with --report <bench-id> (a suite file holds its own objective:)");
+  if (o.report !== undefined) return o.json ? console.log(JSON.stringify(reportOf(o.report, o.objective), null, 2)) : print(o.report, o.objective);
   if (o.validate) process.exit(validateSuite({ factory: factoryArg(), suite: suite(), variant: o.variant, tasks: o.tasks }) ? 0 : 1);
   const input = () => ({
     factory: factoryArg(), experiment: pos[2] ?? fail("missing <experiment>"), suite: suite(), tasks: o.tasks,

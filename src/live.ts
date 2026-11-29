@@ -34,7 +34,7 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "upstream"; src: "proxy"; stage: string; visit: number; server: string; status: string; tools_exposed: number; tools_total: number; ms: number }
   | { e: "agent"; stage: string; visit: number; update: any }
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
-  | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; status: string; findings: number; text?: string }
+  | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; status: string; findings: number; text?: string; metrics?: Record<string, number> }
   | { e: "permission"; stage: string; visit: number; key: string; allow: boolean; subject?: string }
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }

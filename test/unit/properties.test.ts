@@ -7,6 +7,8 @@ import { resolveFactory, topology } from "../../src/config.ts";
 import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
 import { fingerprint } from "../../src/run.ts";
 import { type LiveEvent, parseInput } from "../../src/live.ts";
+import { bootstrap, mean } from "../../src/numbers.ts";
+import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/objective.ts";
 import { decide, globToRegex, segments } from "../../src/permissions.ts";
 import { junitFailures } from "../../src/plugins.ts";
 import { containerMounts, dockerArgs } from "../../src/runner.ts";
@@ -378,6 +380,59 @@ describe("wilson interval", () => {
   test("more runs at the same rate give a narrower interval", () => {
     const width = ([lo, hi]: [number, number]) => hi - lo;
     fc.assert(fc.property(counts, fc.integer({ min: 2, max: 20 }), ([passes, n], k) => width(wilson(passes * k, n * k)) < width(wilson(passes, n))));
+  });
+});
+
+describe("objectives", () => {
+  const goal = fc.constantFrom("max" as const, "min" as const);
+  const small = fc.integer({ min: 0, max: 4 });
+  const metrics = fc.record({ pass: fc.integer({ min: 0, max: 1 }), ms: small, tokens: small }, { requiredKeys: [] });
+  const objective = fc
+    .record({ goal, worst: small, max: fc.option(small), tiebreak: goal })
+    .map(({ goal, worst, max, tiebreak }) =>
+      Objective.parse({ metric: "ms", goal, worst, constraints: max === null ? {} : { tokens: { max } }, tiebreak: [{ metric: "tokens", goal: tiebreak }] }),
+    );
+
+  test("the score is always the metric's value or worst", () => {
+    fc.assert(fc.property(objective, metrics, (o, m) => scoreOf(o, m) === (violates(o, m) || m.ms === undefined ? o.worst : m.ms)));
+  });
+  test("mean ranks over k variants sum to k(k+1)/2 per task", () => {
+    const input = fc.integer({ min: 1, max: 5 }).chain((k) => {
+      const variants = Array.from({ length: k }, (_, i) => `v${i}`);
+      return fc.tuple(fc.constant(variants), fc.tuple(...variants.map(() => fc.array(metrics, { minLength: 1, maxLength: 4 }))));
+    });
+    fc.assert(
+      fc.property(objective, input, (o, [variants, perVariant]) => {
+        const runs = variants.flatMap((variant, i) => perVariant[i].map((m) => ({ task: "t", variant, metrics: m })));
+        const r = objectiveReport(runs, { objective: o, tasks: {} }, { variants, tasks: ["t"] });
+        const sum = r.overall.reduce((a, v) => a + v.mean_rank!, 0);
+        return Math.abs(sum - (variants.length * (variants.length + 1)) / 2) < 1e-9;
+      }),
+      { numRuns: 30 },
+    );
+  });
+  test("the Pareto front is never empty for a non-empty input, and no member is dominated", () => {
+    const points = fc.array(fc.record({ score: small, tiebreak: fc.option(small, { nil: undefined }) }), { minLength: 1, maxLength: 8 });
+    fc.assert(
+      fc.property(points, goal, goal, (xs, first, second) => {
+        const named = xs.map((p, i) => ({ variant: `v${i}`, ...p }));
+        const front = paretoFront(named, [first, second]);
+        const atLeast = (g: "max" | "min", a?: number, b?: number) => compare(g, a, b) <= 0;
+        const dominated = (p: (typeof named)[number]) =>
+          named.some((q) => atLeast(first, q.score, p.score) && atLeast(second, q.tiebreak, p.tiebreak) && (compare(first, q.score, p.score) < 0 || compare(second, q.tiebreak, p.tiebreak) < 0));
+        return front.length > 0 && named.every((p) => front.includes(p.variant) !== dominated(p));
+      }),
+    );
+  });
+  test("the bootstrap interval contains the mean and stays within the values", () => {
+    fc.assert(
+      fc.property(fc.array(fc.double({ min: -1000, max: 1000, noNaN: true }), { minLength: 1, maxLength: 20 }), fc.nat(), (xs, seed) => {
+        const [low, high] = bootstrap(xs, seed, 100)!;
+        const m = mean(xs)!;
+        return low <= m && m <= high && low >= Math.min(...xs) - 1e-9 && high <= Math.max(...xs) + 1e-9;
+      }),
+      { numRuns: 50 },
+    );
   });
 });
 

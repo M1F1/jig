@@ -1,0 +1,162 @@
+// The final metrics of a run (a flat map name → number), reduced from its live events, and the
+// DORA-style delivery numbers over many runs (docs/specs/objectives.md). Pure.
+import type { LiveEvent } from "./live.ts";
+import { type Interval, mean, median, optional, quantile, total, wilson } from "./numbers.ts";
+import { artifacts, statsOf, totals } from "./stats.ts";
+
+export type Metrics = Record<string, number>;
+
+/** The metrics every run can have; a check's metrics are named `<slot>.<name>` beside them. */
+export const BUILT_IN_METRICS = [
+  "pass", "tokens", "cost_usd", "ms", "rounds", "files", "lines", "tool_calls", "steers",
+  "escaped", "recovery_ms", "recovery_rounds", "defects", "first_try",
+] as const;
+
+/** A run's metrics, and what the delivery rates are counted over. */
+export type RunRecord = {
+  metrics: Metrics;
+  visible_passed: boolean; // gates ran, and every visible one passed the last time it ran
+  failed_gate: boolean; // some gate failed in some round
+};
+
+type Gate = Extract<LiveEvent, { e: "gate" }>;
+type End = Extract<LiveEvent, { e: "stage.end" }>;
+
+const gatesOf = (events: LiveEvent[]) => events.filter((e): e is Gate => e.e === "gate");
+const endsOf = (events: LiveEvent[]) => events.filter((e): e is End => e.e === "stage.end");
+const bad = (g: Gate) => g.status === "fail" || g.status === "error";
+
+/** Pure: the last event of every key. */
+const lastBy = <T>(xs: T[], key: (x: T) => string) => [...new Map(xs.map((x) => [key(x), x])).values()];
+
+/** Pure: USD at API prices; unknown unless every stage whose agent took a turn reported a cost. */
+function costOf(events: LiveEvent[]): number | undefined {
+  const agents = statsOf(events).stages.filter((s) => s.turns > 0);
+  return agents.length && agents.every((s) => s.cost !== undefined) ? total(agents.map((s) => s.cost!)) : undefined;
+}
+
+/**
+ * Pure: from the first failed gate to the end of its stage's first passing visit: the time, and the
+ * rounds after the failed one. Nothing when no gate failed or that stage never passed.
+ */
+function recoveryOf(events: LiveEvent[]): Metrics {
+  const at = events.findIndex((e) => e.e === "gate" && bad(e));
+  if (at < 0) return {};
+  const failed = events[at] as Gate;
+  const ends = endsOf(events.slice(at + 1));
+  const passed = ends.findIndex((e) => e.stage === failed.stage && e.status === "pass");
+  if (passed < 0) return {};
+  const own = ends.findIndex((e) => e.stage === failed.stage && e.visit === failed.visit);
+  // the rest of the failing visit, then every stage until the one that passed
+  const rest = own < 0 ? 0 : Math.max(0, ends[own].rounds - failed.round);
+  const rounds = rest + total(ends.slice(own + 1, passed + 1).map((e) => e.rounds));
+  const ts = ends[passed].ts;
+  return { recovery_rounds: rounds, ...optional("recovery_ms", ts === undefined || failed.ts === undefined ? undefined : ts - failed.ts) };
+}
+
+/** Pure: a finished run's metrics from its live events; nothing for a run that has not ended. */
+export function runRecord(events: LiveEvent[]): RunRecord | undefined {
+  const end = events.find((e): e is Extract<LiveEvent, { e: "run.end" }> => e.e === "run.end");
+  if (!end) return undefined;
+  const stats = statsOf(events);
+  const gates = gatesOf(events);
+  // a swarm's own row holds the merged diff: its agents' rows (`stage/subtask`) would count it twice
+  const top = endsOf(events).filter((e) => !e.stage.includes("/"));
+  const final = lastBy(gates, (g) => `${g.stage} ${g.slot}`);
+  const lastRuns = lastBy(gates, (g) => g.slot); // a check's metrics are those of its last run
+  const visiblePassed = gates.length > 0 && final.every((g) => g.visibility === "hidden" || !bad(g));
+  const failedGate = gates.some(bad);
+  const pass = end.status === "pass";
+  const defects = lastRuns.flatMap((g) => {
+    const { tests_total: all, tests_passed: ok } = g.metrics ?? {};
+    return g.visibility === "hidden" && all !== undefined && ok !== undefined ? [Math.max(0, all - ok)] : [];
+  });
+  const checks = lastRuns.flatMap((g) => Object.entries(g.metrics ?? {}).map(([name, v]) => [`${g.slot}.${name}`, v] as const));
+  return {
+    visible_passed: visiblePassed,
+    failed_gate: failedGate,
+    metrics: {
+      ...Object.fromEntries(checks),
+      pass: pass ? 1 : 0,
+      tokens: end.tokens,
+      ...optional("cost_usd", costOf(events)),
+      ms: end.ms,
+      rounds: total(endsOf(events).map((e) => e.rounds)), // a swarm's own live row has none
+      files: artifacts(stats).length,
+      lines: total(top.map((e) => e.added + e.deleted)),
+      tool_calls: totals(stats).calls,
+      steers: events.filter((e) => e.e === "steer" && e.from === undefined).length,
+      escaped: visiblePassed && final.some((g) => g.visibility === "hidden" && g.status === "fail") ? 1 : 0,
+      ...recoveryOf(events),
+      ...optional("defects", defects.length ? total(defects) : undefined),
+      first_try: pass && !failedGate ? 1 : 0,
+    },
+  };
+}
+
+// ---------- delivery ----------
+
+export const TASK_KINDS = ["feature", "bug", "refactor", "other"] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+
+/** One counted run, as the delivery numbers see it. Without a record its gates are unknown. */
+export type DeliveryRun = { kind: TaskKind; passed: boolean; ms: number; tokens: number; cost?: number; record?: RunRecord };
+
+export type Delivery = {
+  variant: string;
+  runs: number;
+  passed: number;
+  passed_by_kind: Record<TaskKind, number>; // features delivered, bugs fixed, ...
+  lead_time_median_ms?: number; // of the runs that passed
+  lead_time_p90_ms?: number;
+  passed_per_agent_hour?: number;
+  passed_per_mtok?: number;
+  passed_per_usd?: number; // when every run's cost is known
+  visible_passed: number; // runs whose visible gates passed
+  escaped: number; // of those, the ones a hidden check failed
+  change_failure_rate?: number;
+  change_failure_interval?: Interval;
+  failed_gate_runs: number;
+  recovered: number; // runs that passed after a failed gate
+  recovery_rate?: number;
+  recovery_median_ms?: number;
+  recovery_median_rounds?: number;
+  defects_mean?: number;
+  first_try?: number;
+};
+
+const per = (n: number, d: number) => (d > 0 ? n / d : undefined);
+
+/** Pure: speed, throughput and stability of one variant over its counted runs. */
+export function delivery(variant: string, runs: DeliveryRun[]): Delivery {
+  const passed = runs.filter((r) => r.passed);
+  const records = runs.flatMap((r) => (r.record ? [r.record] : []));
+  const values = (name: string) => records.flatMap((r) => (r.metrics[name] === undefined ? [] : [r.metrics[name]]));
+  const lead = passed.map((r) => r.ms);
+  const costs = runs.flatMap((r) => (r.cost === undefined ? [] : [r.cost]));
+  const visible = records.filter((r) => r.visible_passed);
+  const escaped = visible.filter((r) => r.metrics.escaped === 1).length;
+  const failed = records.filter((r) => r.failed_gate);
+  const recovered = failed.filter((r) => r.metrics.pass === 1).length;
+  return {
+    variant,
+    runs: runs.length,
+    passed: passed.length,
+    passed_by_kind: Object.fromEntries(TASK_KINDS.map((k) => [k, passed.filter((r) => r.kind === k).length])) as Record<TaskKind, number>,
+    ...optional("lead_time_median_ms", median(lead)),
+    ...optional("lead_time_p90_ms", quantile(lead, 0.9)),
+    ...optional("passed_per_agent_hour", per(passed.length, total(runs.map((r) => r.ms)) / 3_600_000)),
+    ...optional("passed_per_mtok", per(passed.length, total(runs.map((r) => r.tokens)) / 1_000_000)),
+    ...optional("passed_per_usd", costs.length === runs.length ? per(passed.length, total(costs)) : undefined),
+    visible_passed: visible.length,
+    escaped,
+    ...(visible.length ? { change_failure_rate: escaped / visible.length, change_failure_interval: wilson(escaped, visible.length) } : {}),
+    failed_gate_runs: failed.length,
+    recovered,
+    ...optional("recovery_rate", per(recovered, failed.length)),
+    ...optional("recovery_median_ms", median(values("recovery_ms"))),
+    ...optional("recovery_median_rounds", median(values("recovery_rounds"))),
+    ...optional("defects_mean", mean(values("defects"))),
+    ...optional("first_try", mean(values("first_try"))),
+  };
+}

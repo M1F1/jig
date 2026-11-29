@@ -1,6 +1,23 @@
 # Spec: run metrics and objectives (what a benchmark optimizes)
 
-Status: proposed. It builds on `docs/specs/bench.md`, which must be implemented first.
+Status: implemented.
+
+Where the build differs from the text below, or settles what it leaves open:
+- The code is in `src/metrics.ts` (a run's metrics, delivery), `src/objective.ts` (the objective and its report) and `src/numbers.ts` (`wilson`, `median`, quantiles, the bootstrap; `bench.ts` re-exports `wilson` and `median`).
+- `cost_usd` is missing unless **every** stage whose agent took a turn reported a cost (not only when none did), as in the bench report: a partial sum would make a variant look cheap.
+- `files` counts distinct paths over all stages (as `jig stats` does, swarm agents included, merged or not); `lines` sums the stages' diffs, a swarm by its merged diff only.
+- A gate failed when its status is `fail` or `error`. Warn and shadow checks count like blocking ones in `first_try`, recovery and "every visible gate passed" (the live `gate` event has no role). Visible gates passed when at least one gate ran and the last run of every visible gate in each stage did not fail.
+- `escaped` needs a hidden check with status `fail`; one that could not run is not evidence of a defect.
+- The stage that recovers is the one whose gate failed first. `recovery_rounds` counts the rounds after the failed one, those of other stages in between included.
+- `defects` sums over every hidden check that reports `tests_total` and `tests_passed`, from its last run. Skipped test cases count as passed. The JUnit counts replace printed metrics of the same name.
+- A run lacking a constrained metric breaks the constraint.
+- An agent hour is an hour of run wall time (parallel swarm agents are not added up). Tasks passed per USD needs every counted run's cost.
+- Unknown metric names without a slot are rejected (a typo like `cost`). A check metric no counted run has gets a warning in the notes.
+- Mean ranks, and the leads, are over the tasks every variant ran. "Leads alone" is rank 1 shared with nobody, after the tie-breaks.
+- The Pareto front uses the tasks under the suite objective that every variant ran, each with the same weight. Without a tie-break it is over the score alone.
+- The state of a benchmark keeps the objectives and task kinds from its start; editing them in the suite later does not change its report (`--objective` does), and does not block `--resume`. Benchmarks started earlier are read with the default objective, all tasks of kind `other`.
+- An `--objective` file replaces the whole lens, the suite's per-task objectives included, and may name only tasks of the benchmark.
+- A counted run without a live log keeps `pass`, `tokens`, `ms`, `rounds` and `cost_usd` from telemetry, with a note.
 
 ## Why
 

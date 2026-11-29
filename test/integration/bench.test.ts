@@ -128,6 +128,43 @@ describe("jig bench with the scripted agent", () => {
   }, 60_000);
 });
 
+describe("jig bench under an objective", () => {
+  test("a metric a hidden check prints is reported, and --report --objective re-ranks without new runs", async () => {
+    const f = fixture();
+    const hidden = { plugin: "command", visibility: "hidden", params: { cmd: ["printf", "JIG_METRIC quality 0.75\\n"] } };
+    write(f.dir, {
+      "factory.yaml": stringify({
+        version: 1,
+        slots: { verification: { acceptance: hidden } },
+        workflow: { implement: { harness: "fake", prompt: "{task}", allow_kinds: ["read", "edit"], gate: ["verification.acceptance"] } },
+        experiments: { ab: { variants: { a: {}, b: { "workflow.implement.options": { model: "fake-large" } } } } },
+      }),
+      "bench.yaml": stringify({
+        version: 1, project: "project", objective: { metric: "verification.acceptance.quality", goal: "max", worst: 0 },
+        tasks: [{ id: "inv-1", kind: "bug", text: "first task" }],
+      }),
+    });
+    const { id } = await start(f, quiet().say);
+
+    const r = reportOf(id);
+    expect(r.objective.objective).toBe("max verification.acceptance.quality (worst 0)");
+    expect(r.objective.tasks[0].variants.map((v) => [v.runs, v.mean])).toEqual([[1, 0.75], [1, 0.75]]);
+    expect(r.delivery.map((d) => [d.passed_by_kind.bug, d.visible_passed, d.escaped, d.first_try])).toEqual([[1, 1, 0, 1], [1, 1, 0, 1]]);
+    expect(r.notes.join()).not.toContain("no live log");
+
+    const runsBefore = readEvents(TELEMETRY).length;
+    write(f.dir, { "objective.yaml": stringify({ objective: { metric: "verification.acceptance.quality", goal: "min", worst: 1, constraints: { files: { min: 100 } } } }) });
+    const again = reportOf(id, join(f.dir, "objective.yaml"));
+    expect(again.objective.tasks[0].variants.map((v) => [v.mean, v.violation_rate])).toEqual([[1, 1], [1, 1]]);
+    expect(readEvents(TELEMETRY)).toHaveLength(runsBefore);
+
+    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "bench", ...args], { env: process.env });
+    expect(cli("--report", id, "--objective", join(f.dir, "objective.yaml")).stdout.toString()).toContain("objective: min verification.acceptance.quality (worst 1) s.t. files ≥ 100");
+    write(f.dir, { "bad.yaml": stringify({ objective: { metric: "ms", goal: "min" } }) });
+    expect(cli("--report", id, "--objective", join(f.dir, "bad.yaml")).stderr.toString()).toContain("needs worst");
+  }, 60_000);
+});
+
 describe("jig bench --validate", () => {
   /** The hidden check wants `done.txt`; the solution adds it. */
   function validation() {

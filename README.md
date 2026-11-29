@@ -150,7 +150,7 @@ Each stage works in a fresh git worktree, which has no `node_modules` or `.venv`
 
 ## Benchmarks
 
-`jig experiment` runs the variants on one task, and one task says little. `jig bench` runs every variant on the same suite of tasks, each with its own hidden acceptance check, and reports pass rates with intervals.
+`jig experiment` runs the variants on one task, and one task says little. `jig bench` runs every variant on the same suite of tasks, each with its own hidden acceptance check, and reports pass rates with intervals, delivery metrics, and a ranking by the suite's objective.
 
 ### The suite file
 
@@ -162,7 +162,10 @@ tasks:
   - id: inv-1                  # the task id in telemetry; [a-z0-9][a-z0-9._-]*, at most 96 characters
     file: tasks/inv-1.md       # the task text (or `text:` inline), relative to this file
     solution: solutions/inv-1.patch   # optional, for --validate only; never shown to an agent
+    kind: bug                  # optional: feature, bug, refactor or other (default)
 ```
+
+A suite, and any single task, can also declare an [objective](#objectives).
 
 ### Hidden checks per task
 
@@ -183,7 +186,7 @@ jig bench --validate --suite bench.yaml factory.yaml              # check the in
 jig bench factory.yaml models --suite bench.yaml --plan           # the order of the runs, and their count
 jig bench factory.yaml models --suite bench.yaml --repeats 3      # also: --tasks a,b  --seed n  --max-runs n
 jig bench --resume b-... --max-runs 10                            # continue where it stopped
-jig bench --report b-... [--json]
+jig bench --report b-... [--json] [--objective other.yaml]
 ```
 
 - `--validate` takes each task in a temporary worktree at `base`. The hidden checks must **fail** there. With the task's `solution` applied, every check of the last stage's gate and every hidden check must **pass**. It prints one line per task and exits with 1 on any problem. Run it before spending tokens: a check that cannot run, or whose files are missing, can look like a failure at base, and only the solution shows the difference.
@@ -198,6 +201,71 @@ jig bench --report b-... [--json]
 - **Task × variant:** passes / runs. A task `separates` the variants when their pass rates differ. One that is `all pass` or `all fail` says nothing about them (`same`: equal partial rates; `incomplete`: a variant has no run yet).
 - **Paired by task**, against the experiment's first variant: on how many tasks the pass rate is higher, lower or equal, and the mean per-task difference.
 - **Notes:** `too few runs to compare` (under 5 valid runs), different topologies, and `intervals overlap: no clear difference`. Runs a person stepped into are not counted; runs with a polluted context are counted and flagged.
+- **Delivery** and the **objective** ranking: see below.
+
+### Metrics
+
+Every run has a flat map of metrics, built on this machine from its live log.
+
+| metric | meaning |
+|---|---|
+| `pass` | 1 if the run passed, else 0 |
+| `tokens`, `ms` | total tokens, wall time |
+| `cost_usd` | estimated cost at API prices; missing unless every stage whose agent took a turn reported one |
+| `rounds`, `tool_calls` | rounds summed over stages, the agents' tool calls |
+| `files`, `lines` | distinct files changed; lines added plus deleted, summed over stages |
+| `steers` | messages from a person (such a run is not counted in a benchmark) |
+| `escaped` | 1 when every visible gate passed but a hidden check failed |
+| `recovery_ms`, `recovery_rounds` | from the first failed gate to the end of that stage's passing visit; missing when no gate failed or it never passed |
+| `defects` | failed tests of the hidden checks that report test counts |
+| `first_try` | 1 when the run passed with no failed gate in any round |
+| `<group>.<slot>.<name>` | a check's metric, from its last run, for example `verification.acceptance.tests_frac` |
+
+*Visible* gates are all gates except the hidden ones. Checks report their metrics in two ways:
+- Plugins with a JUnit report (`bun-test`, `pytest`) give `tests_total`, `tests_passed` and `tests_frac` (0 without tests).
+- Any check can print `JIG_METRIC <name> <number>` on stdout, one per line (`<name>`: `[a-z][a-z0-9_]*`; the number finite). Such lines are not findings. A `command` check can report a benchmark time or a bundle size this way. Code the check runs can print them too, so measure with a check the agent cannot change.
+
+### Delivery (DORA-style)
+
+The hidden checks play the part of production: what the agent did not see and still has to survive. Per variant, over its counted runs:
+- **Speed and throughput:** lead time (median and p90 `ms` of the runs that passed); tasks passed per agent hour (hours of run wall time), per 1M tokens, and per USD (when every run's cost is known); features delivered and bugs fixed (passes by task `kind`).
+- **Stability:** change failure rate (`escaped` over the runs whose visible gates passed, with a Wilson interval); recovery rate (runs that passed after a failed gate / runs with a failed gate), median recovery time and rounds; mean defects; first time right.
+
+### Objectives
+
+The pass rate is not always the goal. An objective says what to maximize or minimize, under which constraints, with which tie-breaks. It goes in the suite file, for the whole suite or, replacing it, for one task:
+
+```yaml
+objective:
+  metric: verification.acceptance.tests_frac   # the primary metric
+  goal: max                                     # max | min
+  worst: 0                                      # the score of a run that breaks a constraint or lacks the metric
+  constraints:                                  # per run; all must hold
+    pass: {min: 1}
+    cost_usd: {max: 1.5}
+  tiebreak: [{metric: cost_usd, goal: min}, {metric: ms, goal: min}]
+```
+
+- Without one it is `{metric: pass, goal: max}`. `worst` is required, except for `max` of `pass` or of a `*_frac` metric (then 0). For `min` goals set it, for example `worst: 900000` for `ms`.
+- A run's **score** is the primary metric, or `worst` when it breaks a constraint or lacks it (a constrained metric it lacks counts as broken). Failures count against a variant instead of disappearing; harness failures stay excluded.
+- **Per task:** the mean score with a 95% interval (Wilson for `pass`, otherwise a bootstrap seeded from the bench id), the constraint violation rate and the tie-break medians. Variants whose interval overlaps the leader's are `tied`, and the tie-breaks order them.
+- **Overall:** each variant's mean rank over the tasks every variant ran (1 is best; equals share the average), and on how many it leads alone. Scores are never averaged across tasks with different objectives.
+- **Pareto front:** over the mean score and the first tie-break metric on the tasks under the suite's objective: the variants no other is at least as good as on both and better on one.
+
+An objective only reads recorded metrics, so a finished benchmark can be re-read under another one without spending a token:
+
+```yaml
+# speed.yaml: the fastest variant that gets it done
+objective: {metric: ms, goal: min, worst: 900000, constraints: {pass: {min: 1}}}
+tasks:                                       # optional, per task
+  inv-1: {objective: {metric: pass, goal: max}}
+```
+
+```sh
+jig bench --report b-... --objective speed.yaml
+```
+
+The report keeps the suite's objective and task kinds as they were when the benchmark started. Check metrics and the delivery stability numbers come from the runs' live logs in `$JIG_HOME/runs/`; a run without one keeps only `pass`, `tokens`, `ms`, `rounds` and `cost_usd`.
 
 ## Swarms: an orchestrator and agents in parallel
 

@@ -33,6 +33,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
 - Additive v1 change: `run.start` gained `task_id`, and `steer` gained `from` (a team message, not a person's).
 - Additive v1 change: the event `message` (agents of a swarm talking to each other). Readers must ignore it if they do not know it.
 - Additive v1 change: `stage.start` gained the optional `model` and `model_name`. Without them (a harness with no `model` option, or a stage with no agent) the model is unknown.
+- Additive v1 change: `gate` gained the optional `metrics` (a map of name to number): what the check measured, from its `JIG_METRIC` lines and, with a JUnit report, `tests_total`, `tests_passed` and `tests_frac`. Absent when the check measured nothing.
 
 ## Events
 
@@ -53,7 +54,7 @@ Common fields:
 | `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it) | an agent turn ended |
 | `tool` | `src: "proxy"`, `stage`, `visit`, `server`, `tool`, `status`, `ms`, `bytes`, `findings?`, `calls`, `budget?`, `args?`, `summary?` | the agent called a tool through jig's MCP proxy. `server: "check"` means a check exposed as a tool |
 | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
-| `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `status`, `findings`, `text?` (the feedback, on failure) | a check ran |
+| `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `status`, `findings`, `text?` (the feedback, on failure), `metrics?` (name to number) | a check ran |
 | `permission` | `stage`, `visit`, `key`, `allow`, `subject?` (command or path) | the stage's rules decided a permission request |
 | `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer`, `from?` | a message reached the run: a person's, or with `from` a team message delivered from that agent (the `message` event is the one to count) |
 | `waiting` | `stage`, `for`: `message`, `approval` or `reason`, `question?`, `diff?: [{path, oldText, newText, added, deleted}]` | jig waits for a person |

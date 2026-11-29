@@ -13,7 +13,7 @@ const check = (over: Partial<Check> = {}): Check => ({
   slot: "deterministic.types", plugin: "tsc", role: "block", visibility: "gate", renderer: "top_n",
   cmd: [], env: {}, output: { format: "tsc" }, timeout_ms: 1000, pluginDir: "", params: {}, requires: [], ...over,
 });
-const res = (status: CheckResult["status"], findings = 0): CheckResult => ({ status, findings, ms: 1, lines: ["x"], output: "x" });
+const res = (status: CheckResult["status"], findings = 0): CheckResult => ({ status, findings, ms: 1, lines: ["x"], output: "x", metrics: {} });
 
 describe("config", () => {
   test("demo factory parses and variants override by dotted path", () => {
