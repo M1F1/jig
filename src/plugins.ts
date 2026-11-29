@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { type Factory, type SlotRef, slotRef } from "./config.ts";
+import { JUDGE, JudgeParams, judgeSlotProblems } from "./judge.ts";
 import { JIG_ROOT, binDirs, expand, expandArgs, satisfies, sha, which } from "./util.ts";
 
 export const Manifest = z
@@ -86,6 +87,8 @@ export type Check = {
   pluginHash?: string; // at load time; a check whose plugin changed since then does not run
   params: Record<string, unknown>;
   requires: Manifest["requires"];
+  /** The built-in `judge` kind: it needs a session, not a command (judge-run.ts). */
+  judge?: { params: JudgeParams; rubric: string }; // rubric: its absolute path
 };
 
 /** The task id slot params get outside a run (`jig check`, `jig plan`). */
@@ -98,6 +101,16 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
       slot: slotPath, plugin: "identity", role: ref.role ?? "block", visibility: ref.visibility ?? "gate",
       renderer: "summary", cmd: [], env: {}, output: { format: "exit-code" }, timeout_ms: 0, pluginDir: "", params: {}, requires: [],
     };
+  if (ref.plugin === JUDGE) {
+    const problems = judgeSlotProblems(slotPath, ref);
+    if (problems.length) throw new Error(problems.join("; "));
+    const params = JudgeParams.parse(ref.params);
+    const rubric = resolve(factoryDir, params.rubric.replaceAll("{factory_dir}", () => factoryDir).replaceAll("{task_id}", () => taskId));
+    return {
+      slot: slotPath, plugin: JUDGE, role: ref.role ?? "shadow", visibility: ref.visibility ?? "hidden", renderer: ref.renderer ?? "top_n",
+      cmd: [], env: {}, output: { format: "exit-code" }, timeout_ms: params.timeout_s * 1000, pluginDir: "", params: ref.params, requires: [], judge: { params, rubric },
+    };
+  }
   const p = plugins.get(ref.plugin);
   if (!p) throw new Error(`slot ${slotPath}: plugin ${ref.plugin} not found`);
   const m = p.manifest;
@@ -195,6 +208,7 @@ const noVerdict = (status: "error" | "identity", ms: number, output: string): Ch
 
 export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): CheckResult {
   if (c.plugin === "identity") return noVerdict("identity", 0, "");
+  if (c.judge) return noVerdict("error", 0, `${c.slot}: a judge runs only inside a run`);
   // the gate's own code must not change under it (an agent can reach a plugin's files)
   if (c.pluginHash && c.pluginDir && pluginHash(c.pluginDir) !== c.pluginHash)
     return noVerdict("error", 0, `plugin ${c.plugin} changed during the run (${c.pluginDir})`);

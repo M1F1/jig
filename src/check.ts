@@ -7,10 +7,11 @@ import { join, resolve } from "node:path";
 import { type Billing, type Loaded, type Runner, type Stage, billingFor, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
 import { agentStage } from "./swarm.ts";
 import { HARNESSES } from "./harness.ts";
-import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
+import { parseRubric } from "./judge.ts";
+import { type Check, type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
 import { type Upstream, resolveSecret } from "./proxy.ts";
 import { runnerFor } from "./runner.ts";
-import { type StageChecks, openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
+import { type StageChecks, judgeStage, openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { readEvents } from "./telemetry.ts";
 import { JIG_ROOT, binDirs, satisfies, which } from "./util.ts";
 
@@ -85,7 +86,7 @@ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, 
 }
 
 /** Live checks, zero tokens: initialize + session/new with the hermetic profile and the composed proxy. */
-async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[], runner: NonNullable<Runner>, billing: Billing): Promise<Finding[]> {
+async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[], runner: NonNullable<Runner>, billing: Billing, criteria?: string[]): Promise<Finding[]> {
   const f = finding(id);
   const { id: hid, pin } = parseHarness(stage.harness);
   const tmp = mkdtempSync(join(tmpdir(), "jig-check-"));
@@ -94,8 +95,10 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
   const tel = join(tmp, "telemetry.jsonl");
   const report = join(tmp, "proxy-report.json");
   try {
-    const ctx = { run: "check", variant: "check", fp: "check", task: "check", stage: id, harness: hid };
-    const s = await openSession({ stage, runner, billing, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
+    // the proxy's records must pass the telemetry schema: a stage id there has no slash (a role, a judge)
+    const ctx = { run: "check", variant: "check", fp: "check", task: "check", stage: id.replace(/[^A-Za-z0-9_.:@+-]/g, ".").slice(0, 96), harness: hid };
+    const judge = criteria && { criteria, out: join(tmp, "score.json") }; // a judge session's one tool
+    const s = await openSession({ stage, runner, billing, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false, judge });
     // most harnesses connect to MCP and list tools during session/new; some only connect (tools come at the first prompt)
     const lazy = s.adapter.listsToolsAtSessionNew === false;
     const ready = () => (lazy ? readEvents(tel).some((e) => e.span === "harness_connected") && (ups.length === 0 || existsSync(report)) : readEvents(tel).some((e) => e.span === "tools_listed"));
@@ -117,7 +120,7 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
       }),
       f("proxy: harness connected", ev.some((e) => e.span === "harness_connected")),
       lazy
-        ? f("proxy: tools listed by harness", true, `deferred: ${s.adapter.id} lists tools on the first prompt; ${proxyToolNames(checks, ups).length} tool(s) will be exposed`)
+        ? f("proxy: tools listed by harness", true, `deferred: ${s.adapter.id} lists tools on the first prompt; ${proxyToolNames(checks, ups, undefined, judge).length} tool(s) will be exposed`)
         : f("proxy: tools listed by harness", !!listed, listed?.span === "tools_listed" ? `${listed.tools_exposed} tool(s)` : "harness did not list tools"),
       ...upstreamReport.map((r) => f(`mcp ${r.server} upstream`, r.ok, r.error ?? (r.missing.length ? `missing tools: ${r.missing.join(", ")}` : ""))),
     ];
@@ -131,6 +134,26 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
 // the mode the adapter will set at run time, if any (pure: plan() has no side effects)
 const hidMode = (hid: string, stage: Stage) => HARNESSES[hid]?.plan("/nonexistent", stage, []).launch.modeId;
 
+/** A judge check: its rubric, and its harness and options checked as a stage's. */
+async function judgeFindings(l: Loaded, id: string, judged: Stage, c: Check, plugins: Map<string, Plugin>, dirs: string[], live: boolean): Promise<Finding[]> {
+  const { params, rubric } = c.judge!;
+  const at = `${id}/judge:${c.slot}`;
+  const read = attempt(() => parseRubric(readFileSync(rubric, "utf8")));
+  const criteria = read.ok ? read.value.rubric?.criteria.map((x) => x.name) : undefined;
+  const problem = read.ok ? read.value.problems.join("; ") : "not found or not readable";
+  const stage = judgeStage(params, { runner: runnerFor(l.cfg, judged) });
+  const st = staticChecks(l, at, stage, plugins, dirs);
+  const opened = live && st.live && criteria ? await liveChecks(at, stage, st.live.checks, st.live.ups, dirs, st.live.runner, params.billing, criteria) : [];
+  return [finding(at)(`rubric ${rubric}`, !!criteria, criteria ? `${criteria.length} criteria` : problem), ...st.findings, ...opened];
+}
+
+/** The judges a stage gates on, one after another (live checks start agent processes). */
+function judgesOf(l: Loaded, id: string, stage: Stage, plugins: Map<string, Plugin>, dirs: string[], live: boolean): Promise<Finding[]> {
+  const checks = attempt(() => stageChecks(l.cfg, plugins, stage, l.dir));
+  const judges = checks.ok ? [...checks.value.gates, ...checks.value.hidden].filter((c) => c.judge) : [];
+  return judges.reduce<Promise<Finding[]>>(async (acc, c) => [...(await acc), ...(await judgeFindings(l, id, stage, c, plugins, dirs, live))], Promise.resolve([]));
+}
+
 export async function dryRun(l: Loaded, project: string, opts: { live?: boolean } = {}): Promise<Finding[]> {
   const plugins = loadPlugins(l.cfg, l.dir);
   const dirs = binDirs(resolve(project), JIG_ROOT);
@@ -140,16 +163,17 @@ export async function dryRun(l: Loaded, project: string, opts: { live?: boolean 
       const roles = Object.keys(stage.swarm.roles);
       const head = finding(id)(`swarm: ${roles.length} role(s), subtasks from ${stage.swarm.from} (${stage.swarm.file}), ${stage.swarm.parallel} at a time`, true, "");
       const own = staticChecks(l, id, { ...stage, swarm: undefined }, plugins, dirs).findings.filter((f) => f.item.startsWith("gate"));
+      const judges = await judgesOf(l, id, stage, plugins, dirs, !!opts.live);
       return roles.reduce<Promise<Finding[]>>(
         async (acc, role) => [...(await acc), ...(await forStage(`${id}/${role}`, agentStage(l.cfg, stage, { id: "check", role, task: "check" }, [])))],
-        Promise.resolve([head, ...own.map((f) => ({ ...f, item: `${f.item} (after merge)` }))]),
+        Promise.resolve([head, ...own.map((f) => ({ ...f, item: `${f.item} (after merge)` })), ...judges]),
       );
     }
     if (isIdentityStage(stage)) return [finding(id)("identity stage (no agent, no checks)", true, "")];
     if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
     const st = staticChecks(l, id, stage, plugins, dirs);
     const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner, billingFor(l.cfg, stage)) : [];
-    return [...st.findings, ...live];
+    return [...st.findings, ...live, ...(await judgesOf(l, id, stage, plugins, dirs, !!opts.live))];
   };
   // sequential on purpose: live checks start agent processes
   return Object.entries(l.cfg.workflow).reduce<Promise<Finding[]>>(async (acc, [id, stage]) => [...(await acc), ...(await forStage(id, stage))], Promise.resolve([]));

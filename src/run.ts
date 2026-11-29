@@ -8,9 +8,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
+import { JUDGE } from "./judge.ts";
+import { runJudge } from "./judge-run.ts";
 import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
-import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
+import { type Check, type CheckResult, type Plugin, loadPlugins, render, resolveCheck, runCheck } from "./plugins.ts";
 import { runnerFor } from "./runner.ts";
 import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { type Ctx, Id, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
@@ -28,12 +30,20 @@ const VERSION = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8"))
 export function fingerprint(l: Loaded, plugins: Map<string, Plugin>): string {
   const { experiments: _e, ...cfg } = l.cfg;
   const used = [...new Set(Object.values(cfg.slots).flatMap((g) => Object.values(g).map((r) => r.plugin)))].sort();
-  const pl = used.map((id) => (id === "identity" ? id : `${id}@${plugins.get(id)?.manifest.version}#${plugins.get(id)?.hash}`));
+  const pl = used.map((id) => (id === "identity" || id === JUDGE ? id : `${id}@${plugins.get(id)?.manifest.version}#${plugins.get(id)?.hash}`));
   // prose is part of the config: hash its content, not its path
   const prose = Object.fromEntries(
     Object.entries(cfg.workflow).map(([id, s]) => [id, s.prose ? sha(readFileSync(resolve(l.dir, s.prose), "utf8")).slice(0, 12) : null]),
   );
-  return sha(canonical({ jig: VERSION, cfg, plugins: pl, prose })).slice(0, 12);
+  // so is a judge's rubric (nothing is added without a judge: other fingerprints stay as they were)
+  const rubrics = Object.entries(cfg.slots).flatMap(([g, slots]) =>
+    Object.entries(slots).flatMap(([n, ref]): [string, string | null][] => {
+      if (ref.plugin !== JUDGE) return [];
+      const file = resolveCheck(l.cfg, plugins, `${g}.${n}`, l.dir).judge!.rubric;
+      return [[`${g}.${n}`, existsSync(file) ? sha(readFileSync(file, "utf8")).slice(0, 12) : null]]; // `jig check` reports a missing one
+    }),
+  );
+  return sha(canonical({ jig: VERSION, cfg, plugins: pl, prose, ...(rubrics.length ? { rubrics: Object.fromEntries(rubrics) } : {}) })).slice(0, 12);
 }
 
 /** What the agent did, as an append-only log. Turn statistics are reductions over it. */
@@ -170,7 +180,7 @@ const num = (k: string, v: number | undefined) => (typeof v === "number" && Numb
 const emitGate = (sink: Sink, ctx: Ctx, live: Live, at: { stage: string; visit: number }) => (round: number) => ({ c, r }: { c: Check; r: CheckResult }) => {
   sink.emit(ctx, { span: "gate", slot: c.slot, plugin: c.plugin, role: c.role, visibility: c.visibility, round, status: r.status, findings: r.findings, ms: r.ms });
   live.emit({
-    e: "gate", ...at, round, slot: c.slot, plugin: c.plugin, visibility: c.visibility, status: r.status, findings: r.findings,
+    e: "gate", ...at, round, slot: c.slot, plugin: c.plugin, visibility: c.visibility, role: c.role, status: r.status, findings: r.findings,
     ...(r.status === "fail" || r.status === "error" ? { text: render(c, r) } : {}),
     ...(Object.keys(r.metrics).length ? { metrics: r.metrics } : {}),
   });
@@ -244,6 +254,23 @@ export function fileChanges(repo: string, from: string, to: string, renames = tr
     const path = raw.includes(" => ") ? raw.replace(/\{[^}]* => ([^}]*)\}/, "$1").replace(/^.* => /, "").replace("//", "/") : raw;
     return { path, status: status.get(path) ?? "M", added: a === "-" ? 0 : Number(a), deleted: d === "-" ? 0 : Number(d) };
   });
+}
+
+/** Where a stage's checks run. */
+type CheckSite = { at: { stage: string; visit: number }; ctx: Ctx; wt: string; linked: string[]; dirs: string[] };
+
+/** Edge: run checks one after another on a stage's worktree: each a command, or a judge's sessions. */
+function runChecks(p: Pick<StageInput, "l" | "stage" | "project" | "task" | "base" | "human">, checks: Check[], on: CheckSite): Promise<{ c: Check; r: CheckResult }[]> {
+  const one = (c: Check) =>
+    c.judge
+      ? runJudge({
+          check: c, stage: p.stage, runner: runnerFor(p.l.cfg, p.stage), at: on.at, task: p.task, base: p.base, wt: on.wt, project: p.project, linked: on.linked, binDirs: on.dirs,
+          ctx: { ...on.ctx, harness: parseHarness(c.judge.params.harness).id },
+          stopped: () => p.human.stopped,
+          onSample: (sample, s) => p.human.live.emit({ e: "judge", ...on.at, slot: c.slot, sample, ...s }),
+        })
+      : runCheck(c, on.wt, on.dirs);
+  return checks.reduce<Promise<{ c: Check; r: CheckResult }[]>>(async (acc, c) => [...(await acc), { c, r: await one(c) }], Promise.resolve([]));
 }
 
 /** A human stage: show the previous stage's changes and wait for approve or reject. */
@@ -349,6 +376,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, billing: billingFor(l.cfg, stage), ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
   const gate = emitGate(sink, ctx, live, at);
   let contextStart: number | undefined; // first turn's starting context, for the guard
+  const site: CheckSite = { at, ctx, wt, linked, dirs };
 
   // ----- the person's side of this stage -----
   const queued: string[] = p.agent ? [...p.agent.notes] : human.notes.splice(0); // notes for the next prompt
@@ -475,8 +503,9 @@ async function runStage(p: StageInput): Promise<StageResult> {
       return rounds(round + 1, msg, "message", warnUsed, total, extra + 1);
     }
     if (isHarnessFailure(r.stop)) return { status: r.stop, rounds: round, tokens: total };
-    const results = checks.gates.map((c) => ({ c, r: runCheck(c, wt, dirs) }));
+    const results = await runChecks(p, checks.gates, site);
     results.forEach(gate(round));
+    if (human.stopped) return { status: "stopped", rounds: round, tokens: total }; // a judge takes a while
     const v = evaluateGates(results, round - extra, stage.max_rounds, warnUsed);
     const notes = notesSection(queued.splice(0));
     if (v.next === "retry") return rounds(round + 1, `${v.feedback}${notes ? `\n\n${notes}` : ""}`, "gates", warnUsed || v.status === "pass", total, extra);
@@ -497,7 +526,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
 
   // hidden checks: the agent never sees their content or result
   const skipChecks = isHarnessFailure(g.status) || g.status === "stopped";
-  const hidden = skipChecks ? [] : checks.hidden.map((c) => ({ c, r: runCheck(c, wt, dirs) }));
+  const hidden = skipChecks ? [] : await runChecks(p, checks.hidden, site);
   hidden.forEach(gate(g.rounds));
   const ev = readEvents(TELEMETRY);
   const usedTools = new Set(
@@ -651,7 +680,7 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
   const branch = `jig/${p.ctx.run}/${name}`;
   mkdirSync(stageDir, { recursive: true });
   git(p.project, ["worktree", "add", "-q", "-b", branch, wt, p.base]);
-  linkWorkspace(p.project, wt, l.cfg.workspace.link); // the swarm's own gates run on the merged tree
+  const linked = linkWorkspace(p.project, wt, l.cfg.workspace.link); // the swarm's own gates run on the merged tree
   const tryMerge = (r: StageResult) => {
     try {
       git(wt, ["merge", "--no-ff", "-q", "-m", `jig: merge ${r.id} (${p.ctx.run})`, r.branch]);
@@ -676,7 +705,7 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
   const dirs = binDirs(wt, p.project, JIG_ROOT);
   const checks = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
   const anyStopped = agents.some((a) => a.status === "stopped");
-  const results = anyStopped ? [] : [...checks.gates, ...checks.hidden].map((c) => ({ c, r: runCheck(c, wt, dirs) }));
+  const results = anyStopped ? [] : await runChecks(p, [...checks.gates, ...checks.hidden], { at, ctx, wt, linked, dirs });
   results.forEach(emitGate(sink, ctx, live, at)(1));
   const blocking = results.filter(({ c }) => c.role === "block");
   const gateStatus = blocking.some(({ c, r }) => c.visibility !== "hidden" && r.status === "fail")

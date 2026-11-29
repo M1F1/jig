@@ -2,7 +2,7 @@
 // command (the same parser as in the editor adapter). Rendering is a pure reduction:
 // (state, event) → (state, text).
 import { createInterface } from "node:readline";
-import { COMMANDS, type Command, type LiveEvent, type LiveState, follow, liveFile, messageLine, parseInput, reduceState, statusLine } from "./live.ts";
+import { COMMANDS, type Command, type LiveEvent, type LiveState, follow, judgeLine, liveFile, messageLine, parseInput, reduceState, statusLine } from "./live.ts";
 import { type RunStats, emptyStats, k, reduceStats, renderStats, secs, toolsLine } from "./stats.ts";
 
 type Style = { dim: (s: string) => string; bold: (s: string) => string; red: (s: string) => string; green: (s: string) => string; yellow: (s: string) => string; cyan: (s: string) => string };
@@ -110,6 +110,8 @@ function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
       return out(`  ${st.yellow("✉")} ${e.from ? `${e.from} → ${e.stage ?? "agent"}` : "you"}: ${first(e.text, 80)} ${st.dim(`(${e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it"})`)}\n`);
     case "message":
       return out(`  ${st.cyan("✉")} ${messageLine(e)}\n`);
+    case "judge":
+      return out(`  ${st.cyan("⚖")} ${judgeLine(e)}\n`);
     case "waiting": {
       if (e.for === "message") return out(st.yellow(`  ⏸ paused: type a message to continue (or /stop)\n`));
       if (e.for === "reason") return out(st.yellow(`  ? what should change? type it and press enter\n`));

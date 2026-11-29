@@ -9,8 +9,9 @@
 //
 // Started by the harness as: bun src/proxy.ts   (JIG_PROXY_CONFIG=<path to json>)
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { SCORE_RETRIES, SCORE_TOOL, scoreSchema, validateScores } from "./judge.ts";
 import { LIVE_VERSION, type MessageKind, readLiveFile } from "./live.ts";
 import { type Check, render, runCheck } from "./plugins.ts";
 import { type Rpc, type RpcMessage, lineReader, parseMessage, spawnRpc } from "./rpc.ts";
@@ -30,6 +31,7 @@ export type ProxyConfig = {
   live?: string; // the run's live log (local only), for jig watch and editors
   liveAt?: { stage: string; visit: number }; // how the live view names this stage (a swarm agent: swarm/subtask)
   team?: ProxyTeam; // a swarm agent whose swarm has `team`: exposes the team__* tools
+  judge?: { criteria: string[]; out: string }; // a judge session: exposes judge__score, which writes `out`
 };
 
 /** The team__* tools: arguments are checked in the call, so a harness that ignores the schema gets an error, not a crash. */
@@ -49,7 +51,7 @@ export const argsSummary = (args: unknown) => {
 };
 
 type Tool = { name: string; description?: string; inputSchema: unknown };
-type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check } | { kind: "team"; tool: string };
+type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check } | { kind: "team"; tool: string } | { kind: "judge" };
 type UpstreamReport = { server: string; ok: boolean; missing: string[]; error?: string };
 type Composed = { tools: Tool[]; routes: [string, Route][]; report: UpstreamReport; event: EventBody; rpc?: Rpc };
 
@@ -152,9 +154,17 @@ export function startProxy(cfg: ProxyConfig) {
     if (cfg.report) writeFileSync(cfg.report, JSON.stringify(ups.map((u) => u.report)));
     const checks = cfg.checks.map(checkTool);
     const team = cfg.team ? TEAM_TOOL_DEFS : [];
+    const judge: Tool[] = cfg.judge
+      ? [{ name: SCORE_TOOL, description: "Give your scores (1 to 5) and a reason for every criterion of the rubric. Call it once.", inputSchema: scoreSchema(cfg.judge.criteria) }]
+      : [];
     return {
-      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team],
-      routes: new Map<string, Route>([...checks.map(([, r]) => r), ...ups.flatMap((u) => u.routes), ...team.map((t): [string, Route] => [t.name, { kind: "team", tool: t.name.slice("team__".length) }])]),
+      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team, ...judge],
+      routes: new Map<string, Route>([
+        ...checks.map(([, r]) => r),
+        ...ups.flatMap((u) => u.routes),
+        ...team.map((t): [string, Route] => [t.name, { kind: "team", tool: t.name.slice("team__".length) }]),
+        ...judge.map((t): [string, Route] => [t.name, { kind: "judge" }]),
+      ]),
       rpcs: ups.flatMap((u) => (u.rpc ? [u.rpc] : [])),
     };
   };
@@ -276,6 +286,30 @@ export function startProxy(cfg: ProxyConfig) {
     }
   };
 
+  // ----- judge: the first valid call is the sample; the kernel reads it from `out` -----
+  let badScores = 0;
+  /** Edge: the kernel polls for the file: it appears whole. */
+  const writeScore = (out: string, v: unknown) => {
+    writeFileSync(`${out}.tmp`, JSON.stringify(v));
+    renameSync(`${out}.tmp`, out);
+  };
+  const callScore = (args: unknown) => {
+    const { criteria, out } = cfg.judge!;
+    const done = (status: "ok" | "tool_error" | "denied_rule", text: string) => {
+      record({ span: "tool", server: "judge", tool: "score", status, ms: 0, bytes: text.length });
+      return textResult(text, status !== "ok");
+    };
+    if (existsSync(out)) return done("denied_rule", "this session has ended: no further score is accepted");
+    const r = validateScores(args, criteria);
+    if (r.sample) {
+      writeScore(out, { sample: r.sample });
+      return done("ok", "scores recorded; you are done");
+    }
+    const left = SCORE_RETRIES - badScores++;
+    if (left <= 0) writeScore(out, { failed: true });
+    return done("tool_error", `${r.problems.join("; ")}. ${left > 0 ? `Call ${SCORE_TOOL} again with every criterion (${left} more call(s)).` : "No call is left."}`);
+  };
+
   const callTool = async (name: string, args: unknown) => {
     const { server, tool } = splitName(name);
     const route = (await composed)?.routes.get(name);
@@ -290,6 +324,7 @@ export function startProxy(cfg: ProxyConfig) {
       return textResult(`Budget for ${name} is exhausted in this stage.`, true);
     }
     if (route.kind === "team") return callTeam(route.tool, args);
+    if (route.kind === "judge") return callScore(args);
     return route.kind === "check" ? callCheck(route.check, server, tool) : callUpstream(route, args, server, tool);
   };
 

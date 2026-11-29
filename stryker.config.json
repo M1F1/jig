@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
   "_comment": "Mutation tests: does the unit layer notice when the pure core is broken? Run: bun run mutate",
-  "mutate": ["src/permissions.ts", "src/swarm.ts", "src/stats.ts", "src/graph.ts", "src/util.ts", "src/live.ts", "src/config.ts", "src/runner.ts", "src/bench.ts", "src/metrics.ts", "src/objective.ts", "src/numbers.ts", "src/mine.ts"],
+  "mutate": ["src/permissions.ts", "src/swarm.ts", "src/stats.ts", "src/graph.ts", "src/util.ts", "src/live.ts", "src/config.ts", "src/runner.ts", "src/bench.ts", "src/metrics.ts", "src/objective.ts", "src/numbers.ts", "src/mine.ts", "src/judge.ts"],
   "testRunner": "command",
   "commandRunner": { "command": "bun test test/unit" },
   "coverageAnalysis": "off",

@@ -39,6 +39,9 @@ const bad = (g: Gate) => g.status === "fail" || g.status === "error";
 /** Pure: the last event of every key. */
 const lastBy = <T>(xs: T[], key: (x: T) => string) => [...new Map(xs.map((x) => [key(x), x])).values()];
 
+/** A judge that only measures: its metrics count, its verdict says nothing about the run. */
+const measuresOnly = (e: LiveEvent) => e.e === "gate" && e.plugin === "judge" && e.role === "shadow";
+
 /** Pure: USD at API prices; unknown unless every stage whose agent took a turn reported a cost. */
 function costOf(events: LiveEvent[]): number | undefined {
   const agents = statsOf(events).stages.filter((s) => s.turns > 0);
@@ -169,11 +172,12 @@ export function runRecord(events: LiveEvent[], t: Trajectory = {}): RunRecord | 
   const end = events.find((e): e is RunEnd => e.e === "run.end");
   if (!end) return undefined;
   const stats = statsOf(events);
-  const gates = gatesOf(events);
+  const judged = events.filter((e) => !measuresOnly(e));
+  const gates = gatesOf(judged);
   // a swarm's own row holds the merged diff: its agents' rows (`stage/subtask`) would count it twice
   const top = endsOf(events).filter((e) => !e.stage.includes("/"));
   const final = lastBy(gates, (g) => `${g.stage} ${g.slot}`);
-  const lastRuns = lastBy(gates, (g) => g.slot); // a check's metrics are those of its last run
+  const lastRuns = lastBy(gatesOf(events), (g) => g.slot); // a check's metrics are those of its last run
   const visiblePassed = gates.length > 0 && final.every((g) => g.visibility === "hidden" || !bad(g));
   const failedGate = gates.some(bad);
   const pass = end.status === "pass";
@@ -197,7 +201,7 @@ export function runRecord(events: LiveEvent[], t: Trajectory = {}): RunRecord | 
       tool_calls: totals(stats).calls,
       steers: events.filter((e) => e.e === "steer" && e.from === undefined).length,
       escaped: visiblePassed && final.some((g) => g.visibility === "hidden" && g.status === "fail") ? 1 : 0,
-      ...recoveryOf(events),
+      ...recoveryOf(judged),
       ...optional("defects", defects.length ? total(defects) : undefined),
       first_try: pass && !failedGate ? 1 : 0,
       ...trajectory(events, t),

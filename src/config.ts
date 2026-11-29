@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { JUDGE, judgeSlotProblems } from "./judge.ts";
 import { channelPairs } from "./team.ts";
 
 export const ToolKind = z.enum(["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"]);
@@ -289,6 +290,7 @@ export function validate(cfg: Factory): string[] {
   const target = (from: string, to: string) => (to === "end" || ids.includes(to) ? [] : [`stage ${from}: next ${to} is not a stage (or "end")`]);
   return [
     ...(cfg.start && !ids.includes(cfg.start) ? [`start ${cfg.start} is not a stage`] : []),
+    ...Object.entries(cfg.slots).flatMap(([g, s]) => Object.entries(s).flatMap(([n, ref]) => (ref.plugin === JUDGE ? judgeSlotProblems(`${g}.${n}`, ref) : []))),
     ...Object.entries(cfg.workflow).flatMap(([id, st]) => [
       ...st.gate.filter((g) => !slotRef(cfg, g)).map((g) => `stage ${id}: gate ${g} is not a slot in slots:`),
       ...(isHumanStage(st) && (st.gate.length || Object.keys(st.mcp).length || st.tools.length || st.require.length)

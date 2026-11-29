@@ -97,6 +97,12 @@ export function feedLine(e) {
       const ok = e.status === "pass" || e.status === "identity";
       return { kind: ok ? "gate" : "warn", stage, text: `${ok ? "✓" : e.status === "error" ? "!" : "✗"} gate ${e.slot} (${e.plugin}${e.visibility === "hidden" ? ", hidden" : ""})${ok ? "" : ` ${e.findings} finding(s)`}`, detail: !ok && e.text ? e.text.split("\n").slice(0, 6).join("\n") : undefined };
     }
+    case "judge":
+      return {
+        kind: "gate", stage,
+        text: `⚖ judge ${e.slot} #${e.sample}: ${Object.entries(e.scores).map(([name, s]) => `${name} ${s}`).join(" · ")}`,
+        detail: Object.entries(e.reasons ?? {}).map(([name, why]) => `${name}: ${first(why, 300)}`).join("\n") || undefined,
+      };
     case "steer":
       return { kind: e.from ? "message" : "steer", stage, text: `✉ ${e.from ? `${e.from} → ${stage}` : "you"}: ${first(e.text, 120)}`, detail: e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it" };
     case "message":

@@ -299,6 +299,32 @@ jig bench --report b-... --objective speed.yaml
 
 The report keeps the suite's objective and task kinds as they were when the benchmark started. Check metrics and the delivery stability numbers come from the runs' live logs in `$JIG_HOME/runs/`; a run without one keeps only `pass`, `tokens`, `ms`, `rounds` and `cost_usd`.
 
+### A judge as a hidden check
+
+Hidden tests say whether the code works, not whether a person would accept the change. A slot bound to the built-in kind `judge` asks a judge model, apart from the agent's, to grade the stage's diff with your rubric ([spec](docs/specs/judge.md)):
+
+```yaml
+slots:
+  verification:
+    review:
+      plugin: judge          # hidden and role: shadow by default; agent visibility is rejected
+      params:
+        harness: claude
+        options: {model: opus}
+        rubric: "{factory_dir}/rubrics/change.md"
+        samples: 3           # independent sessions, averaged (1..5, default 1)
+        pass_at: 0.6         # optional
+```
+
+The rubric has a `## Criteria` section with one `- <name>: <what a 5 means; what a 1 means>` line per criterion (at most 10). Add the slot to a stage's `gate`. Each sample is a new session on a copy of the worktree, with read and search permissions only. The run records `<slot>.<criterion>` and `<slot>.score` (0..1), `spread`, `samples_ok`, `judge_tokens` and `judge_cost_usd`, which an objective can use. The judge's tokens are not the run's. Its reasons stay in the local live log.
+
+A judge can be wrong, so check it against your own grades (1..5) of some runs:
+
+```sh
+jig bench --calibrate b-... --labels labels.yaml [--slot verification.review]
+# labels.yaml:  - {run: r..., scores: {scope: 4, readability: 3}}
+```
+
 ### Tasks from history
 
 A repo's history is full of real tasks, already solved. A commit that changes source code together with its tests gives a task (its message, or the spec or run that led to it), a starting point (its parent), a hidden grader (its tests) and a reference solution (its source change).

@@ -5,6 +5,7 @@
 // only when it is valid: an agent cannot leave a broken factory behind.
 import { isMap, isSeq, parse, parseDocument, type Document, type YAMLMap } from "yaml";
 import { type Factory, STAGE_STATUSES, nextStage, resolveFactory, topology } from "./config.ts";
+import { JUDGE } from "./judge.ts";
 
 export type Op =
   | { op: "stage.add"; id: string; harness: string; prompt?: string; after?: string; prose?: string }
@@ -122,7 +123,7 @@ export function check(text: string, knownPlugins: Set<string>): { cfg?: Factory;
   const r = resolveFactory(raw);
   if (!r.cfg) return r;
   const plugins = Object.entries(r.cfg.slots).flatMap(([g, s]) =>
-    Object.entries(s).flatMap(([n, ref]) => (ref.plugin === "identity" || knownPlugins.has(ref.plugin) ? [] : [`slot ${g}.${n}: plugin ${ref.plugin} not found`])),
+    Object.entries(s).flatMap(([n, ref]) => (ref.plugin === "identity" || ref.plugin === JUDGE || knownPlugins.has(ref.plugin) ? [] : [`slot ${g}.${n}: plugin ${ref.plugin} not found`])),
   );
   const variants = Object.entries(r.cfg.experiments).flatMap(([e, x]) =>
     Object.keys(x.variants).flatMap((v) => resolveFactory(raw, `${e}/${v}`).problems.filter((p) => !r.problems.includes(p)).map((p) => `variant ${e}/${v}: ${p}`)),

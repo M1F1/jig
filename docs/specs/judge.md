@@ -1,6 +1,18 @@
 # Spec: an LLM judge as a hidden check (`judge`)
 
-Status: proposed. It builds on `docs/specs/bench.md` and `docs/specs/objectives.md`.
+Status: implemented. It builds on `docs/specs/bench.md` and `docs/specs/objectives.md`.
+
+Deviations and choices made in the implementation:
+- **The diff** includes new, uncommitted files: it is `git diff --cached <base>` over a temporary index (the worktree's own index is not touched). The copy of the worktree has no `.git`.
+- **A sample also ends** when the judge's turn ends without a valid call: it is an error at once, not after the timeout. After a valid call the turn gets 5 s to end by itself, so that its usage is reported, then it is cancelled.
+- **"Up to 3 times"** means 3 more calls after the first invalid one (4 in total).
+- **`judge_tokens` and `judge_cost_usd`** are absent unless every judge session that took a turn reported them.
+- **A judge in `role: shadow`** does not count in `first_try`, the change failure rate (`escaped`) or recovery, so a judge that fails or errs does not change how the run is rated. For this the live event `gate` gained the optional `role` (additive).
+- **A judge with `visibility: gate`** is allowed: its feedback to the agent has the scores and errors, never the reasons.
+- **The rubric's content** is part of the factory's fingerprint. Criteria cannot be named like the judge's own metrics (`score`, `spread`, `samples_ok`, `judge_tokens`, `judge_cost_usd`).
+- **`jig bench --validate` and `jig bench mine`** leave judges out.
+- **Calibration** takes labels for runs of that benchmark only. Below 8 labelled runs it prints `too few labels` instead of the error and the correlation, and still lists the differing runs. `--json` prints the data.
+- **In `bench/ts-lib`** the slot is also in the stage's `gate` list (a slot runs only there), so the factory's topology id changed.
 
 ## Why
 

@@ -10,6 +10,18 @@ slots:
     visible: {plugin: bun-test, visibility: agent, params: {paths: [test]}}
   verification:
     acceptance: {plugin: bun-test, visibility: hidden, params: {paths: ["{factory_dir}/hidden/{task_id}"]}}
+    review:
+      plugin: judge
+      visibility: hidden
+      role: shadow # it measures, it does not block
+      params:
+        harness: claude
+        options: {model: opus}
+        billing: subscription
+        rubric: "{factory_dir}/rubrics/change.md"
+        samples: 3
+        pass_at: 0.6
+        timeout_s: 300
 
 workflow:
   implement:
@@ -22,7 +34,7 @@ workflow:
     permissions:
       execute: {allow: [bun test, tsc, git diff, git status, ls, cat], deny: [rm, git push, git reset, git checkout, bun add, bun install, npm]}
       edit: {allow: ["src/**", "test/**"]}
-    gate: [deterministic.types, tests.visible, verification.acceptance]
+    gate: [deterministic.types, tests.visible, verification.acceptance, verification.review]
     budget: {check__tests_visible: 10, check__deterministic_types: 10}
     max_rounds: 3
     timeout_s: 900

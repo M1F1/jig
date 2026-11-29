@@ -13,7 +13,11 @@
 // writes the result to its notes (ANSWER: ...); a message with an ask id is answered with
 // team__answer ("answer to #<id>"), unless DEAF. LONG works for 20 s (until cancelled).
 // These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
-import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+// As a judge (jig's judge prompt), only the rubric is read: JUDGE_SCORES=<name>:<n>,... calls
+// judge__score with them (without it the judge never calls); JUDGE_BAD_FIRST makes two invalid calls
+// before, JUDGE_NEVER_VALID four; JUDGE_EDIT tries to edit; JUDGE_HANG works for 20 s (until
+// cancelled); JUDGE_SEEN=<path> records what the judge got.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPeer, lineReader, spawnRpc } from "../src/rpc.ts";
 
@@ -86,6 +90,59 @@ const plan = (text: string) => {
   mkdirSync(join(process.cwd(), ".jig"), { recursive: true });
   writeFileSync(join(process.cwd(), ".jig/subtasks.json"), JSON.stringify({ subtasks }));
 };
+/** The judge's one connection to the proxy: several calls on it, as one harness session makes them. */
+async function callScore(calls: Record<string, unknown>[]): Promise<string[]> {
+  const { rpc } = await connect(allServers[0]);
+  try {
+    const answers: string[] = [];
+    for (const args of calls) {
+      const r = await rpc.request<{ content: { text: string }[]; isError: boolean }>("tools/call", { name: "judge__score", arguments: args }, 10_000);
+      answers.push(`${r.isError ? "error" : "ok"}: ${r.content.map((c) => c.text).join("")}`);
+    }
+    return answers;
+  } finally {
+    await rpc.close();
+  }
+}
+
+/** Play the judge. Returns when the turn ends. */
+async function judge(prompt: string) {
+  const rubric = prompt.slice(0, prompt.indexOf("\n## Task\n"));
+  const marker = (name: string) => new RegExp(`${name}=(\\S+)`).exec(rubric)?.[1];
+  const seen = marker("JUDGE_SEEN");
+  if (seen) appendFileSync(seen, `${JSON.stringify({ prompt, cwd: process.cwd(), model })}\n`);
+  if (rubric.includes("JUDGE_HANG")) for (let i = 0; i < 400 && !cancelled; i++) await Bun.sleep(50);
+  const reasons: Record<string, string> = {};
+  if (rubric.includes("JUDGE_EDIT")) {
+    // it asks like a harness does, and then writes anyway: neither may reach the stage's worktree
+    for (const kind of ["edit", "execute", "read"]) {
+      const r = await peer.request<{ outcome: { optionId?: string } }>("session/request_permission", {
+        sessionId: "s1",
+        toolCall: { toolCallId: kind, kind, title: `${kind} judge__score`, rawInput: { path: join(process.cwd(), "ROGUE.md"), command: "touch ROGUE.md" } },
+        options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }],
+      });
+      reasons.scope = `${reasons.scope ?? ""}${kind}=${r.outcome.optionId} `;
+    }
+    writeFileSync(join(process.cwd(), "ROGUE.md"), "the judge was here\n");
+  }
+  // JUDGE_SCORES=a:5,b:1;a:3,b:3 gives the n-th session the n-th set (counted in the JUDGE_COUNT file)
+  const sets = marker("JUDGE_SCORES")?.split(";");
+  const count = marker("JUDGE_COUNT");
+  if (count) appendFileSync(count, "x");
+  const set = sets?.[count ? (readFileSync(count, "utf8").length - 1) % sets.length : 0];
+  const scores = set && Object.fromEntries(set.split(",").map((p) => [p.split(":")[0], Number(p.split(":")[1])]));
+  const bad = [{ scores: {} }, { scores: Object.fromEntries(Object.keys(scores || {}).map((k) => [k, 9])) }];
+  const calls = [
+    ...(rubric.includes("JUDGE_BAD_FIRST") ? bad : []),
+    ...(rubric.includes("JUDGE_NEVER_VALID") ? [...bad, ...bad] : []),
+    ...(scores ? [{ scores, reasons: { ...Object.fromEntries(Object.keys(scores).map((k) => [k, `SECRETREASON ${k}`])), ...reasons } }] : []),
+  ];
+  if (calls.length) {
+    const answers = await callScore(calls);
+    if (seen) appendFileSync(`${seen}.answers`, `${answers.join("\n")}\n`);
+  }
+}
+
 let model = "fake-small";
 const modelOptions = () => [
   { id: "model", name: "Model", type: "select", currentValue: model, options: [{ value: "fake-small", name: "Fake Small" }, { value: "fake-large", name: "Fake Large" }] },
@@ -118,6 +175,12 @@ const peer = createPeer((l) => process.stdout.write(l), {
       const text: string = params.prompt.map((b: { text?: string }) => b.text ?? "").join("");
       noSteer ||= text.includes("NOSTEER");
       cancelled = false;
+      // a judge session: only the rubric's markers count (the task and the diff carry the other agent's)
+      if (text.startsWith("You are grading a change")) {
+        await judge(text);
+        peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 2, cost: { amount: 0.5, currency: "USD" } } });
+        return { stopReason: cancelled ? "cancelled" : "end_turn", usage: { inputTokens: 600, outputTokens: 100, totalTokens: 700 } };
+      }
       const broken = /AGENT_ERROR=(\S+)/.exec(text)?.[1];
       if (broken && existsSync(broken)) throw new Error("the agent crashed");
       const file = /FILE=(\S+)/.exec(text)?.[1];

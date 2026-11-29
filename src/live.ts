@@ -34,7 +34,9 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "upstream"; src: "proxy"; stage: string; visit: number; server: string; status: string; tools_exposed: number; tools_total: number; ms: number }
   | { e: "agent"; stage: string; visit: number; update: any }
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
-  | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; status: string; findings: number; text?: string; metrics?: Record<string, number> }
+  | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; role?: string; status: string; findings: number; text?: string; metrics?: Record<string, number> }
+  // one sample of a judge check: its scores (1..5) and reasons. The reasons are content: local only
+  | { e: "judge"; stage: string; visit: number; slot: string; sample: number; scores: Record<string, number>; reasons: Record<string, string> }
   | { e: "permission"; stage: string; visit: number; key: string; allow: boolean; subject?: string }
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
@@ -100,6 +102,10 @@ const firstLine = (s: string, n: number) => {
 /** Pure: one line for a message between agents: `build/api → build/ui  ask #3: ...`. */
 export const messageLine = (e: Extract<LiveEvent, { e: "message" }>) =>
   `${e.stage} → ${e.to}  ${e.kind} #${e.id}${e.reply_to !== undefined ? ` (to #${e.reply_to})` : ""}: ${firstLine(e.text, 100)}`;
+
+/** Pure: one line for a judge's sample: `judge verification.review #1: scope 4 · tests 2`. */
+export const judgeLine = (e: Extract<LiveEvent, { e: "judge" }>) =>
+  `judge ${e.slot} #${e.sample}: ${Object.entries(e.scores).map(([name, s]) => `${name} ${s}`).join(" · ")}`;
 
 /** Pure: a run's state, reduced from its events (for /status and the adapters). */
 export type LiveState = { run?: string; stage?: string; visit?: number; waiting?: Waiting; ended?: string; stages: Record<string, string> };

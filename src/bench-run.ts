@@ -10,6 +10,7 @@ import {
 import { parse } from "yaml";
 import { readLive } from "./live.ts";
 import { runRecord } from "./metrics.ts";
+import { type CriterionCalibration, calibration, judgedFrom, parseLabels } from "./judge.ts";
 import { type Lens, parseLens } from "./objective.ts";
 import { dryRun, printFindings } from "./check.ts";
 import { type Loaded, loadFactory } from "./config.ts";
@@ -65,6 +66,20 @@ export function reportOf(id: string, objective?: string): BenchReport {
     return record ? { ...r, record } : r;
   });
   return benchReport(s.cells, runs, { ...s, lens });
+}
+
+/** Edge: a benchmark's judge against a person's grades of some of its runs. */
+export function calibrate(id: string, labelsPath: string, slot: string): CriterionCalibration[] {
+  const s = loadState(id);
+  if (!existsSync(labelsPath)) throw new Error(`labels ${labelsPath}: not found`);
+  const r = parseLabels(parse(readFileSync(labelsPath, "utf8")));
+  if (!r.labels) throw new Error(`labels ${labelsPath}: ${r.problems.join("; ")}`);
+  const runs = new Set(s.cells.flatMap((c) => [...(c.run ? [c.run] : []), ...c.failed]));
+  const unknown = r.labels.filter((l) => !runs.has(l.run));
+  if (unknown.length) throw new Error(`labels ${labelsPath}: not a run of ${id}: ${unknown.map((l) => l.run).join(", ")}`);
+  const judged = r.labels.map(({ run }) => judgedFrom(run, runRecord(readLive(join(JIG_HOME, "runs", run)), s.trajectory)?.metrics ?? {}, slot));
+  if (judged.every((j) => !Object.keys(j.scores).length)) throw new Error(`no labelled run has scores of a judge in slot ${slot} (see --slot)`);
+  return calibration(judged, r.labels);
 }
 
 const fingerprintOf = (l: Loaded) => fingerprint(l, loadPlugins(l.cfg, l.dir));
@@ -222,7 +237,8 @@ function validationChecks(l: Loaded, taskId: string) {
   const gates = stages.flatMap((st) => [...st.gate, ...Object.values(st.swarm?.roles ?? {}).flatMap((r) => r.gate)]);
   const resolveGate = (gate: string[]) => {
     const c = stageChecks(l.cfg, plugins, { ...stages[0], gate }, l.dir, taskId);
-    return [...c.gates, ...c.hidden].filter((x) => x.plugin !== "identity");
+    // a judge says nothing about whether a task can pass, and validating spends no tokens
+    return [...c.gates, ...c.hidden].filter((x) => x.plugin !== "identity" && !x.judge);
   };
   const hidden = resolveGate([...new Set(gates)]).filter((c) => c.visibility === "hidden");
   const last = resolveGate(stages.at(-1)!.gate);

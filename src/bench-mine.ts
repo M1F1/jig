@@ -79,7 +79,7 @@ function validate(l: Loaded, repo: string, id: string, parent: string, solution:
   const tmp = mkdtempSync(join(tmpdir(), "jig-mine-"));
   try {
     const wt = snapshotRepo(repo, parent, join(tmp, "wt"), l.cfg.workspace.link);
-    const check = stageChecks(l.cfg, loadPlugins(l.cfg, l.dir), l.cfg.workflow.implement, l.dir, id).hidden[0];
+    const check = stageChecks(l.cfg, loadPlugins(l.cfg, l.dir), l.cfg.workflow.implement, l.dir, id).hidden.find((c) => !c.judge)!;
     const run = () => runCheck(check, wt, binDirs(wt, repo, JIG_ROOT));
     const before = run();
     if (before.status === "pass") return "the tests already pass at the parent";

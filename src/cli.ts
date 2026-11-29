@@ -6,7 +6,8 @@ import { parseArgs } from "node:util";
 import { stringify } from "yaml";
 import { HOLDOUT_REMINDER, SPLIT_FILTERS, renderBench } from "./bench.ts";
 import { mineSuite } from "./bench-mine.ts";
-import { planBench, reportOf, resumeBench, startBench, validateSuite } from "./bench-run.ts";
+import { calibrate, planBench, reportOf, resumeBench, startBench, validateSuite } from "./bench-run.ts";
+import { JUDGE, JUDGE_PARAM_TYPES, renderCalibration } from "./judge.ts";
 import { TASK_SOURCES, splitCommand } from "./mine.ts";
 import { dryRun, printFindings } from "./check.ts";
 import { type Loaded, loadFactory, topology } from "./config.ts";
@@ -37,6 +38,8 @@ usage:
             [--split dev|holdout|all]                      which tasks (default dev; holdout only on purpose)
   jig bench --resume <bench-id> [--max-runs n]             continue a benchmark
   jig bench --report <bench-id> [--json] [--objective f]   pass rates, delivery metrics, ranking by the objective
+  jig bench --calibrate <bench-id> --labels <labels.yaml> [--slot verification.review] [--json]
+                                                           a judge check against a person's grades
   jig bench --validate --suite <bench.yaml> <factory.yaml> hidden checks fail before a task and pass with its solution
   jig bench mine <repo> --out <dir> [--range a..b] [--max n] [--src-globs g1,g2] [--test-globs g1,g2]
             [--test-cmd "..."] [--task-from auto|message|spec|run] [--split-holdout 0.3] [--seed n]
@@ -114,6 +117,9 @@ const { values: o, positionals: pos } = parseArgs({
     report: { type: "string" },
     validate: { type: "boolean", default: false },
     objective: { type: "string" },
+    calibrate: { type: "string" },
+    labels: { type: "string" },
+    slot: { type: "string" },
     split: { type: "string" },
     out: { type: "string" },
     range: { type: "string" },
@@ -248,8 +254,13 @@ function plugins() {
     id: m.id, version: m.version, description: m.description, output: m.output.format, defaults: m.defaults,
     params: m.params, requires: m.requires.map((r) => `${r.bin}${r.version ? ` ${r.version}` : ""}`),
   }));
-  if (o.json) return console.log(JSON.stringify([{ id: "identity", description: "Binds a slot to nothing: always passes. Keeps the topology." }, ...ps], null, 2));
+  const judge = {
+    id: JUDGE, description: "Built in: a judge model grades the stage's diff with a rubric, over ACP (never visible to the agent).",
+    defaults: { role: "shadow", visibility: "hidden" }, params: JUDGE_PARAM_TYPES,
+  };
+  if (o.json) return console.log(JSON.stringify([{ id: "identity", description: "Binds a slot to nothing: always passes. Keeps the topology." }, judge, ...ps], null, 2));
   ps.forEach((p) => console.log(`${p.id}@${p.version}  ${p.description ?? ""}\n    params: ${Object.entries(p.params).map(([k, v]) => `${k}:${v.type}`).join(" ") || "-"}  defaults: ${p.defaults.role}/${p.defaults.visibility}  requires: ${p.requires.join(", ") || "-"}`));
+  console.log(`${judge.id}  ${judge.description}\n    params: ${Object.entries(judge.params).map(([k, v]) => `${k}:${v.type}`).join(" ")}  defaults: ${judge.defaults.role}/${judge.defaults.visibility}  requires: the judge's harness`);
   console.log("identity  binds a slot to nothing (always passes); the topology stays the same");
 }
 
@@ -366,6 +377,10 @@ async function bench() {
   if (o.objective !== undefined && o.report === undefined) fail("--objective re-reads a benchmark: use it with --report <bench-id> (a suite file holds its own objective:)");
   if (o.split !== undefined && o.report !== undefined) fail("--split chooses the tasks of a new benchmark: a report covers those it ran");
   if (o.report !== undefined) return o.json ? console.log(JSON.stringify(reportOf(o.report, o.objective), null, 2)) : print(o.report, o.objective);
+  if (o.calibrate !== undefined) {
+    const rows = calibrate(o.calibrate, o.labels ?? fail("missing --labels <labels.yaml>"), o.slot ?? "verification.review");
+    return console.log(o.json ? JSON.stringify(rows, null, 2) : renderCalibration(rows));
+  }
   const split = o.split === undefined ? undefined : (SPLIT_FILTERS.find((s) => s === o.split) ?? fail(`bad --split ${o.split} (${SPLIT_FILTERS.join(", ")})`));
   if (split && o.resume !== undefined) fail("--split chooses the tasks of a new benchmark: a resumed one keeps those it started with");
   if (o.validate) process.exit(validateSuite({ factory: factoryArg(), suite: suite(), variant: o.variant, tasks: o.tasks, split }) ? 0 : 1);

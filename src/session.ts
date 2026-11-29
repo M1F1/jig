@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type Billing, type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
+import { type Billing, type Factory, type Runner, Stage, parseHarness } from "./config.ts";
+import { type JudgeParams, SCORE_TOOL } from "./judge.ts";
 import { type ConfigOption, type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
 import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
 import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
@@ -25,6 +26,10 @@ export function stageChecks(cfg: Factory, plugins: Map<string, Plugin>, stage: S
   };
 }
 
+/** Pure: the stage a judge session runs as: its own harness and options, read and search only, on the judged stage's runner. */
+export const judgeStage = (p: JudgeParams, judged: Pick<Stage, "runner">): Stage =>
+  Stage.parse({ harness: p.harness, options: p.options, billing: p.billing, prompt: "", allow_kinds: ["read", "search"], timeout_s: p.timeout_s, ...(judged.runner ? { runner: judged.runner } : {}) });
+
 /** Edge: `<cmd> ...args` → first version-looking token, for agents that do not report one over ACP. */
 const cliVersion = (cmd: string, args: string[]) =>
   spawnSync(cmd, args, { encoding: "utf8", timeout: 10_000 }).stdout?.match(/\d+\.\d+(\.\d+)?(-[\w.]+)?/)?.[0];
@@ -43,10 +48,11 @@ export const envRefs = (ups: Upstream[]) =>
   ups.flatMap((u) => Object.values(u.env).filter((v) => v.startsWith("ref:env:")).map((v) => v.slice(8)));
 
 /** Tool names the proxy will expose for this stage. */
-export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam) => [
+export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"]) => [
   ...checks.agentTools.map(checkToolName),
   ...upstreams.flatMap((u) => u.allow.map((t) => `${u.name}__${t}`)),
   ...(team ? teamToolNames() : []),
+  ...(judge ? [SCORE_TOOL] : []),
 ];
 
 export type OpenedSession = {
@@ -79,6 +85,7 @@ export type OpenSessionParams = {
   liveAt?: { stage: string; visit: number };
   team?: ProxyTeam; // a swarm agent with `swarm.team`: the proxy exposes the team__* tools
   applyOptions: boolean;
+  judge?: ProxyConfig["judge"]; // a judge session: the proxy exposes judge__score
   handlers?: RpcHandlers;
   /** Host targets of the worktree's links (workspace.link), mounted read-only in a container. */
   links?: string[];
@@ -150,6 +157,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     live: p.live,
     liveAt: p.liveAt,
     team: p.team,
+    judge: p.judge,
   };
   const proxyPath = join(p.stageDir, "proxy.json");
   writeFileSync(proxyPath, JSON.stringify(proxyCfg, null, 2));
@@ -207,7 +215,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
   let configOptions: ConfigOption[] = sn.configOptions ?? [];
   const modes: string[] = sn.modes?.availableModes?.map((m: { id: string }) => m.id) ?? configOptions.find((o: { id: string }) => o.id === "mode")?.options?.map((o: { value: string }) => o.value) ?? [];
 
-  if (p.applyOptions) {
+  const apply = async () => {
     if (launch.modeId) await conn.request("session/set_mode", { sessionId, modeId: launch.modeId }, 30_000);
     // sequential on purpose: some harnesses reject concurrent config changes
     await Object.entries(p.stage.options).reduce<Promise<unknown>>(
@@ -219,8 +227,13 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
         }),
       Promise.resolve(),
     );
-  }
-  const exposedProxyTools = proxyToolNames(p.checks, p.upstreams, p.team);
+  };
+  if (p.applyOptions)
+    await apply().catch(async (e) => {
+      await close(); // a mode or option the harness refuses must not leave the agent running
+      throw e;
+    });
+  const exposedProxyTools = proxyToolNames(p.checks, p.upstreams, p.team, p.judge);
   const agentVersion: string | undefined = init?.agentInfo?.version ?? (a.versionArgs ? cliVersion(launch.cmd, a.versionArgs) : undefined);
   return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, model: modelOf(configOptions), modes, exposedProxyTools };
 }
