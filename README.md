@@ -148,6 +148,57 @@ Every slot also accepts `plugin: identity`.
 
 Each stage works in a fresh git worktree, which has no `node_modules` or `.venv`. Add `workspace: {link: [node_modules]}` and jig links the project's own copies into every worktree, so the gates find their tools. Links are never committed, and jig never installs anything.
 
+## Benchmarks
+
+`jig experiment` runs the variants on one task, and one task says little. `jig bench` runs every variant on the same suite of tasks, each with its own hidden acceptance check, and reports pass rates with intervals.
+
+### The suite file
+
+```yaml
+version: 1
+project: ../ts-lib             # the root of a git repo, relative to this file
+base: main                     # optional git ref every run starts from (default HEAD)
+tasks:
+  - id: inv-1                  # the task id in telemetry; [a-z0-9][a-z0-9._-]*, at most 96 characters
+    file: tasks/inv-1.md       # the task text (or `text:` inline), relative to this file
+    solution: solutions/inv-1.patch   # optional, for --validate only; never shown to an agent
+```
+
+### Hidden checks per task
+
+In slot params, `{task_id}` is the run's task id (`t-check` in `jig check`), next to `{factory_dir}`:
+
+```yaml
+slots:
+  verification:
+    acceptance: {plugin: bun-test, visibility: hidden, params: {paths: ["{factory_dir}/hidden/{task_id}"]}}
+```
+
+The variants come from one of the factory's `experiments`.
+
+### Validate, run, resume
+
+```sh
+jig bench --validate --suite bench.yaml factory.yaml              # check the instrument, zero tokens
+jig bench factory.yaml models --suite bench.yaml --plan           # the order of the runs, and their count
+jig bench factory.yaml models --suite bench.yaml --repeats 3      # also: --tasks a,b  --seed n  --max-runs n
+jig bench --resume b-... --max-runs 10                            # continue where it stopped
+jig bench --report b-... [--json]
+```
+
+- `--validate` takes each task in a temporary worktree at `base`. The hidden checks must **fail** there. With the task's `solution` applied, every check of the last stage's gate and every hidden check must **pass**. It prints one line per task and exits with 1 on any problem. Run it before spending tokens: a check that cannot run, or whose files are missing, can look like a failure at base, and only the solution shows the difference.
+- The plan is repeat-major. Inside each repeat the tasks, and the variants of each task, are in a seeded shuffle (`--seed`, default 1). A benchmark stopped half way has covered every variant about equally, and drift (time of day, load, quota) hits them alike.
+- Every variant gets a dry run before the first run. The state is in `$JIG_HOME/bench/<bench-id>/state.json`, written after every run.
+- A harness failure (quota, timeout, crash, or a stage jig could not run) says nothing about the variant: the run is not counted, and `--resume` tries it again. Two in a row stop the benchmark. `--max-runs` stops it after n runs, to spread it over quota windows.
+- `--resume` refuses when the suite (project, base, task ids or texts) or a variant's fingerprint changed, and every run starts from the commit `base` pointed to at the start. The files your hidden checks read are in neither hash: do not edit them during a benchmark.
+
+### Reading the report
+
+- **Per variant:** valid runs, harness failures, passes, the pass rate with its 95% Wilson interval, median tokens, time and cost (at API prices, when every session of a run reported one), and mean rounds per run.
+- **Task × variant:** passes / runs. A task `separates` the variants when their pass rates differ. One that is `all pass` or `all fail` says nothing about them (`same`: equal partial rates; `incomplete`: a variant has no run yet).
+- **Paired by task**, against the experiment's first variant: on how many tasks the pass rate is higher, lower or equal, and the mean per-task difference.
+- **Notes:** `too few runs to compare` (under 5 valid runs), different topologies, and `intervals overlap: no clear difference`. Runs a person stepped into are not counted; runs with a polluted context are counted and flagged.
+
 ## Swarms: an orchestrator and agents in parallel
 
 A `swarm` stage runs one agent per subtask, at most `parallel` at a time.

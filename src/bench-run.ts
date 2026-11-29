@@ -1,0 +1,216 @@
+// The kernel side of `jig bench`: run the plan cell by cell, keep the state on disk, and validate a
+// suite's tasks in temporary worktrees. The decisions are in bench.ts.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  type BenchReport, type BenchState, FAILURES_IN_A_ROW, type CellStatus, type Stop, type Suite, type Task,
+  benchPlan, benchReport, cellDone, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, selectTasks, shouldStop,
+} from "./bench.ts";
+import { dryRun, printFindings } from "./check.ts";
+import { type Loaded, loadFactory } from "./config.ts";
+import { type Check, loadPlugins, runCheck } from "./plugins.ts";
+import { TELEMETRY, fingerprint, isHarnessFailure, runWorkflow } from "./run.ts";
+import { stageChecks } from "./session.ts";
+import { readEvents } from "./telemetry.ts";
+import { JIG_HOME, JIG_ROOT, binDirs, git, linkWorkspace } from "./util.ts";
+
+const stateFile = (id: string) => join(JIG_HOME, "bench", id, "state.json");
+
+/** Edge: write the state atomically: a stopped process leaves the old file or the new one. */
+function saveState(s: BenchState) {
+  const file = stateFile(s.id);
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(`${file}.tmp`, JSON.stringify(s, null, 2));
+  renameSync(`${file}.tmp`, file);
+}
+
+export function loadState(id: string): BenchState {
+  if (!/^b-[a-z0-9]+$/.test(id) || !existsSync(stateFile(id))) throw new Error(`no benchmark ${id}`);
+  return JSON.parse(readFileSync(stateFile(id), "utf8")) as BenchState;
+}
+
+export const reportOf = (id: string): BenchReport => {
+  const s = loadState(id);
+  const ids = s.cells.flatMap((c) => (c.run ? [c.run] : []));
+  return benchReport(s.cells, runNumbers(readEvents(TELEMETRY), ids), s);
+};
+
+const fingerprintOf = (l: Loaded) => fingerprint(l, loadPlugins(l.cfg, l.dir));
+
+export type BenchInput = { factory: string; experiment: string; suite: string; repeats?: number; tasks?: string; seed: number };
+
+/** Edge: read the suite and the factory; the plan is a pure function of them. */
+export function planBench(p: BenchInput) {
+  const base = loadFactory(p.factory);
+  const e = base.cfg.experiments[p.experiment];
+  if (!e) throw new Error(`unknown experiment ${p.experiment}`);
+  const suite = loadSuite(p.suite);
+  const tasks = selectTasks(suite.tasks, p.tasks).map((t) => t.id);
+  const variants = Object.keys(e.variants).map((v) => `${p.experiment}/${v}`);
+  if (!variants.length) throw new Error(`experiment ${p.experiment} has no variants`);
+  const repeats = p.repeats ?? e.repeats;
+  return { factory: base.path, suite, tasks, variants, repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
+}
+
+export type BenchOutcome = { id: string; stopped?: Stop | "config_changed" };
+type Options = { maxRuns?: number; say?: (line: string) => void };
+
+/** Edge: a dry run of every variant: a run must not start on a config that cannot work here. */
+async function checkVariants(factory: string, variants: string[], project: string, say: (line: string) => void) {
+  await variants.reduce<Promise<void>>(async (acc, v) => {
+    await acc;
+    say(`dry run ${v}`);
+    const findings = await dryRun(loadFactory(factory, v), project, { live: true });
+    printFindings(findings);
+    if (findings.some((f) => !f.ok)) throw new Error(`dry run failed for ${v}`);
+  }, Promise.resolve());
+}
+
+/** Edge: run the cells that are not done, saving the state after every run. */
+async function runCells(initial: BenchState, suite: Suite, o: Options): Promise<BenchOutcome> {
+  const say = o.say ?? console.log;
+  const resume = `Resume: jig bench --resume ${initial.id}`;
+  const step = async (s: BenchState, todo: number[], ran: CellStatus[]): Promise<BenchOutcome> => {
+    const stop = shouldStop(ran, o.maxRuns);
+    if (stop === "harness_failures") {
+      say(`\nstopped: ${FAILURES_IN_A_ROW} harness failures in a row (quota or harness problem?). ${resume}`);
+      return { id: s.id, stopped: stop };
+    }
+    const [index, ...rest] = todo;
+    if (index === undefined) {
+      const failed = nextCells(s.cells).length;
+      if (failed) say(`\n${failed} cell(s) ended in a harness failure and are not counted. ${resume}`);
+      return { id: s.id };
+    }
+    if (stop) {
+      say(`\nstopped: --max-runs ${o.maxRuns} reached. ${resume}`);
+      return { id: s.id, stopped: stop };
+    }
+    const cell = s.cells[index];
+    const l = loadFactory(s.factory, cell.variant);
+    // the factory's files can be edited while a long benchmark runs
+    if (fingerprintOf(l) !== s.fp[cell.variant]) {
+      say(`\nstopped: variant ${cell.variant} changed while the benchmark ran; its numbers would mix two configs`);
+      return { id: s.id, stopped: "config_changed" };
+    }
+    say(`\n[${index + 1}/${s.cells.length}] ${cell.task} × ${cell.variant} (repeat ${cell.repeat})`);
+    const r = await runWorkflow({ l, project: suite.project, task: suite.tasks.find((t) => t.id === cell.task)!.text, taskId: cell.task, base: s.base });
+    say(`${r.status}  run=${r.run}`);
+    // "error": jig could not run a stage (the harness did not start, ...): it says nothing about the variant either
+    const harnessFailure = isHarnessFailure(r.status) || r.status === "error";
+    const next = cellDone(s, index, { run: r.run, harnessFailure });
+    saveState(next);
+    return step(next, rest, [...ran, next.cells[index].status]);
+  };
+  return step(initial, nextCells(initial.cells), []);
+}
+
+export async function startBench(p: BenchInput & Options): Promise<BenchOutcome> {
+  const say = p.say ?? console.log;
+  const b = planBench(p);
+  const base = git(b.suite.project, ["rev-parse", "--verify", `${b.suite.base ?? "HEAD"}^{commit}`]);
+  say(b.summary);
+  await checkVariants(b.factory, b.variants, b.suite.project, say);
+  const state: BenchState = {
+    version: 1,
+    id: `b-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    suite: b.suite.path,
+    suite_hash: b.suite.hash,
+    factory: b.factory,
+    base,
+    seed: p.seed,
+    repeats: b.repeats,
+    tasks: b.tasks,
+    variants: b.variants,
+    fp: Object.fromEntries(b.variants.map((v) => [v, fingerprintOf(loadFactory(b.factory, v))])),
+    cells: pendingCells(b.plan),
+  };
+  saveState(state);
+  say(`\nbench ${state.id}`);
+  return runCells(state, b.suite, p);
+}
+
+export async function resumeBench(id: string, o: Options = {}): Promise<BenchOutcome> {
+  const say = o.say ?? console.log;
+  const s = loadState(id);
+  const suite = loadSuite(s.suite);
+  const fp = Object.fromEntries(
+    s.variants.flatMap((v) => {
+      try {
+        return [[v, fingerprintOf(loadFactory(s.factory, v))]];
+      } catch (e) {
+        say(`${v}: ${(e as Error).message}`);
+        return [];
+      }
+    }),
+  );
+  const problems = resumeProblems(s, suite.hash, fp);
+  if (problems.length) throw new Error(`cannot resume ${id}: ${problems.join("; ")}. The numbers would mix two configs: start a new benchmark.`);
+  const left = nextCells(s.cells);
+  say(`bench ${id}: ${left.length} of ${s.cells.length} run(s) left`);
+  if (!left.length) return { id };
+  await checkVariants(s.factory, [...new Set(left.map((i) => s.cells[i].variant))], suite.project, say);
+  return runCells(s, suite, o);
+}
+
+// ---------- validate: check the instrument, zero tokens ----------
+
+/** Every check some stage (or swarm role) gates on, and the last stage's gate. */
+function validationChecks(l: Loaded, taskId: string) {
+  const plugins = loadPlugins(l.cfg, l.dir);
+  const stages = Object.values(l.cfg.workflow);
+  const gates = stages.flatMap((st) => [...st.gate, ...Object.values(st.swarm?.roles ?? {}).flatMap((r) => r.gate)]);
+  const resolveGate = (gate: string[]) => {
+    const c = stageChecks(l.cfg, plugins, { ...stages[0], gate }, l.dir, taskId);
+    return [...c.gates, ...c.hidden].filter((x) => x.plugin !== "identity");
+  };
+  const hidden = resolveGate([...new Set(gates)]).filter((c) => c.visibility === "hidden");
+  const last = resolveGate(stages.at(-1)!.gate);
+  return { hidden, solved: [...last, ...hidden.filter((h) => !last.some((c) => c.slot === h.slot))] };
+}
+
+/** Edge: one task in a temporary worktree at `base`: the problems found. */
+function validateTask(l: Loaded, project: string, base: string, task: Task): string[] {
+  const tmp = mkdtempSync(join(tmpdir(), "jig-bench-"));
+  const wt = join(tmp, "wt");
+  try {
+    git(project, ["worktree", "add", "-q", "--detach", wt, base]);
+    linkWorkspace(project, wt, l.cfg.workspace.link);
+    const dirs = binDirs(wt, project, JIG_ROOT);
+    const run = (c: Check) => ({ slot: c.slot, r: runCheck(c, wt, dirs) });
+    const checks = validationChecks(l, task.id);
+    if (!checks.hidden.length) return ["no hidden check: the task measures nothing"];
+    const before = checks.hidden.map(run).flatMap(({ slot, r }) =>
+      r.status === "fail" ? [] : [r.status === "pass" ? `hidden check ${slot} passes at base: the task measures nothing` : `hidden check ${slot} could not run: ${r.output.trim().split("\n")[0]}`],
+    );
+    if (!task.solution) return before;
+    try {
+      git(wt, ["apply", task.solution]);
+    } catch (e) {
+      return [...before, `the solution does not apply: ${(e as Error).message}`];
+    }
+    const after = checks.solved.map(run).flatMap(({ slot, r }) => (r.status === "pass" ? [] : [`check ${slot} ${r.status === "fail" ? "fails" : "could not run"} with the solution`]));
+    return [...before, ...after];
+  } catch (e) {
+    return [(e as Error).message];
+  } finally {
+    if (existsSync(wt)) git(project, ["worktree", "remove", "--force", wt]);
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Edge: validate the suite's tasks against the factory's checks, one line per task. True when all are ok. */
+export function validateSuite(p: { factory: string; suite: string; variant?: string; tasks?: string; say?: (line: string) => void }): boolean {
+  const say = p.say ?? console.log;
+  const l = loadFactory(resolve(p.factory), p.variant);
+  const suite = loadSuite(p.suite);
+  const base = git(suite.project, ["rev-parse", "--verify", `${suite.base ?? "HEAD"}^{commit}`]);
+  return selectTasks(suite.tasks, p.tasks)
+    .map((t) => {
+      const problems = validateTask(l, suite.project, base, t);
+      say(`${t.id}: ${problems.length ? problems.join("; ") : t.solution ? "ok" : "ok (no solution: not checked that it can pass)"}`);
+      return problems.length === 0;
+    })
+    .every(Boolean);
+}

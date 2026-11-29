@@ -1,0 +1,361 @@
+// `jig bench`: an experiment over a suite of tasks (docs/specs/bench.md). The suite file, the plan,
+// the state transitions and the report are pure functions of data; only `loadSuite` reads files.
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { parse } from "yaml";
+import { z } from "zod";
+import type { TelemetryEvent } from "./telemetry.ts";
+import { canonical, git, sha, short } from "./util.ts";
+
+// ---------- the suite ----------
+
+// the id is the run's task id in telemetry (96 characters at most) and part of paths ({task_id})
+const TaskId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,95}$/, "must match [a-z0-9][a-z0-9._-]* (at most 96 characters)");
+
+const SuiteTask = z
+  .object({ id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional() })
+  .strict()
+  .refine((t) => (t.file === undefined) !== (t.text === undefined), { message: "needs exactly one of file and text" });
+
+export const SuiteFile = z
+  .object({ version: z.literal(1), project: z.string(), base: z.string().optional(), tasks: z.array(SuiteTask).min(1) })
+  .strict();
+export type SuiteFile = z.infer<typeof SuiteFile>;
+
+const duplicates = (xs: string[]) => [...new Set(xs.filter((x, i) => xs.indexOf(x) !== i))];
+
+/** Pure: parsed YAML → the suite, or the list of problems. */
+export function parseSuite(raw: unknown): { suite: SuiteFile; problems: [] } | { suite?: undefined; problems: string[] } {
+  const r = SuiteFile.safeParse(raw);
+  if (!r.success) return { problems: r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`) };
+  const twice = duplicates(r.data.tasks.map((t) => t.id));
+  return twice.length ? { problems: twice.map((id) => `duplicate task id ${id}`) } : { suite: r.data, problems: [] };
+}
+
+export type Task = { id: string; text: string; solution?: string };
+/** A loaded suite: absolute paths, task texts read, and the hash of what a run depends on. */
+export type Suite = { path: string; project: string; base?: string; tasks: Task[]; hash: string };
+
+/** Pure: changes when the project, the base or a task's id or text changes (solutions never reach a run). */
+export const suiteHash = (s: Pick<SuiteFile, "project" | "base">, tasks: Task[]) =>
+  sha(canonical({ project: s.project, base: s.base ?? null, tasks: tasks.map(({ id, text }) => ({ id, text })) })).slice(0, 12);
+
+/** Edge: is this directory the root of a git repository? */
+const isRepoRoot = (dir: string) => {
+  try {
+    return realpathSync(git(dir, ["rev-parse", "--show-toplevel"])) === realpathSync(dir);
+  } catch {
+    return false;
+  }
+};
+
+/** Edge: read a suite file and the files it names. Throws with every problem found. */
+export function loadSuite(path: string): Suite {
+  const abs = resolve(path);
+  const reject = (problems: string[]): never => {
+    throw new Error(`suite ${path}: ${problems.join("; ")}`);
+  };
+  if (!existsSync(abs)) return reject(["not found"]);
+  const r = parseSuite(parse(readFileSync(abs, "utf8")));
+  if (!r.suite) return reject(r.problems);
+  const { suite } = r;
+  const at = (p: string) => resolve(dirname(abs), p);
+  const project = at(suite.project);
+  const problems = [
+    ...(isRepoRoot(project) ? [] : [`project ${suite.project} is not a git repo`]),
+    ...suite.tasks.flatMap((t) => [t.file, t.solution].flatMap((f) => (f !== undefined && !existsSync(at(f)) ? [`task ${t.id}: file ${f} not found`] : []))),
+  ];
+  if (problems.length) return reject(problems);
+  const tasks = suite.tasks.map((t) => ({ id: t.id, text: t.text ?? readFileSync(at(t.file!), "utf8"), ...(t.solution ? { solution: at(t.solution) } : {}) }));
+  return { path: abs, project, ...(suite.base ? { base: suite.base } : {}), tasks, hash: suiteHash(suite, tasks) };
+}
+
+/** Pure: the tasks named in "a,b" (all of them without a filter), in suite order. */
+export function selectTasks<T extends { id: string }>(tasks: T[], filter?: string): T[] {
+  if (filter === undefined) return tasks;
+  const want = filter.split(",").map((x) => x.trim()).filter(Boolean);
+  const unknown = want.filter((id) => !tasks.some((t) => t.id === id));
+  if (unknown.length || !want.length) throw new Error(unknown.length ? `unknown task(s): ${unknown.join(", ")}` : "no task selected");
+  return tasks.filter((t) => want.includes(t.id));
+}
+
+// ---------- the plan ----------
+
+export type Cell = { task: string; variant: string; repeat: number };
+
+/** Pure: a seeded shuffle: the order of the items' hashes under the key. */
+const shuffle = (xs: string[], key: unknown[]) =>
+  xs.map((x) => ({ x, h: sha(canonical([...key, x])) })).sort((a, b) => a.h.localeCompare(b.h)).map(({ x }) => x);
+
+/**
+ * Pure: every (task, variant, repeat) once. Repeat-major, so a benchmark stopped half way covers
+ * every variant about equally; inside a repeat the tasks, and the variants of each task, are shuffled.
+ */
+export const benchPlan = (tasks: string[], variants: string[], repeats: number, seed: number): Cell[] =>
+  Array.from({ length: repeats }, (_, i) => i + 1).flatMap((repeat) =>
+    shuffle(tasks, [seed, repeat]).flatMap((task) => shuffle(variants, [seed, repeat, task]).map((variant) => ({ task, variant, repeat }))),
+  );
+
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+export const planSummary = (tasks: number, variants: number, repeats: number) =>
+  `${count(tasks * variants * repeats, "run")} (${count(tasks, "task")} × ${count(variants, "variant")} × ${count(repeats, "repeat")})`;
+
+// ---------- state ----------
+
+export type CellStatus = "pending" | "done" | "harness_failure";
+/** `run` is the cell's latest run; `failed` lists every run of it that ended in a harness failure. */
+export type StateCell = Cell & { status: CellStatus; run?: string; failed: string[] };
+
+export type BenchState = {
+  version: 1;
+  id: string;
+  suite: string;
+  suite_hash: string;
+  factory: string;
+  base: string; // the commit every run starts from, resolved when the benchmark started
+  seed: number;
+  repeats: number;
+  tasks: string[]; // in suite order
+  variants: string[]; // in experiment order: the first one is the baseline
+  fp: Record<string, string>;
+  cells: StateCell[];
+};
+
+export const pendingCells = (plan: Cell[]): StateCell[] => plan.map((c) => ({ ...c, status: "pending", failed: [] }));
+
+/** Pure: the state after cell `index` ran. */
+export const cellDone = (s: BenchState, index: number, r: { run: string; harnessFailure: boolean }): BenchState => ({
+  ...s,
+  cells: s.cells.map((c, i) =>
+    i === index ? { ...c, run: r.run, status: r.harnessFailure ? "harness_failure" : "done", failed: r.harnessFailure ? [...c.failed, r.run] : c.failed } : c,
+  ),
+});
+
+/** Pure: the cells still to run, as indexes in plan order. Harness failures are tried again. */
+export const nextCells = (cells: Pick<StateCell, "status">[]) => cells.flatMap((c, i) => (c.status === "done" ? [] : [i]));
+
+export const FAILURES_IN_A_ROW = 2;
+export type Stop = "harness_failures" | "max_runs";
+
+/** Pure: whether to stop, given the outcomes of the runs of this invocation. */
+export function shouldStop(ran: CellStatus[], maxRuns?: number): Stop | undefined {
+  const last = ran.slice(-FAILURES_IN_A_ROW);
+  if (last.length === FAILURES_IN_A_ROW && last.every((s) => s === "harness_failure")) return "harness_failures";
+  return maxRuns !== undefined && ran.length >= maxRuns ? "max_runs" : undefined;
+}
+
+/** Pure: why a benchmark cannot resume: its numbers would mix two configs. */
+export const resumeProblems = (s: BenchState, suiteHashNow: string, fpNow: Record<string, string>) => [
+  ...(suiteHashNow !== s.suite_hash ? [`the suite changed (${s.suite_hash} → ${suiteHashNow})`] : []),
+  ...s.variants.flatMap((v) => (fpNow[v] !== s.fp[v] ? [`variant ${v} changed (fp ${s.fp[v]} → ${fpNow[v] ?? "missing"})`] : [])),
+];
+
+// ---------- results ----------
+
+export type RunNumbers = {
+  run: string; status: string; tokens: number; ms: number; rounds: number;
+  cost?: number; // USD at API prices; unknown unless every agent session reported one
+  topo?: string; steered?: boolean; polluted?: boolean;
+};
+
+type E<S extends TelemetryEvent["span"]> = Extract<TelemetryEvent, { span: S }>;
+const of = <S extends TelemetryEvent["span"]>(ev: TelemetryEvent[], s: S) => ev.filter((e): e is E<S> => e.span === s);
+const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+/** Pure: a run's cost in USD. Harnesses report it cumulatively per session (a stage visit, or a swarm agent). */
+function costOf(turns: E<"turn">[]): number | undefined {
+  const sessions = turns.reduce((m, t) => {
+    const key = `${t.stage}.${t.visit ?? 1}.${t.agent ?? 0}`;
+    return m.set(key, [...(m.get(key) ?? []), ...(t.cost_micro_usd === undefined ? [] : [t.cost_micro_usd])]);
+  }, new Map<string, number[]>());
+  const costs = [...sessions.values()];
+  return costs.length && costs.every((c) => c.length) ? total(costs.map((c) => Math.max(...c))) / 1e6 : undefined;
+}
+
+/** Pure: the numbers of the finished runs among `ids`, from telemetry. */
+export function runNumbers(ev: TelemetryEvent[], ids: string[]): RunNumbers[] {
+  const wanted = new Set(ids);
+  const byRun = ev.reduce((m, e) => {
+    if (!wanted.has(e.run)) return m;
+    const list = m.get(e.run);
+    if (list) list.push(e);
+    else m.set(e.run, [e]);
+    return m;
+  }, new Map<string, TelemetryEvent[]>());
+  return [...byRun].flatMap(([run, events]) => {
+    const end = of(events, "run.end")[0];
+    if (!end) return [];
+    const stages = of(events, "stage.end");
+    const cost = costOf(of(events, "turn"));
+    return [{
+      run, status: end.status, tokens: end.tokens_total, ms: end.ms,
+      rounds: total(stages.filter((s) => s.agent === undefined).map((s) => s.rounds)), // a swarm's row already sums its agents
+      ...(cost === undefined ? {} : { cost }),
+      ...(end.topo ? { topo: end.topo } : {}),
+      ...((end.interventions ?? 0) > 0 || end.status === "stopped" ? { steered: true } : {}),
+      ...(stages.some((s) => s.context === "polluted") ? { polluted: true } : {}),
+    }];
+  });
+}
+
+// ---------- report ----------
+
+const Z = 1.959964; // 95%
+export const MIN_RUNS = 5;
+
+export type Interval = [low: number, high: number];
+
+/** Pure: the 95% Wilson score interval of a pass rate; [0, 1] without runs. */
+export function wilson(passes: number, n: number): Interval {
+  if (n === 0) return [0, 1];
+  const p = passes / n;
+  const d = 1 + (Z * Z) / n;
+  const center = (p + (Z * Z) / (2 * n)) / d;
+  const half = (Z / d) * Math.sqrt((p * (1 - p)) / n + (Z * Z) / (4 * n * n));
+  // clamped to the observed rate too: rounding must not push 0 or 1 outside
+  return [Math.max(0, Math.min(p, center - half)), Math.min(1, Math.max(p, center + half))];
+}
+
+export function median(xs: number[]): number | undefined {
+  if (!xs.length) return undefined;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+const mean = (xs: number[]) => (xs.length ? total(xs) / xs.length : undefined);
+
+export type VariantReport = {
+  variant: string; runs: number; harness_failures: number; passes: number; interval: Interval;
+  pass_rate?: number; median_tokens?: number; median_ms?: number; median_cost_usd?: number; mean_rounds?: number;
+};
+export type Score = { passes: number; runs: number };
+export type TaskVerdict = "separates" | "all pass" | "all fail" | "same" | "incomplete";
+export type TaskReport = { task: string; results: Record<string, Score>; verdict: TaskVerdict };
+export type Paired = { variant: string; baseline: string; tasks: number; higher: number; lower: number; equal: number; mean_diff?: number };
+export type BenchReport = {
+  cells: Record<CellStatus, number>;
+  variants: VariantReport[];
+  matrix: TaskReport[];
+  paired: Paired[];
+  notes: string[];
+};
+
+const rate = (s: Score) => s.passes / s.runs;
+const EPSILON = 1e-9;
+
+/** Pure: whether a task tells the variants apart. One that all pass, or all fail, says nothing. */
+function verdictOf(scores: Score[]): TaskVerdict {
+  const rates = scores.filter((s) => s.runs).map(rate);
+  if (rates.some((r) => Math.abs(r - rates[0]) > EPSILON)) return "separates";
+  if (!rates.length || rates.length < scores.length) return "incomplete";
+  return rates[0] === 1 ? "all pass" : rates[0] === 0 ? "all fail" : "same";
+}
+
+/** Pure: a variant against the baseline, over the tasks both have runs on. */
+function pairedOf(matrix: TaskReport[], variant: string, baseline: string): Paired {
+  const diffs = matrix.flatMap(({ results }) => {
+    const [a, b] = [results[variant], results[baseline]];
+    return a.runs && b.runs ? [rate(a) - rate(b)] : [];
+  });
+  const m = mean(diffs);
+  return {
+    variant, baseline, tasks: diffs.length,
+    higher: diffs.filter((d) => d > EPSILON).length, lower: diffs.filter((d) => d < -EPSILON).length, equal: diffs.filter((d) => Math.abs(d) <= EPSILON).length,
+    ...(m === undefined ? {} : { mean_diff: m }),
+  };
+}
+
+const optional = <K extends string>(key: K, v: number | undefined) => (v === undefined ? {} : ({ [key]: v } as Record<K, number>));
+
+const overlap = (a: Interval, b: Interval) => a[0] <= b[1] && b[0] <= a[1];
+
+/**
+ * Pure: the report of a benchmark from its cells and the runs' numbers. `order` gives the variants
+ * (the first one is the baseline) and the tasks. Only finished cells count; harness failures are
+ * counted apart, and so are runs a person stepped into.
+ */
+export function benchReport(cells: StateCell[], runs: RunNumbers[], order: { variants: string[]; tasks: string[] }): BenchReport {
+  const byId = new Map(runs.map((r) => [r.run, r]));
+  const done = cells.filter((c) => c.status === "done");
+  const found = done.flatMap((c) => {
+    const r = byId.get(c.run!);
+    return r ? [{ ...c, r }] : [];
+  });
+  const valid = found.filter((c) => !c.r.steered);
+  const score = (xs: typeof valid): Score => ({ passes: xs.filter((c) => c.r.status === "pass").length, runs: xs.length });
+  const variants = order.variants.map((variant): VariantReport => {
+    const own = valid.filter((c) => c.variant === variant);
+    const s = score(own);
+    return {
+      variant, runs: s.runs, passes: s.passes, interval: wilson(s.passes, s.runs),
+      harness_failures: total(cells.filter((c) => c.variant === variant).map((c) => c.failed.length)),
+      ...optional("pass_rate", s.runs ? rate(s) : undefined),
+      ...optional("median_tokens", median(own.map((c) => c.r.tokens))),
+      ...optional("median_ms", median(own.map((c) => c.r.ms))),
+      ...optional("median_cost_usd", median(own.flatMap((c) => (c.r.cost === undefined ? [] : [c.r.cost])))),
+      ...optional("mean_rounds", mean(own.map((c) => c.r.rounds))),
+    };
+  });
+  const matrix = order.tasks.map((task): TaskReport => {
+    const results = Object.fromEntries(order.variants.map((v) => [v, score(valid.filter((c) => c.task === task && c.variant === v))]));
+    return { task, results, verdict: verdictOf(Object.values(results)) };
+  });
+  const [baseline, ...others] = order.variants;
+  const topos = new Set(found.flatMap((c) => (c.r.topo ? [c.r.topo] : [])));
+  const missing = done.length - found.length;
+  const steered = found.length - valid.length;
+  const polluted = valid.filter((c) => c.r.polluted).length;
+  const withRuns = variants.filter((v) => v.runs);
+  const notes = [
+    ...variants.filter((v) => v.runs < MIN_RUNS).map((v) => `too few runs to compare: ${v.variant} has ${v.runs} valid run(s), ${MIN_RUNS} needed`),
+    ...(topos.size > 1 ? [`warning: the variants have different topologies (${[...topos].join(", ")}); only the same topology is comparable`] : []),
+    ...withRuns.flatMap((a, i) => withRuns.slice(i + 1).flatMap((b) => (overlap(a.interval, b.interval) ? [`intervals overlap: no clear difference (${a.variant}, ${b.variant})`] : []))),
+    ...(steered ? [`${steered} run(s) a person stepped into are not counted`] : []),
+    ...(polluted ? [`warning: ${polluted} counted run(s) have a polluted context (see jig report)`] : []),
+    ...(missing ? [`${missing} finished run(s) have no result in telemetry`] : []),
+  ];
+  const cellsWith = (status: CellStatus) => cells.filter((c) => c.status === status).length;
+  return {
+    cells: { done: cellsWith("done"), pending: cellsWith("pending"), harness_failure: cellsWith("harness_failure") },
+    variants, matrix, paired: others.map((v) => pairedOf(matrix, v, baseline)), notes,
+  };
+}
+
+// ---------- rendering ----------
+
+const pad = (rows: string[][]) => {
+  const w = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
+  return rows.map((r) => `  ${r.map((c, i) => c.padEnd(w[i])).join("  ").trimEnd()}`);
+};
+const percent = (x: number) => `${Math.round(x * 100)}%`;
+const known = (x: number | undefined, f: (x: number) => string) => (x === undefined ? "-" : f(x));
+
+/** Pure: the report as plain text for a terminal. */
+export function renderBench(r: BenchReport): string {
+  const names = r.variants.map((v) => v.variant);
+  const variants = pad([
+    ["variant", "runs", "harness-fail", "passes", "pass rate", "95% interval", "tokens(median)", "time(median)", "cost(median, API prices)", "rounds(mean)"],
+    ...r.variants.map((v) => [
+      v.variant, String(v.runs), String(v.harness_failures), String(v.passes), known(v.pass_rate, percent),
+      v.runs ? `${percent(v.interval[0])}–${percent(v.interval[1])}` : "-",
+      known(v.median_tokens, (x) => short(Math.round(x))), known(v.median_ms, (x) => `${(x / 1000).toFixed(1)}s`),
+      known(v.median_cost_usd, (x) => `$${x.toFixed(4)}`), known(v.mean_rounds, (x) => x.toFixed(2)),
+    ]),
+  ]);
+  const matrix = pad([
+    ["task", ...names, ""],
+    ...r.matrix.map((t) => [t.task, ...names.map((v) => (t.results[v].runs ? `${t.results[v].passes}/${t.results[v].runs}` : "-")), t.verdict]),
+  ]);
+  const paired = r.paired.map(
+    (p) => `  ${p.variant} vs ${p.baseline}: ${p.tasks} task(s): higher ${p.higher}, lower ${p.lower}, equal ${p.equal}; mean difference ${known(p.mean_diff, (d) => `${d > 0 ? "+" : ""}${Math.round(d * 100)} points`)}`,
+  );
+  return [
+    `cells: ${r.cells.done} done, ${r.cells.pending} pending, ${r.cells.harness_failure} harness failure`,
+    "", ...variants,
+    "", "passes / runs by task", ...matrix,
+    ...(paired.length ? ["", "paired by task (against the baseline)", ...paired] : []),
+    ...(r.notes.length ? ["", ...r.notes] : []),
+  ].join("\n");
+}

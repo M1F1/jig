@@ -1,16 +1,17 @@
 // jig's module architecture, checked by dependency-cruiser (`bun run arch`), like tach for Python.
 //
 //   adapters    cli · acp · watch · report · push          people and editors
-//   kernel      run · check · session · proxy · env        runs agents, git, processes
+//   kernel      run · check · session · proxy · env ·      runs agents, git, processes
+//               bench-run
 //   domain      config · graph · permissions · swarm ·     pure rules over configs and logs
-//               stats · plugins · harness · runner
+//               stats · plugins · harness · runner · bench
 //   contracts   live · telemetry · rpc · util              formats and small helpers
 //
 // A layer imports only from layers below it. Type-only imports are allowed across layers.
 const layer = (...names) => `^src/(${names.join("|")})\\.ts$`;
 const ADAPTERS = layer("cli", "acp", "watch", "ui", "report", "push");
-const KERNEL = layer("run", "check", "session", "proxy", "env", "subtasks-check");
-const DOMAIN = layer("config", "graph", "permissions", "swarm", "team", "stats", "ui-data", "plugins", "harness", "runner");
+const KERNEL = layer("run", "check", "session", "proxy", "env", "subtasks-check", "bench-run");
+const DOMAIN = layer("config", "graph", "permissions", "swarm", "team", "stats", "ui-data", "plugins", "harness", "runner", "bench");
 const CONTRACTS = layer("live", "telemetry", "rpc", "util");
 const value = { dependencyTypesNot: ["type-only"] };
 

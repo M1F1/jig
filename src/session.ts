@@ -16,8 +16,8 @@ import { JIG_ROOT, expand, expandArgs, git } from "./util.ts";
 
 export type StageChecks = { gates: Check[]; agentTools: Check[]; hidden: Check[] };
 
-export function stageChecks(cfg: Factory, plugins: Map<string, Plugin>, stage: Stage, factoryDir: string): StageChecks {
-  const all = stage.gate.map((g) => resolveCheck(cfg, plugins, g, factoryDir));
+export function stageChecks(cfg: Factory, plugins: Map<string, Plugin>, stage: Stage, factoryDir: string, taskId?: string): StageChecks {
+  const all = stage.gate.map((g) => resolveCheck(cfg, plugins, g, factoryDir, taskId));
   return {
     gates: all.filter((c) => c.visibility !== "hidden"),
     agentTools: all.filter((c) => c.visibility === "agent" && c.plugin !== "identity"),
