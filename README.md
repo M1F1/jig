@@ -142,7 +142,7 @@ Output formats: `tsc`, `lines`, `regex` (`pattern`), `junit` (`file`) and `exit-
 Built-in plugins:
 - TypeScript: `tsc` (types), `biome` (lint), `depcruise` (module architecture, like tach), `bun-test` (from the JUnit report), `mutation` (Stryker; passes at a minimal mutation score, and each surviving mutant is a finding). Tools are found in the project's `node_modules/.bin` first.
 - Python: `ruff`, `ruff-format`, `mypy`, `pytest` (from the JUnit report). Tools are found in the project's `.venv/bin` first.
-- Any language: `banned-patterns` (with a `glob`) and `command`.
+- Any language: `banned-patterns` (with a `glob`), `command`, and `overlay-test` (tests laid over a copy of the project, see [Tasks from history](#tasks-from-history)).
 
 Every slot also accepts `plugin: identity`.
 
@@ -166,7 +166,10 @@ tasks:
     solution: solutions/inv-1.patch   # optional, for --validate only; never shown to an agent
     kind: bug                  # optional: feature, bug, refactor or other (default)
     split: dev                 # optional: dev (default) or holdout
+    base: 1a2b3c4              # optional: this task's own start commit, instead of the suite's
 ```
+
+With `snapshot: true` every task runs on a repo that holds only the tree of its base (see [Tasks from history](#tasks-from-history)).
 
 A suite, and any single task, can also declare an [objective](#objectives).
 
@@ -197,7 +200,7 @@ jig bench --report b-... [--json] [--objective other.yaml]
 - The plan is repeat-major. Inside each repeat the tasks, and the variants of each task, are in a seeded shuffle (`--seed`, default 1). A benchmark stopped half way has covered every variant about equally, and drift (time of day, load, quota) hits them alike.
 - Every variant gets a dry run before the first run. The state is in `$JIG_HOME/bench/<bench-id>/state.json`, written after every run.
 - A harness failure (quota, timeout, crash, or a stage jig could not run) says nothing about the variant: the run is not counted, and `--resume` tries it again. Two in a row stop the benchmark. `--max-runs` stops it after n runs, to spread it over quota windows.
-- `--resume` refuses when the suite (project, base, task ids, texts or splits) or a variant's fingerprint changed, and every run starts from the commit `base` pointed to at the start. The files your hidden checks read are in neither hash: do not edit them during a benchmark.
+- `--resume` refuses when the suite (project, bases, `snapshot`, task ids, texts or splits) or a variant's fingerprint changed, and every run starts from the commit `base` pointed to at the start. The files your hidden checks read are in neither hash: do not edit them during a benchmark.
 
 ### Splits: dev and holdout
 
@@ -295,6 +298,42 @@ jig bench --report b-... --objective speed.yaml
 ```
 
 The report keeps the suite's objective and task kinds as they were when the benchmark started. Check metrics and the delivery stability numbers come from the runs' live logs in `$JIG_HOME/runs/`; a run without one keeps only `pass`, `tokens`, `ms`, `rounds` and `cost_usd`.
+
+### Tasks from history
+
+A repo's history is full of real tasks, already solved. A commit that changes source code together with its tests gives a task (its message, or the spec or run that led to it), a starting point (its parent), a hidden grader (its tests) and a reference solution (its source change).
+
+```sh
+jig bench mine ../my-repo --out bench/history --max 20 --split-holdout 0.3
+# read the tasks, drop the unclear ones from suite.yaml, edit factory.yaml, then
+jig bench --validate --suite bench/history/suite.yaml bench/history/factory.yaml
+jig bench bench/history/factory.yaml baseline --suite bench/history/suite.yaml --plan
+```
+
+It writes `suite.yaml`, `tasks/<id>.md`, `hidden/<id>/` (the commit's versions of its test files), `solutions/<id>.patch` (the rest of its diff) and a starting `factory.yaml` into `--out` (new or empty), and prints what it took and why each other commit was skipped. It exits with 1 when it took nothing.
+
+| option | default | meaning |
+|---|---|---|
+| `--range a..b` | `HEAD` | the commits to look at, newest first |
+| `--max n` | 30 | stop after n tasks |
+| `--src-globs`, `--test-globs` | `src/**`; `test/**,tests/**,**/*.test.*,**/test_*.py` | comma-separated; a file matching the test globs is a test |
+| `--test-cmd "..."` | `bun test --reporter=junit --reporter-outfile={out}/junit.xml {files}` | no shell; `{out}/junit.xml` is where the JUnit report must go, `{files}` the commit's test files |
+| `--task-from` | `auto` | `message`; `spec` (a file under `docs/specs/` the commit, or the merge that brought it in, adds or changes); `run` (the task of the jig run named in `jig: implement (<run>)`, from this machine's live log); `auto` takes run, else spec, else message |
+| `--split-holdout p`, `--seed n` | 0, 1 | a seeded share of the tasks gets `split: holdout` |
+
+- **A commit is taken** when it has one parent, changes source and tests, has at most 600 changed lines (300 in tests), has a task text of at least 40 characters, and **validates**: on a snapshot of its parent the tests, laid over the project, fail; with the commit's other changes applied they pass (300 s per run).
+- **Task texts** lose diff lines and trailers; a spec also loses its `Status:` line and the "Where the build differs" part. An implementer may have edited other lines of a spec too, so read the tasks before you use them.
+- **Python:** for example `--test-cmd "pytest --junitxml={out}/junit.xml {files}"`.
+- **Cost:** every candidate runs your tests twice, from your history, on this machine.
+
+**Snapshots: no future in the repo.** An agent at an old commit of the real repo could read the answer (`git log --all`). So a mined suite has `snapshot: true` and a `base` per task (both work in any suite file). Each run then gets a fresh repo with one commit, the tree of `base`, made from a copy cached in `$JIG_HOME/bench/snapshots/`; the run's own copy stays in `$JIG_HOME/bench/<bench-id>/repos/`, with its branches. The factory's `workspace.link` paths are linked in from the original project. This removes the history from the repo, not from the disk: an agent allowed to run any command could still find the original (a linked `node_modules` points into it). Run such suites in a [container](#running-stages-in-a-container) or with narrow permissions when that matters. Files marked `export-ignore` in `.gitattributes` are not in a snapshot.
+
+**The `overlay-test` plugin** runs such hidden tests. They import the project by relative paths, so it copies the stage worktree to a scratch directory (symlinks stay symlinks, `.git` is left out), lays the files of `files` over the copy, runs `cmd` there and reports its JUnit file. The worktree is never changed. `{files}` in `cmd` stands for the laid-over files that look like tests. When `cmd` exits with 1 and writes no report (bun does that when a test file does not load), it counts as one failed test.
+
+```yaml
+verification:
+  acceptance: {plugin: overlay-test, visibility: hidden, params: {files: "{factory_dir}/hidden/{task_id}"}}
+```
 
 ## Swarms: an orchestrator and agents in parallel
 

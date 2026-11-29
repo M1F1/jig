@@ -1,6 +1,18 @@
 # Spec: benchmark tasks mined from git history (`jig bench mine`)
 
-Status: proposed. It builds on `docs/specs/bench.md`.
+Status: implemented. It builds on `docs/specs/bench.md`. "First use" has not been run yet.
+
+Where the build differs from the text below, or settles what it leaves open:
+- **Code:** besides `src/mine.ts` and `src/bench-mine.ts`, the snapshots are in `src/snapshot.ts` (also used by `jig bench`).
+- **Snapshots are not run in.** A run leaves its branches in the repo it ran in, so a reused one would show a later run the earlier answers. The cached snapshot is made once; every run (and every validation) gets its own clone of it, without a remote. A benchmark's clones stay in `$JIG_HOME/bench/<bench-id>/repos/`. The `workspace.link` paths are linked into the clone. The agent sees one commit; later stages also see the commits of earlier stages of the same run.
+- The archive is of the base's **tree**, so `export-subst` cannot write commit data into files. `export-ignore` still applies. A snapshot removes history from the repo, not from the disk (a linked path leads to the original project).
+- **A task's `base`** also works without `snapshot`. The benchmark's state keeps the resolved commit of every task. A suite without `snapshot` and own bases keeps its hash.
+- **Validation** is the suite's own: the generated factory's hidden check, on a snapshot of the parent, fails with the tests laid over it, and passes after the solution patch (the commit's non-test diff) is applied. Tests a commit deletes are therefore still there; a commit that only deletes tests is skipped. A check that cannot run (a timeout, a command that does not start) skips the commit.
+- **`{files}`:** `--test-cmd` and the plugin's `cmd` take it for the laid-over files that look like tests (`*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py`; all files when none does), as `./` paths. Helpers and fixtures are laid over but not named. With `{files}` in the command, a commit without such a file is skipped. `--test-cmd` is split on spaces and quotes, without a shell.
+- **No report:** bun writes no JUnit report when a test file does not load, as when it imports a module the commit adds. `overlay-test` then reports one failed test, but only for exit code 1. So the default command is also the plugin's default.
+- A file matching the test globs is a test even under the source globs. `**/` also matches no directory. Renames count as a delete and an add, also in the size limits.
+- **Task text:** `auto` takes the first of run, spec and message with at least 40 characters after cleaning. Of several specs, the one with the most added lines; the commit's own before the merge's. A spec also loses its `Status:` line and its "Where the build differs" / "Deviations" part, which its implementer wrote. Trailers are the known keys anywhere, and a closing paragraph of trailer lines. Other edits an implementer made to a spec stay: the person who reads the tasks has to catch them.
+- `--out` must be new or empty. Without any task no file is written and the exit code is 1. Commits after `--max` is reached are listed as skipped for that reason. `--split-holdout` defaults to 0.
 
 ## Why
 

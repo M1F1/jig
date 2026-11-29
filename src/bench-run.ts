@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   type BenchReport, type BenchState, FAILURES_IN_A_ROW, type CellStatus, HOLDOUT_REMINDER, type HoldoutEntry, type SplitFilter, type Stop, type Suite, type Task,
-  benchPlan, benchReport, cellDone, holdoutWarning, lensOf, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, shouldStop, splitTasks,
+  benchPlan, benchReport, cellDone, holdoutWarning, lensOf, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, shouldStop, splitTasks, taskRef,
 } from "./bench.ts";
 import { parse } from "yaml";
 import { readLive } from "./live.ts";
@@ -16,6 +16,7 @@ import { type Loaded, loadFactory } from "./config.ts";
 import { type Check, loadPlugins, runCheck } from "./plugins.ts";
 import { TELEMETRY, fingerprint, isHarnessFailure, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
+import { snapshotRepo } from "./snapshot.ts";
 import { readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, binDirs, git, linkWorkspace } from "./util.ts";
 
@@ -103,6 +104,18 @@ async function checkVariants(factory: string, variants: string[], project: strin
   }, Promise.resolve());
 }
 
+const commitOf = (project: string, ref: string) => git(project, ["rev-parse", "--verify", `${ref}^{commit}`]);
+
+/** Edge: where a cell runs: the project at the task's commit, or a fresh snapshot of that commit. */
+function placeOf(s: BenchState, project: string, task: string, link: string[]): { project: string; base: string } {
+  const base = s.bases?.[task] ?? s.base;
+  if (!s.snapshot) return { project, base };
+  const repos = join(JIG_HOME, "bench", s.id, "repos");
+  mkdirSync(repos, { recursive: true });
+  // the run's branches and worktrees live in this repo, so it stays
+  return { project: snapshotRepo(project, base, join(mkdtempSync(join(repos, "run-")), "repo"), link), base: "HEAD" };
+}
+
 /** Edge: run the cells that are not done, saving the state after every run. */
 async function runCells(initial: BenchState, suite: Suite, o: Options): Promise<BenchOutcome> {
   const say = o.say ?? console.log;
@@ -131,7 +144,8 @@ async function runCells(initial: BenchState, suite: Suite, o: Options): Promise<
       return { id: s.id, stopped: "config_changed" };
     }
     say(`\n[${index + 1}/${s.cells.length}] ${cell.task} × ${cell.variant} (repeat ${cell.repeat})`);
-    const r = await runWorkflow({ l, project: suite.project, task: suite.tasks.find((t) => t.id === cell.task)!.text, taskId: cell.task, base: s.base });
+    const at = placeOf(s, suite.project, cell.task, l.cfg.workspace.link);
+    const r = await runWorkflow({ l, ...at, task: suite.tasks.find((t) => t.id === cell.task)!.text, taskId: cell.task });
     say(`${r.status}  run=${r.run}`);
     // "error": jig could not run a stage (the harness did not start, ...): it says nothing about the variant either
     const harnessFailure = isHarnessFailure(r.status) || r.status === "error";
@@ -145,7 +159,8 @@ async function runCells(initial: BenchState, suite: Suite, o: Options): Promise<
 export async function startBench(p: BenchInput & Options): Promise<BenchOutcome> {
   const say = p.say ?? console.log;
   const b = planBench(p);
-  const base = git(b.suite.project, ["rev-parse", "--verify", `${b.suite.base ?? "HEAD"}^{commit}`]);
+  const base = commitOf(b.suite.project, b.suite.base ?? "HEAD");
+  const bases = Object.fromEntries(b.suite.tasks.filter((t) => b.tasks.includes(t.id)).map((t) => [t.id, commitOf(b.suite.project, taskRef(b.suite, t))]));
   say(b.summary);
   await checkVariants(b.factory, b.variants, b.suite.project, say);
   const state: BenchState = {
@@ -155,6 +170,8 @@ export async function startBench(p: BenchInput & Options): Promise<BenchOutcome>
     suite_hash: b.suite.hash,
     factory: b.factory,
     base,
+    bases,
+    ...(b.suite.snapshot ? { snapshot: true } : {}),
     seed: p.seed,
     repeats: b.repeats,
     tasks: b.tasks,
@@ -212,13 +229,18 @@ function validationChecks(l: Loaded, taskId: string) {
   return { hidden, solved: [...last, ...hidden.filter((h) => !last.some((c) => c.slot === h.slot))] };
 }
 
-/** Edge: one task in a temporary worktree at `base`: the problems found. */
-function validateTask(l: Loaded, project: string, base: string, task: Task): string[] {
+/** Edge: one task in a temporary worktree, or snapshot, at its base: the problems found. */
+function validateTask(l: Loaded, suite: Suite, task: Task): string[] {
+  const { project, snapshot } = suite;
   const tmp = mkdtempSync(join(tmpdir(), "jig-bench-"));
   const wt = join(tmp, "wt");
   try {
-    git(project, ["worktree", "add", "-q", "--detach", wt, base]);
-    linkWorkspace(project, wt, l.cfg.workspace.link);
+    const base = commitOf(project, taskRef(suite, task));
+    if (snapshot) snapshotRepo(project, base, wt, l.cfg.workspace.link);
+    else {
+      git(project, ["worktree", "add", "-q", "--detach", wt, base]);
+      linkWorkspace(project, wt, l.cfg.workspace.link);
+    }
     const dirs = binDirs(wt, project, JIG_ROOT);
     const run = (c: Check) => ({ slot: c.slot, r: runCheck(c, wt, dirs) });
     const checks = validationChecks(l, task.id);
@@ -237,7 +259,7 @@ function validateTask(l: Loaded, project: string, base: string, task: Task): str
   } catch (e) {
     return [(e as Error).message];
   } finally {
-    if (existsSync(wt)) git(project, ["worktree", "remove", "--force", wt]);
+    if (!snapshot && existsSync(wt)) git(project, ["worktree", "remove", "--force", wt]);
     rmSync(tmp, { recursive: true, force: true });
   }
 }
@@ -247,11 +269,10 @@ export function validateSuite(p: { factory: string; suite: string; variant?: str
   const say = p.say ?? console.log;
   const l = loadFactory(resolve(p.factory), p.variant);
   const suite = loadSuite(p.suite);
-  const base = git(suite.project, ["rev-parse", "--verify", `${suite.base ?? "HEAD"}^{commit}`]);
   // no agent sees anything here, so every split is checked unless one is asked for
   return splitTasks(suite.tasks, p.split ?? "all", p.tasks)
     .map((t) => {
-      const problems = validateTask(l, suite.project, base, t);
+      const problems = validateTask(l, suite, t);
       say(`${t.id}: ${problems.length ? problems.join("; ") : t.solution ? "ok" : "ok (no solution: not checked that it can pass)"}`);
       return problems.length === 0;
     })

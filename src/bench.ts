@@ -27,6 +27,7 @@ const SuiteTask = z
   .object({
     id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional(),
     kind: z.enum(TASK_KINDS).default("other"), split: z.enum(SPLITS).default("dev"), objective: Objective.optional(),
+    base: z.string().min(1).optional(), // this task's own start commit, instead of the suite's
   })
   .strict()
   .refine((t) => (t.file === undefined) !== (t.text === undefined), { message: "needs exactly one of file and text" });
@@ -34,6 +35,7 @@ const SuiteTask = z
 export const SuiteFile = z
   .object({
     version: z.literal(1), project: z.string(), base: z.string().optional(), objective: Objective.optional(),
+    snapshot: z.boolean().optional(), // run each task on a repo with one commit, the tree of its base
     protect: z.array(z.string().min(1)).optional(), test_commands: z.array(z.string().min(1)).optional(),
     tasks: z.array(SuiteTask).min(1),
   })
@@ -50,9 +52,9 @@ export function parseSuite(raw: unknown): { suite: SuiteFile; problems: [] } | {
   return twice.length ? { problems: twice.map((id) => `duplicate task id ${id}`) } : { suite: r.data, problems: [] };
 }
 
-export type Task = { id: string; text: string; kind?: TaskKind; split?: Split; objective?: Objective; solution?: string };
+export type Task = { id: string; text: string; base?: string; kind?: TaskKind; split?: Split; objective?: Objective; solution?: string };
 /** A loaded suite: absolute paths, task texts read, and the hash of what a run depends on. */
-export type Suite = { path: string; project: string; base?: string; objective?: Objective; trajectory?: Trajectory; tasks: Task[]; hash: string };
+export type Suite = { path: string; project: string; base?: string; snapshot?: boolean;objective?: Objective; trajectory?: Trajectory; tasks: Task[]; hash: string };
 
 /** Pure: what the suite says about trajectories. */
 const trajectoryOf = (s: Trajectory): Trajectory => ({
@@ -66,11 +68,18 @@ export const lensOf = (s: { objective?: Objective; tasks: Pick<Task, "id" | "obj
 });
 
 /**
- * Pure: changes when the project, the base or a task's id, text or split changes (solutions never
- * reach a run). `dev` is the default and adds nothing, so a suite without splits keeps its hash.
+ * Pure: changes when the project, a base, `snapshot` or a task's id, text or split changes (solutions
+ * never reach a run). `dev`, no own base and no snapshot are the defaults and add nothing, so a suite
+ * without them keeps its hash.
  */
-export const suiteHash = (s: Pick<SuiteFile, "project" | "base">, tasks: Task[]) =>
-  sha(canonical({ project: s.project, base: s.base ?? null, tasks: tasks.map(({ id, text, split }) => ({ id, text, ...(split === "holdout" ? { split } : {}) })) })).slice(0, 12);
+export const suiteHash = (s: Pick<SuiteFile, "project" | "base" | "snapshot">, tasks: Task[]) =>
+  sha(canonical({
+    project: s.project, base: s.base ?? null, ...(s.snapshot ? { snapshot: true } : {}),
+    tasks: tasks.map(({ id, text, split, base }) => ({ id, text, ...(split === "holdout" ? { split } : {}), ...(base ? { base } : {}) })),
+  })).slice(0, 12);
+
+/** Pure: the git ref a task starts from. */
+export const taskRef = (suite: { base?: string }, task: { base?: string }) => task.base ?? suite.base ?? "HEAD";
 
 /** Edge: is this directory the root of a git repository? */
 const isRepoRoot = (dir: string) => {
@@ -99,11 +108,11 @@ export function loadSuite(path: string): Suite {
   ];
   if (problems.length) return reject(problems);
   const tasks = suite.tasks.map((t) => ({
-    id: t.id, kind: t.kind, split: t.split, text: t.text ?? readFileSync(at(t.file!), "utf8"),
+    id: t.id, kind: t.kind, split: t.split, text: t.text ?? readFileSync(at(t.file!), "utf8"), ...(t.base ? { base: t.base } : {}),
     ...(t.objective ? { objective: t.objective } : {}), ...(t.solution ? { solution: at(t.solution) } : {}),
   }));
   return {
-    path: abs, project, ...(suite.base ? { base: suite.base } : {}), ...(suite.objective ? { objective: suite.objective } : {}),
+    path: abs, project, ...(suite.base ? { base: suite.base } : {}), ...(suite.snapshot ? { snapshot: true } : {}),...(suite.objective ? { objective: suite.objective } : {}),
     trajectory: trajectoryOf(suite), tasks, hash: suiteHash(suite, tasks),
   };
 }
@@ -176,7 +185,9 @@ export type BenchState = {
   suite: string;
   suite_hash: string;
   factory: string;
-  base: string; // the commit every run starts from, resolved when the benchmark started
+  base: string; // the suite's base commit, resolved when the benchmark started
+  bases?: Record<string, string>; // the commit each task's runs start from (absent in older benchmarks: `base`)
+  snapshot?: boolean; // the runs are on snapshots of those commits
   seed: number;
   repeats: number;
   tasks: string[]; // in suite order

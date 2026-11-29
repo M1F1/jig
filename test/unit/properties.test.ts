@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { benchPlan, reliability, wilson } from "../../src/bench.ts";
 import { type Trajectory, trajectory } from "../../src/metrics.ts";
+import { holdoutIds, taskId } from "../../src/mine.ts";
 import { resolveFactory, topology } from "../../src/config.ts";
 import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
 import { fingerprint } from "../../src/run.ts";
@@ -144,6 +145,23 @@ describe("version ranges", () => {
   });
   test(">=b and <c is the same as both", () => {
     fc.assert(fc.property(v, v, v, (a, b, c) => satisfies(a, `>=${b} <${c}`) === (satisfies(a, `>=${b}`) && satisfies(a, `<${c}`))));
+  });
+});
+
+describe("mined tasks", () => {
+  const ids = fc.uniqueArray(word, { maxLength: 30 });
+  test("the split is deterministic for a seed, and its holdout share is within 1 task of p", () => {
+    fc.assert(
+      fc.property(ids, fc.double({ min: 0, max: 1, noNaN: true }), fc.integer(), (ids, p, seed) => {
+        const held = holdoutIds(ids, p, seed);
+        expect(holdoutIds([...ids].reverse(), p, seed)).toEqual(held);
+        expect(Math.abs(held.size - p * ids.length)).toBeLessThanOrEqual(1);
+        expect([...held].every((id) => ids.includes(id))).toBe(true);
+      }),
+    );
+  });
+  test("any subject gives a valid task id of at most 48 characters", () => {
+    fc.assert(fc.property(fc.stringMatching(/^[0-9a-f]{40}$/), fc.string({ unit: "binary", maxLength: 100 }), (sha, subject) => /^[0-9a-f]{7}(-[a-z0-9]+)*$/.test(taskId(sha, subject)) && taskId(sha, subject).length <= 48));
   });
 });
 
