@@ -1,0 +1,70 @@
+diff --git a/src/index.ts b/src/index.ts
+index 38620f9..fe04e46 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -3,3 +3,4 @@ export * from "./csv.ts";
+ export * from "./discount.ts";
+ export * from "./inventory.ts";
+ export * from "./money.ts";
++export * from "./reservations.ts";
+diff --git a/src/reservations.ts b/src/reservations.ts
+new file mode 100644
+index 0000000..aaa4313
+--- /dev/null
++++ b/src/reservations.ts
+@@ -0,0 +1,28 @@
++import { type Stock, onHand, take } from "./inventory.ts";
++
++export type Reservation = { id: string; sku: string; qty: number; expires: number };
++export type Store = { stock: Stock; reservations: Reservation[]; next: number };
++
++export const newStore = (stock: Stock): Store => ({ stock, reservations: [], next: 1 });
++
++const active = (r: Reservation, now: number) => now < r.expires;
++
++/** Units on hand minus units in active reservations. */
++export const available = (s: Store, sku: string, now: number): number =>
++  onHand(s.stock, sku) - s.reservations.filter((r) => r.sku === sku && active(r, now)).reduce((a, r) => a + r.qty, 0);
++
++export function reserve(s: Store, sku: string, qty: number, now: number, ttlMs: number): { store: Store; id: string } {
++  if (!Number.isInteger(qty) || qty <= 0) throw new Error(`bad quantity: ${qty}`);
++  if (available(s, sku, now) < qty) throw new Error(`not enough ${sku}`);
++  const id = `r${s.next}`;
++  return { id, store: { ...s, reservations: [...s.reservations, { id, sku, qty, expires: now + ttlMs }], next: s.next + 1 } };
++}
++
++export function commit(s: Store, id: string, now: number): Store {
++  const r = s.reservations.find((x) => x.id === id);
++  if (!r) throw new Error(`unknown reservation ${id}`);
++  if (!active(r, now)) throw new Error(`reservation ${id} expired`);
++  return { ...s, stock: take(s.stock, r.sku, r.qty), reservations: s.reservations.filter((x) => x.id !== id) };
++}
++
++export const release = (s: Store, id: string): Store => ({ ...s, reservations: s.reservations.filter((x) => x.id !== id) });
+diff --git a/test/cart-remove.test.ts b/test/cart-remove.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/codes-stack.test.ts b/test/codes-stack.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/csv-quotes.test.ts b/test/csv-quotes.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/money-neg.test.ts b/test/money-neg.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/reservations.test.ts b/test/reservations.test.ts
+new file mode 100644
+index 0000000..933cc4e
+--- /dev/null
++++ b/test/reservations.test.ts
+@@ -0,0 +1,9 @@
++import { expect, test } from "bun:test";
++import { available, commit, newStore, reserve } from "../src/reservations.ts";
++
++test("reserve and commit", () => {
++  const a = reserve(newStore({ mug: 1 }), "mug", 1, 0, 100);
++  expect(available(a.store, "mug", 50)).toBe(0);
++  expect(commit(a.store, a.id, 50).stock.mug).toBe(0);
++  expect(() => commit(a.store, a.id, 100)).toThrow();
++});

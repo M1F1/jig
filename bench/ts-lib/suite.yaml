@@ -1,0 +1,16 @@
+# The ts-lib benchmark: six tasks on a small TypeScript shop library (bench/ts-lib/project).
+# Each task has a hidden acceptance test (hidden/<id>/) and a reference solution (solutions/<id>.patch),
+# both outside the project, so an agent never sees them.
+#   bun run bench:init                                                 → .bench/ts-lib, a git repo of the project
+#   bun run jig bench --validate --suite bench/ts-lib/suite.yaml bench/ts-lib/factory.yaml
+#   bun run jig bench bench/ts-lib/factory.yaml model --suite bench/ts-lib/suite.yaml --plan
+version: 1
+project: ../../.bench/ts-lib
+base: main
+tasks:
+  - {id: money-neg, kind: bug, file: tasks/money-neg.md, solution: solutions/money-neg.patch}
+  - {id: csv-quotes, kind: bug, file: tasks/csv-quotes.md, solution: solutions/csv-quotes.patch}
+  - {id: cart-remove, kind: feature, file: tasks/cart-remove.md, solution: solutions/cart-remove.patch}
+  - {id: codes-stack, kind: feature, file: tasks/codes-stack.md, solution: solutions/codes-stack.patch}
+  - {id: stock-reserve, kind: feature, file: tasks/stock-reserve.md, solution: solutions/stock-reserve.patch}
+  - {id: money-allocate, kind: feature, file: tasks/money-allocate.md, solution: solutions/money-allocate.patch}

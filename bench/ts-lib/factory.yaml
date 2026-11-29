@@ -1,0 +1,35 @@
+# The factory measured by the ts-lib benchmark: one implement stage, with the project's types and
+# tests as gates and tools, and the task's hidden acceptance test at the end.
+version: 1
+skeleton: sdlc@1
+
+slots:
+  deterministic:
+    types: {plugin: tsc, visibility: agent}
+  tests:
+    visible: {plugin: bun-test, visibility: agent, params: {paths: [test]}}
+  verification:
+    acceptance: {plugin: bun-test, visibility: hidden, params: {paths: ["{factory_dir}/hidden/{task_id}"]}}
+
+workflow:
+  implement:
+    harness: claude
+    billing: subscription
+    options: {model: sonnet}
+    prose: prose/implement.md
+    prompt: "{task}"
+    allow_kinds: [read, search, edit, execute]
+    permissions:
+      execute: {allow: [bun test, tsc, git diff, git status, ls, cat], deny: [rm, git push, git reset, git checkout, bun add, bun install, npm]}
+      edit: {allow: ["src/**", "test/**"]}
+    gate: [deterministic.types, tests.visible, verification.acceptance]
+    budget: {check__tests_visible: 10, check__deterministic_types: 10}
+    max_rounds: 3
+    timeout_s: 900
+
+experiments:
+  model:
+    repeats: 3
+    variants:
+      sonnet: {}
+      haiku: {workflow.implement.options: {model: haiku}}

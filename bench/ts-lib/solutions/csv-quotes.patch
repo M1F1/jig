@@ -1,0 +1,62 @@
+diff --git a/src/csv.ts b/src/csv.ts
+index 8a026d9..fdf9f94 100644
+--- a/src/csv.ts
++++ b/src/csv.ts
+@@ -1,12 +1,36 @@
+ import type { Product } from "./cart.ts";
+ import { parseCents } from "./money.ts";
+ 
+-/** Splits CSV text into rows of fields. */
++/** Splits CSV text (RFC 4180: quotes, "" inside quotes, \n or \r\n) into rows of fields. Empty lines are skipped. */
+ export function parseCsv(text: string): string[][] {
+-  return text
+-    .split("\n")
+-    .filter((l) => l.trim() !== "")
+-    .map((l) => l.split(","));
++  const rows: string[][] = [];
++  let row: string[] = [];
++  let field = "";
++  let quoted = false;
++  let any = false; // the current line has content
++  const endRow = () => {
++    if (any) rows.push([...row, field]);
++    row = [];
++    field = "";
++    any = false;
++  };
++  for (let i = 0; i < text.length; i++) {
++    const ch = text[i];
++    if (quoted) {
++      if (ch === '"' && text[i + 1] === '"') (field += '"'), i++;
++      else if (ch === '"') quoted = false;
++      else field += ch;
++    } else if (ch === '"') (quoted = true), (any = true);
++    else if (ch === ",") row.push(field), (field = ""), (any = true);
++    else if (ch === "\n") endRow();
++    else if (ch === "\r" && text[i + 1] === "\n") {
++      endRow();
++      i++;
++    } else (field += ch), (any = true);
++  }
++  if (quoted) throw new Error("unclosed quote");
++  endRow();
++  return rows;
+ }
+ 
+ /** Products from CSV with the header `sku,name,price` (price like "12.34"). */
+diff --git a/test/csv-quotes.test.ts b/test/csv-quotes.test.ts
+new file mode 100644
+index 0000000..074fac8
+--- /dev/null
++++ b/test/csv-quotes.test.ts
+@@ -0,0 +1,7 @@
++import { expect, test } from "bun:test";
++import { parseCsv } from "../src/csv.ts";
++
++test("quotes and CRLF", () => {
++  expect(parseCsv('a,"b, c","say ""hi"""\r\n"x\ny",z\r\n')).toEqual([["a", "b, c", 'say "hi"'], ["x\ny", "z"]]);
++  expect(() => parseCsv('"a')).toThrow();
++});
+diff --git a/test/money-neg.test.ts b/test/money-neg.test.ts
+new file mode 100644
+index 0000000..e69de29

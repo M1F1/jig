@@ -1,5 +1,6 @@
 node_modules/
 .demo/
+.bench/
 spike/node_modules/
 spike/runs/
 *.log

@@ -1,0 +1,53 @@
+diff --git a/src/money.ts b/src/money.ts
+index 72e0893..82c0ba6 100644
+--- a/src/money.ts
++++ b/src/money.ts
+@@ -14,3 +14,17 @@ export function parseCents(s: string): Cents {
+   if (!m) throw new Error(`not an amount: ${s}`);
+   return Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
+ }
++
++/** Splits total into whole-cent parts in proportion to ratios (largest remainder; ties to the lower index). */
++export function allocate(total: Cents, ratios: number[]): Cents[] {
++  if (!Number.isInteger(total) || total < 0) throw new Error(`bad total: ${total}`);
++  if (ratios.some((r) => !Number.isFinite(r) || r < 0)) throw new Error("ratios must be finite and non-negative");
++  const sum = ratios.reduce((a, r) => a + r, 0);
++  if (!(sum > 0)) throw new Error("no positive ratio");
++  const exact = ratios.map((r) => (total * r) / sum);
++  const parts = exact.map(Math.floor);
++  const left = total - parts.reduce((a, p) => a + p, 0);
++  const order = exact.map((x, i) => ({ i, rem: x - Math.floor(x) })).sort((a, b) => b.rem - a.rem || a.i - b.i);
++  for (const { i } of order.slice(0, left)) parts[i] += 1;
++  return parts;
++}
+diff --git a/src/reservations.ts b/src/reservations.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/allocate.test.ts b/test/allocate.test.ts
+new file mode 100644
+index 0000000..e38b22c
+--- /dev/null
++++ b/test/allocate.test.ts
+@@ -0,0 +1,7 @@
++import { expect, test } from "bun:test";
++import { allocate } from "../src/money.ts";
++
++test("allocate", () => {
++  expect(allocate(100, [1, 1, 1])).toEqual([34, 33, 33]);
++  expect(allocate(5, [3, 7])).toEqual([2, 3]);
++});
+diff --git a/test/cart-remove.test.ts b/test/cart-remove.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/codes-stack.test.ts b/test/codes-stack.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/csv-quotes.test.ts b/test/csv-quotes.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/money-neg.test.ts b/test/money-neg.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/reservations.test.ts b/test/reservations.test.ts
+new file mode 100644
+index 0000000..e69de29

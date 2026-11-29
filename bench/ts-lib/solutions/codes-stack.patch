@@ -1,0 +1,50 @@
+diff --git a/src/discount.ts b/src/discount.ts
+index 5c50038..523f349 100644
+--- a/src/discount.ts
++++ b/src/discount.ts
+@@ -3,8 +3,17 @@ import type { Cents } from "./money.ts";
+ /** A percentage off (1..100) or a fixed amount off, in cents. */
+ export type Code = { code: string; kind: "percent"; percent: number } | { code: string; kind: "fixed"; amount: Cents };
+ 
+-/** The total after one discount code. */
++/** The total after one discount code, never below 0. */
+ export function applyCode(total: Cents, c: Code): Cents {
+-  if (c.kind === "percent") return total - Math.floor((total * c.percent) / 100);
+-  return total - c.amount;
++  const off = c.kind === "percent" ? Math.floor((total * c.percent) / 100) : c.amount;
++  return Math.max(0, total - off);
++}
++
++/** The total after several codes: each code once, the largest percentage only and first, then the fixed codes in order. */
++export function applyCodes(total: Cents, codes: Code[]): Cents {
++  const once = codes.filter((c, i) => codes.findIndex((d) => d.code === c.code) === i);
++  const percents = once.filter((c) => c.kind === "percent");
++  const best = percents.reduce<Code | undefined>((b, c) => (b?.kind === "percent" && c.kind === "percent" && b.percent >= c.percent ? b : c), undefined);
++  const fixed = once.filter((c) => c.kind === "fixed");
++  return [...(best ? [best] : []), ...fixed].reduce(applyCode, total);
+ }
+diff --git a/test/cart-remove.test.ts b/test/cart-remove.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/codes-stack.test.ts b/test/codes-stack.test.ts
+new file mode 100644
+index 0000000..57061a1
+--- /dev/null
++++ b/test/codes-stack.test.ts
+@@ -0,0 +1,10 @@
++import { expect, test } from "bun:test";
++import { applyCodes } from "../src/discount.ts";
++
++test("stacking", () => {
++  const A = { code: "A", kind: "percent" as const, percent: 10 };
++  const B = { code: "B", kind: "percent" as const, percent: 25 };
++  const F = { code: "F", kind: "fixed" as const, amount: 500 };
++  expect(applyCodes(2000, [A, F, B, F])).toBe(1000);
++  expect(applyCodes(100, [F])).toBe(0);
++});
+diff --git a/test/csv-quotes.test.ts b/test/csv-quotes.test.ts
+new file mode 100644
+index 0000000..e69de29
+diff --git a/test/money-neg.test.ts b/test/money-neg.test.ts
+new file mode 100644
+index 0000000..e69de29
