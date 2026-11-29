@@ -4,6 +4,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stringify } from "yaml";
+import { renderBench } from "./bench.ts";
+import { planBench, reportOf, resumeBench, startBench, validateSuite } from "./bench-run.ts";
 import { dryRun, printFindings } from "./check.ts";
 import { type Loaded, loadFactory, topology } from "./config.ts";
 import { type Op, apply, check as checkGraph, describe, format, mermaid, value } from "./graph.ts";
@@ -29,6 +31,10 @@ usage:
   jig run   <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check] [--watch]
   jig experiment <factory.yaml> <experiment> --project dir (--task ... ) [--task-id id]
   jig report [--run id] [--last n] [--by-variant]
+  jig bench <factory.yaml> <experiment> --suite <bench.yaml> [--repeats n] [--tasks a,b] [--seed n] [--max-runs n] [--plan]
+  jig bench --resume <bench-id> [--max-runs n]             continue a benchmark
+  jig bench --report <bench-id> [--json]                   pass rates with intervals, paired by task
+  jig bench --validate --suite <bench.yaml> <factory.yaml> hidden checks fail before a task and pass with its solution
   jig push [--url u] [--token t] [--dry-run]               opt-in upload of telemetry to a jig-telemetry server
                                                            (env: JIG_TELEMETRY_URL, JIG_TELEMETRY_TOKEN)
   jig init <factory.yaml> [--preset python|typescript]     a minimal factory to start from
@@ -92,6 +98,15 @@ const { values: o, positionals: pos } = parseArgs({
     open: { type: "boolean", default: false },
     url: { type: "string" },
     token: { type: "string" },
+    suite: { type: "string" },
+    repeats: { type: "string" },
+    tasks: { type: "string" },
+    seed: { type: "string", default: "1" },
+    "max-runs": { type: "string" },
+    plan: { type: "boolean", default: false },
+    resume: { type: "string" },
+    report: { type: "string" },
+    validate: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -306,6 +321,29 @@ async function experiment(path: string, name: string) {
   reportVariants(readEvents(TELEMETRY).filter((x) => runs.includes(x.run)));
 }
 
+const integer = (name: string, v: string, min: number) => (/^\d+$/.test(v) && Number(v) >= min ? Number(v) : fail(`bad --${name} ${v} (a whole number, at least ${min})`));
+
+async function bench() {
+  const suite = () => o.suite ?? fail("missing --suite <bench.yaml>");
+  const maxRuns = o["max-runs"] === undefined ? undefined : integer("max-runs", o["max-runs"], 1);
+  const print = (id: string) => console.log(`\nbench ${id}\n${renderBench(reportOf(id))}`);
+  if (o.report !== undefined) return o.json ? console.log(JSON.stringify(reportOf(o.report), null, 2)) : print(o.report);
+  if (o.validate) process.exit(validateSuite({ factory: factoryArg(), suite: suite(), variant: o.variant, tasks: o.tasks }) ? 0 : 1);
+  const input = () => ({
+    factory: factoryArg(), experiment: pos[2] ?? fail("missing <experiment>"), suite: suite(), tasks: o.tasks,
+    repeats: o.repeats === undefined ? undefined : integer("repeats", o.repeats, 1), seed: integer("seed", o.seed!, 0),
+  });
+  if (o.plan) {
+    const b = planBench(input());
+    b.plan.forEach((c, i) => console.log(`${String(i + 1).padStart(4)}  repeat ${c.repeat}  ${c.task}  ${c.variant}`));
+    return console.log(b.summary);
+  }
+  const r = await (o.resume !== undefined ? resumeBench(o.resume, { maxRuns }) : startBench({ ...input(), maxRuns }));
+  print(r.id);
+  // --max-runs is a planned stop; harness failures and a changed config are not
+  process.exit(r.stopped && r.stopped !== "max_runs" ? 1 : 0);
+}
+
 const runDir = (run: string) => join(JIG_HOME, "runs", run);
 const pickRun = (arg: string | undefined) => {
   const run = !arg || arg === "last" ? latestRun(join(JIG_HOME, "runs")) : arg;
@@ -340,6 +378,7 @@ else if (cmd === "check") process.exit((await check(loadFactory(factoryArg(), o.
 else if (cmd === "run") process.exit((await run(loadFactory(factoryArg(), o.variant))).status === "pass" ? 0 : 1);
 else if (cmd === "experiment") await experiment(factoryArg(), pos[2] ?? fail("missing <experiment>"));
 else if (cmd === "report") report();
+else if (cmd === "bench") await bench().catch((e: Error) => fail(e.message));
 else if (cmd === "graph") graph(pos.slice(1));
 else if (cmd === "push") {
   const url = o.url ?? process.env.JIG_TELEMETRY_URL ?? fail("no server: --url or JIG_TELEMETRY_URL");

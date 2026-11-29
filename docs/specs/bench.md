@@ -1,6 +1,18 @@
 # Spec: `jig bench`, an experiment over a suite of tasks
 
-Status: proposed.
+Status: implemented.
+
+Where the build differs from the text below:
+- A run with status `error` (jig could not run a stage, for example the harness did not start) counts as a harness failure too.
+- `benchReport(cells, runs, order)` also takes the order of the variants (the first is the baseline) and of the tasks; the shuffled cells do not carry it. The run results come from telemetry (`runNumbers`).
+- The state also holds the commit `base` resolved to (every run, resumed ones too, starts from it), the seed, the repeats, the tasks, the variants in order, and per cell the run ids of its harness failures.
+- The suite hash covers the project, the base, and the task ids and texts, not the solutions or the file's formatting. The files hidden checks read are in no hash.
+- A variant whose fingerprint changes while the benchmark runs stops it before that variant's next run.
+- A dry run also precedes `--resume`, for the variants that still have runs left.
+- The report does not count runs a person stepped into (as `jig report` does), and flags runs with a polluted context. The overlap note names the two variants.
+- `project` must be the root of a git repo, not a directory inside one; a task id has at most 96 characters (the telemetry limit); a missing `solution` file is rejected too.
+- `--validate` also runs the hidden checks of earlier stages with the solution, and reports a factory without any hidden check.
+- The scripted test agent now connects to the jig proxy during `session/new`, so that the live dry run passes with it.
 
 ## Why
 

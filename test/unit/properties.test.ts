@@ -2,6 +2,7 @@
 // rather than on hand-picked examples. A failure prints the smallest input that breaks it.
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
+import { benchPlan, wilson } from "../../src/bench.ts";
 import { resolveFactory, topology } from "../../src/config.ts";
 import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
 import { fingerprint } from "../../src/run.ts";
@@ -333,6 +334,50 @@ describe("team: channels and waits", () => {
         return !messageRule(team(undefined), roles, ids[n - 1], ids[0], { sent: {}, waits }, "ask").ok;
       }),
     );
+  });
+});
+
+describe("benchPlan", () => {
+  const names = fc.uniqueArray(word, { minLength: 1, maxLength: 5 });
+  const input = [names, names, fc.integer({ min: 1, max: 4 }), fc.nat()] as const;
+  const key = (c: { task: string; variant: string; repeat: number }) => `${c.task} ${c.variant} ${c.repeat}`;
+
+  test("every (task, variant, repeat) appears exactly once", () => {
+    fc.assert(
+      fc.property(...input, (tasks, variants, repeats, seed) => {
+        const keys = benchPlan(tasks, variants, repeats, seed).map(key);
+        return keys.length === tasks.length * variants.length * repeats && new Set(keys).size === keys.length;
+      }),
+    );
+  });
+  test("every prefix that ends a repeat covers every task × variant, once per repeat", () => {
+    fc.assert(
+      fc.property(...input, (tasks, variants, repeats, seed) => {
+        const plan = benchPlan(tasks, variants, repeats, seed);
+        const size = tasks.length * variants.length;
+        return Array.from({ length: repeats }, (_, i) => i + 1).every((r) => {
+          const prefix = plan.slice(0, r * size);
+          return prefix.every((c) => c.repeat <= r) && tasks.every((t) => variants.every((v) => prefix.filter((c) => c.task === t && c.variant === v).length === r));
+        });
+      }),
+    );
+  });
+});
+
+describe("wilson interval", () => {
+  const counts = fc.integer({ min: 1, max: 500 }).chain((n) => fc.tuple(fc.integer({ min: 0, max: n }), fc.constant(n)));
+
+  test("contains the observed rate and stays inside [0, 1]", () => {
+    fc.assert(
+      fc.property(counts, ([passes, n]) => {
+        const [lo, hi] = wilson(passes, n);
+        return lo >= 0 && hi <= 1 && lo <= passes / n && passes / n <= hi;
+      }),
+    );
+  });
+  test("more runs at the same rate give a narrower interval", () => {
+    const width = ([lo, hi]: [number, number]) => hi - lo;
+    fc.assert(fc.property(counts, fc.integer({ min: 2, max: 20 }), ([passes, n], k) => width(wilson(passes * k, n * k)) < width(wilson(passes, n))));
   });
 });
 

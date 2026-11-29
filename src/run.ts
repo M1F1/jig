@@ -311,7 +311,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const linked = linkWorkspace(p.project, wt, l.cfg.workspace.link);
 
   const dirs = binDirs(wt, p.project, JIG_ROOT);
-  const own = stageChecks(l.cfg, p.plugins, stage, l.dir);
+  const own = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
   // an orchestrator: its subtask file is checked for the swarms it feeds (a bad plan is gate feedback)
   const feeds = p.agent ? [] : swarmsFrom(l.cfg, id);
   const checks = { ...own, gates: [...own.gates, ...feeds.map((f) => subtasksCheck(f.id, l.path, l.variant))] };
@@ -671,7 +671,7 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
 
   // the swarm stage's own gates check the merged result
   const dirs = binDirs(wt, p.project, JIG_ROOT);
-  const checks = stageChecks(l.cfg, p.plugins, stage, l.dir);
+  const checks = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
   const anyStopped = agents.some((a) => a.status === "stopped");
   const results = anyStopped ? [] : [...checks.gates, ...checks.hidden].map((c) => ({ c, r: runCheck(c, wt, dirs) }));
   results.forEach(emitGate(sink, ctx, live, at)(1));

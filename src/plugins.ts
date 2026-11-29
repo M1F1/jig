@@ -21,7 +21,7 @@ export const Manifest = z
       .default([]),
     run: z.object({
       cmd: z.array(z.string()),
-      // placeholders: {cwd} the stage worktree, {out} a scratch dir outside it (reports), {params.x}, {plugin_dir}, {factory_dir}
+      // placeholders: {cwd} the stage worktree, {out} a scratch dir outside it (reports), {params.x}, {plugin_dir}, {factory_dir}, {task_id}
       env: z.record(z.string(), z.string()).default({}),
       timeout_ms: z.number().int().default(120_000),
     }),
@@ -88,7 +88,10 @@ export type Check = {
   requires: Manifest["requires"];
 };
 
-export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPath: string, factoryDir: string): Check {
+/** The task id slot params get outside a run (`jig check`, `jig plan`). */
+export const CHECK_TASK_ID = "t-check";
+
+export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPath: string, factoryDir: string, taskId = CHECK_TASK_ID): Check {
   const ref = slotRef(cfg, slotPath) as SlotRef;
   if (ref.plugin === "identity")
     return {
@@ -100,17 +103,18 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
   const m = p.manifest;
   const defaults = Object.fromEntries(Object.entries(m.params).map(([k, v]) => [k, v.default]));
   const params = { ...defaults, ...ref.params };
+  const vars = { plugin_dir: p.dir, factory_dir: factoryDir, task_id: taskId, params };
+  // a param's value may itself name them: "{factory_dir}/hidden/{task_id}"
+  const fill = (s: string) => s.replaceAll("{factory_dir}", () => factoryDir).replaceAll("{task_id}", () => taskId);
   return {
     slot: slotPath,
     plugin: m.id,
     role: ref.role ?? m.defaults.role,
     visibility: ref.visibility ?? m.defaults.visibility,
     renderer: ref.renderer ?? m.defaults.renderer,
-    // plugin_dir and factory_dir are known now; cwd is known only per stage
-    cmd: expandArgs(m.run.cmd, { plugin_dir: p.dir, factory_dir: factoryDir, params }).map((a) =>
-      a.replaceAll("{factory_dir}", factoryDir),
-    ),
-    env: Object.fromEntries(Object.entries(m.run.env).map(([k, v]) => [k, expand(v, { plugin_dir: p.dir, factory_dir: factoryDir, params })])),
+    // plugin_dir, factory_dir and task_id are known now; cwd is known only per stage
+    cmd: expandArgs(m.run.cmd, vars).map(fill),
+    env: Object.fromEntries(Object.entries(m.run.env).map(([k, v]) => [k, fill(expand(v, vars))])),
     output: m.output,
     timeout_ms: m.run.timeout_ms,
     pluginDir: p.dir,
