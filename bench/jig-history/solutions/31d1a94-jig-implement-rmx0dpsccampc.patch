@@ -1,0 +1,493 @@
+diff --git a/README.md b/README.md
+index 537b944..da97605 100644
+--- a/README.md
++++ b/README.md
+@@ -91,6 +91,10 @@ Shell commands can still write anywhere a path rule does not see. Running stages
+ 
+ Without `next`, a pass goes to the next declared stage and any failure ends the run. `toolsets:` holds named groups of MCP tools that a stage includes with `tools: [name]`. The `context_guard:` block sets `tolerance` and `min_samples`.
+ 
++## Billing
++
++`billing: subscription | api` says how an agent is paid for. Set it on the factory (the default for every stage) or on one stage. The default is `subscription`: the agent uses the login you made in its own tool (for Claude Code, `CLAUDE_CODE_OAUTH_TOKEN` stays), and jig passes it no API key, even if your shell has `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the like. With `billing: api` the agent gets its own harness's keys (Claude Code: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`; Codex: `OPENAI_API_KEY`, `CODEX_API_KEY`; Antigravity: `GEMINI_API_KEY`, `GOOGLE_API_KEY`; OpenCode keeps its own auth) and you pay API prices. `jig check` prints `billing <mode>` per stage and fails if `api` is set and no key is in your environment. Billing changes the fingerprint, not the topology. The cost in `jig stats` is "at API prices": an estimate from the harness, not a bill.
++
+ ## Running stages in a container
+ 
+ Set `runner` at the factory level (the default for every stage), or on a stage to override it:
+diff --git a/docs/LIVE.md b/docs/LIVE.md
+index d154314..0daf10d 100644
+--- a/docs/LIVE.md
++++ b/docs/LIVE.md
+@@ -29,6 +29,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
+ - Some changes keep the version: adding an event type, or adding an optional field.
+ - Other changes bump it: renaming or removing a field, or changing what a field means.
+ - Readers must ignore event types and fields they do not know.
++- Additive v1 change: `stage.start` gained the optional `billing` (`subscription` or `api`: how the stage's agent is paid for). Readers must ignore it if they do not know it.
+ - Additive v1 change: `stage.start` gained the optional `model` and `model_name`. Without them (a harness with no `model` option, or a stage with no agent) the model is unknown.
+ 
+ ## Events
+@@ -44,7 +45,7 @@ Common fields:
+ | `e` | fields | when |
+ |---|---|---|
+ | `run.start` | `run`, `task`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line |
+-| `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
++| `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text), `billing?` (`subscription` or `api`) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
+ | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
+ | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
+ | `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it) | an agent turn ended |
+diff --git a/src/check.ts b/src/check.ts
+index 0c63e14..b0f4853 100644
+--- a/src/check.ts
++++ b/src/check.ts
+@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
+ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join, resolve } from "node:path";
+-import { type Loaded, type Runner, type Stage, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
++import { type Billing, type Loaded, type Runner, type Stage, billingFor, isHumanStage, isIdentityStage, isSwarmStage, parseHarness } from "./config.ts";
+ import { agentStage } from "./swarm.ts";
+ import { HARNESSES } from "./harness.ts";
+ import { type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
+@@ -41,6 +41,12 @@ function dockerFindings(stage: string, runner: Exclude<NonNullable<Runner>, "hos
+   ];
+ }
+ 
++/** Pure: the billing line, and with `api` a failure (with a hint) when none of the adapter's keys is set. */
++export function billingFindings(f: (item: string, ok: boolean, detail?: string) => Finding, billing: Billing, apiKeys: string[], host: Record<string, string | undefined>): Finding[] {
++  const missing = billing === "api" && !apiKeys.some((k) => host[k]);
++  return [f(`billing ${billing}`, !missing, missing ? (apiKeys.length ? `none of ${apiKeys.join(", ")} is set; export one, or use billing: subscription` : "this harness has no API key; it keeps its own auth, use billing: subscription") : "")];
++}
++
+ /** Static checks: binaries, plugins, prose, MCP commands, secret refs. */
+ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, Plugin>, dirs: string[]) {
+   const f = finding(id);
+@@ -54,6 +60,7 @@ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string,
+ 
+   const findings: Finding[] = [
+     ...(runner === "host" ? [] : dockerFindings(id, runner)),
++    ...billingFindings(f, billingFor(l.cfg, stage), a.apiKeys, process.env),
+     f(`harness ${hid}`, !!bin || runner !== "host", bin ? "" : runner === "host" ? `${a.bin} not found (install: ${a.hint})` : `from image ${runner.docker.image}`),
+     ...(stage.prose ? [f("prose", existsSync(resolve(l.dir, stage.prose)), `file ${stage.prose}`)] : []),
+     ...(checks.ok
+@@ -78,7 +85,7 @@ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string,
+ }
+ 
+ /** Live checks, zero tokens: initialize + session/new with the hermetic profile and the composed proxy. */
+-async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[], runner: NonNullable<Runner>): Promise<Finding[]> {
++async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Upstream[], dirs: string[], runner: NonNullable<Runner>, billing: Billing): Promise<Finding[]> {
+   const f = finding(id);
+   const { id: hid, pin } = parseHarness(stage.harness);
+   const tmp = mkdtempSync(join(tmpdir(), "jig-check-"));
+@@ -88,7 +95,7 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
+   const report = join(tmp, "proxy-report.json");
+   try {
+     const ctx = { run: "check", variant: "check", fp: "check", task: "check", stage: id, harness: hid };
+-    const s = await openSession({ stage, runner, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
++    const s = await openSession({ stage, runner, billing, checks, upstreams: ups, cwd, stageDir: tmp, ctx, telemetry: tel, binDirs: dirs, report, applyOptions: false });
+     // most harnesses connect to MCP and list tools during session/new; some only connect (tools come at the first prompt)
+     const lazy = s.adapter.listsToolsAtSessionNew === false;
+     const ready = () => (lazy ? readEvents(tel).some((e) => e.span === "harness_connected") && (ups.length === 0 || existsSync(report)) : readEvents(tel).some((e) => e.span === "tools_listed"));
+@@ -141,7 +148,7 @@ export async function dryRun(l: Loaded, project: string, opts: { live?: boolean
+     if (isIdentityStage(stage)) return [finding(id)("identity stage (no agent, no checks)", true, "")];
+     if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
+     const st = staticChecks(l, id, stage, plugins, dirs);
+-    const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner) : [];
++    const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner, billingFor(l.cfg, stage)) : [];
+     return [...st.findings, ...live];
+   };
+   // sequential on purpose: live checks start agent processes
+diff --git a/src/config.ts b/src/config.ts
+index 4bb3f4e..852d2a5 100644
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -49,6 +49,12 @@ export const Runner = z.union([
+ ]);
+ export type Runner = z.infer<typeof Runner>;
+ 
++/** How an agent is paid for: the user's subscription login (default) or an API key from the operator's environment. */
++export const Billing = z.enum(["subscription", "api"]);
++export type Billing = z.infer<typeof Billing>;
++/** Pure: a stage's billing, else the factory's, else subscription. */
++export const billingFor = (cfg: { billing?: Billing }, stage: { billing?: Billing }): Billing => stage.billing ?? cfg.billing ?? "subscription";
++
+ /** Command prefixes (execute) or path globs (edit, read, delete, move): `git diff`, `rm`, `src/**`. Deny wins. */
+ const Rules = z.object({ allow: z.array(z.string()).default([]), deny: z.array(z.string()).default([]) }).strict();
+ export const Permissions = z.partialRecord(ToolKind, Rules).default({});
+@@ -117,6 +123,7 @@ export const Stage = z
+     timeout_s: z.number().int().min(1).default(600),
+     swarm: Swarm.optional(), // a fan-out node: see Swarm
+     runner: Runner.optional(), // default: the factory's runner
++    billing: Billing.optional(), // default: the factory's billing
+   })
+   .strict();
+ export type Stage = z.infer<typeof Stage>;
+@@ -127,6 +134,7 @@ export const Factory = z
+     version: z.literal(1),
+     skeleton: z.string().default("sdlc@1"),
+     runner: Runner.optional(), // default: host; a stage may override
++    billing: Billing.optional(), // default: subscription; a stage may override
+     plugin_dirs: z.array(z.string()).default([]),
+     slots: z.record(z.string(), z.record(z.string(), SlotRef)).default({}),
+     mcp: z.record(z.string(), McpServer).default({}),
+diff --git a/src/harness.ts b/src/harness.ts
+index af493a0..b30a072 100644
+--- a/src/harness.ts
++++ b/src/harness.ts
+@@ -4,7 +4,7 @@
+ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+ import { homedir } from "node:os";
+ import { join } from "node:path";
+-import type { Stage } from "./config.ts";
++import type { Billing, Stage } from "./config.ts";
+ import { denyPrefixes, native } from "./permissions.ts";
+ import { which } from "./util.ts";
+ 
+@@ -22,6 +22,8 @@ export type HomeSetup = { dirs: string[]; files: { path: string; content: string
+ export type HarnessAdapter = {
+   id: string;
+   bin: string;
++  /** Env names that switch this agent to API billing. Empty: it keeps its own auth. */
++  apiKeys: string[];
+   hint: string; // shown by `jig check` when the binary is missing
+   /** For agents that do not report agentInfo.version over ACP: `<bin> ...versionArgs` prints it. */
+   versionArgs?: string[];
+@@ -42,6 +44,7 @@ const noHome: HomeSetup = { dirs: [], files: [], links: [] };
+ 
+ const opencode: HarnessAdapter = {
+   id: "opencode",
++  apiKeys: [],
+   bin: "opencode2",
+   hint: "bun add -d @opencode/cli@2.4.2",
+   plan: (home, stage, dirs) => ({
+@@ -61,6 +64,7 @@ const opencode: HarnessAdapter = {
+ 
+ const claude: HarnessAdapter = {
+   id: "claude",
++  apiKeys: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+   bin: "claude-agent-acp",
+   hint: "bun add -d @agentclientprotocol/claude-agent-acp@0.113.0 (and Claude Code: `claude` on PATH)",
+   plan: (home, stage, dirs) => {
+@@ -86,6 +90,7 @@ const claude: HarnessAdapter = {
+ 
+ const codex: HarnessAdapter = {
+   id: "codex",
++  apiKeys: ["OPENAI_API_KEY", "CODEX_API_KEY"],
+   bin: "codex-acp",
+   hint: "bun add -d @agentclientprotocol/codex-acp@2.12.1",
+   plan: (home, stage, dirs) => ({
+@@ -109,6 +114,7 @@ const codex: HarnessAdapter = {
+ 
+ const antigravity: HarnessAdapter = {
+   id: "antigravity",
++  apiKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+   bin: "agy",
+   hint: "install Antigravity CLI (https://antigravity.google), `agy` on PATH",
+   plan: (home, stage, dirs) => {
+@@ -128,6 +134,7 @@ const antigravity: HarnessAdapter = {
+ 
+ const cursor: HarnessAdapter = {
+   id: "cursor",
++  apiKeys: [],
+   bin: "cursor-agent",
+   hint: "install Cursor CLI (curl https://cursor.com/install -fsS | bash), `cursor-agent` on PATH",
+   versionArgs: ["--version"], // Cursor sends no agentInfo in ACP initialize
+@@ -165,6 +172,7 @@ export function materialize(h: HomeSetup) {
+ // Tests only: a scripted ACP agent (test/fake-agent.ts), available when JIG_FAKE_AGENT points to it.
+ const fake: HarnessAdapter = {
+   id: "fake",
++  apiKeys: [],
+   bin: "bun",
+   hint: "tests only: set JIG_FAKE_AGENT",
+   plan: () => ({ launch: { cmd: process.execPath, args: [process.env.JIG_FAKE_AGENT ?? ""], env: {} }, home: noHome }),
+@@ -180,14 +188,31 @@ export function adapter(id: string): HarnessAdapter {
+ 
+ // Only what an agent needs to run and authenticate. Everything else in the operator's
+ // environment (tokens for other services, etc.) is not passed to the agent.
+-const ENV_KEEP = [
+-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
+-  "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+-];
+-export const hermeticEnv = (extra: Record<string, string>, passThrough: string[] = []): Record<string, string> => ({
+-  ...Object.fromEntries([...ENV_KEEP, ...passThrough].flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]!]]))),
+-  ...extra,
+-});
++const ENV_KEEP = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "CLAUDE_CODE_OAUTH_TOKEN"]; // the OAuth token is a subscription token
++
++/** Every env name that switches some adapter to API billing. */
++export const ALL_API_KEYS: string[] = [...new Set(Object.values(HARNESSES).flatMap((a) => a.apiKeys))];
++
++/**
++ * Pure: the env an agent gets. Under subscription no API key name of any adapter passes, whatever
++ * the host holds; under api only the adapter's own keys pass. `extra` (the launch's own env) is added last.
++ */
++export function agentEnv(
++  host: Record<string, string | undefined>,
++  extra: Record<string, string>,
++  passThrough: string[],
++  billing: Billing,
++  apiKeys: string[],
++  allKeys: string[] = ALL_API_KEYS,
++): Record<string, string> {
++  const blocked = new Set(billing === "api" ? allKeys.filter((k) => !apiKeys.includes(k)) : allKeys);
++  const names = [...new Set([...ENV_KEEP, ...(billing === "api" ? apiKeys : []), ...passThrough])].filter((k) => !blocked.has(k));
++  return { ...Object.fromEntries(names.flatMap((k) => (host[k] === undefined ? [] : [[k, host[k]!]]))), ...extra };
++}
++
++/** Edge: reads the operator's environment. */
++export const hermeticEnv = (extra: Record<string, string>, passThrough: string[] = [], billing: Billing = "subscription", apiKeys: string[] = []): Record<string, string> =>
++  agentEnv(process.env, extra, passThrough, billing, apiKeys);
+ 
+ export type ConfigOption = { id: string; currentValue?: string; options?: { value: string; name?: string; options?: { value: string; name?: string }[] }[] };
+ export type ModelInfo = { id: string; name?: string };
+diff --git a/src/live.ts b/src/live.ts
+index a7701ea..5af073f 100644
+--- a/src/live.ts
++++ b/src/live.ts
+@@ -22,7 +22,7 @@ export const LIVE_VERSION = 1;
+ /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
+ export type LiveEvent = { ts?: number; v?: number } & (
+   | { e: "run.start"; run: string; task: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
+-  | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string } // tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
++  | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string } // billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
+   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
+   // written by the jig MCP proxy (another process): every call the agent made through it
+   | { e: "tool"; src: "proxy"; stage: string; visit: number; server: string; tool: string; status: string; ms: number; bytes: number; findings?: number; calls: number; budget?: number; args?: string; summary?: string }
+diff --git a/src/run.ts b/src/run.ts
+index aefa818..c575209 100644
+--- a/src/run.ts
++++ b/src/run.ts
+@@ -7,7 +7,7 @@
+ // IO (agent, git, telemetry) stays at the edges.
+ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+ import { join, resolve } from "node:path";
+-import { type Loaded, type Stage, type Swarm, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
++import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
+ import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
+ import { decide, permissionsProse, subjectOf } from "./permissions.ts";
+ import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
+@@ -319,7 +319,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
+   const log: AgentEvent[] = []; // append-only, in memory
+ 
+   const s = await openSession({
+-    stage, runner: runnerFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
++    stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at,
+     links: linked.map((l) => join(p.project, l)),
+     handlers: {
+       notification: (method, params) => {
+@@ -341,8 +341,8 @@ async function runStage(p: StageInput): Promise<StageResult> {
+   });
+   // the model id is an identifier and may go to telemetry; its display name is free text and stays local
+   const idOk = s.model && Id.safeParse(s.model.id).success;
+-  sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
+-  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
++  sink.emit(ctx, { span: "stage.start", billing: billingFor(l.cfg, stage), ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
++  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, billing: billingFor(l.cfg, stage), ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
+   const gate = emitGate(sink, ctx, live, at);
+   let contextStart: number | undefined; // first turn's starting context, for the guard
+ 
+diff --git a/src/session.ts b/src/session.ts
+index ff473fc..effd895 100644
+--- a/src/session.ts
++++ b/src/session.ts
+@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
+ import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+ import { homedir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+-import { type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
++import { type Billing, type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
+ import { type ConfigOption, type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
+ import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
+ import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
+@@ -64,6 +64,7 @@ type DockerRunner = Exclude<NonNullable<Runner>, "host">;
+ export type OpenSessionParams = {
+   stage: Stage;
+   runner: NonNullable<Runner>;
++  billing: Billing;
+   checks: StageChecks;
+   upstreams: Upstream[];
+   cwd: string; // agent cwd (worktree)
+@@ -172,7 +173,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession>
+   const dockerCliEnv = () =>
+     Object.fromEntries(Object.entries(process.env).flatMap(([k, v]): [string, string][] => (k.startsWith("DOCKER_") && v !== undefined ? [[k, v]] : [])));
+   const env =
+-    p.runner === "host" ? hermeticEnv(launch.env, envRefs(p.upstreams)) : { ...hermeticEnv(launch.env, envRefs(p.upstreams)), ...dockerCliEnv() };
++    p.runner === "host" ? hermeticEnv(launch.env, envRefs(p.upstreams), p.billing, a.apiKeys) : { ...hermeticEnv(launch.env, envRefs(p.upstreams), p.billing, a.apiKeys), ...dockerCliEnv() };
+   const conn = spawnRpc(actualLaunch.cmd, actualLaunch.args, { cwd: p.cwd, env }, p.handlers);
+   const close = async () => {
+     try {
+diff --git a/src/stats.ts b/src/stats.ts
+index 8c372c8..baa3fa2 100644
+--- a/src/stats.ts
++++ b/src/stats.ts
+@@ -179,7 +179,7 @@ export function renderStats(s: RunStats): string {
+       x.rejected ? `${x.rejected} rejected by rules` : "",
+       x.messages ? `${x.messages} message(s) from you` : "",
+       x.context ? `context ${k(x.context.used)}${x.context.size ? `/${k(x.context.size)}` : ""}` : "",
+-      x.cost ? `cost $${x.cost.toFixed(4)}` : "",
++      x.cost ? `cost at API prices $${x.cost.toFixed(4)}` : "",
+     ].filter(Boolean).join(" · ");
+     return tools || extra ? [`  ${x.key}: ${[tools, extra].filter(Boolean).join(" · ")}`] : [];
+   });
+@@ -198,10 +198,10 @@ export function statsMarkdown(s: RunStats): string {
+   const t = totals(s);
+   const row = (c: string[]) => `| ${c.join(" | ")} |`;
+   const table = [
+-    row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "tools"]),
+-    row(["---", "---", "---", "---", "---:", "---:", "---:", "---"]),
+-    ...s.stages.map((x) => row([x.key, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
+-    row(["**total**", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
++    row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "tools", "cost at API prices"]),
++    row(["---", "---", "---", "---", "---:", "---:", "---:", "---", "---:"]),
++    ...s.stages.map((x) => row([x.key, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
++    row(["**total**", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), "", ""]),
+   ];
+   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);
+   return `${[...table, ...(files.length ? ["", "**files**", ...files] : []), ...(s.branch ? ["", `result: branch \`${s.branch}\``] : [])].join("\n")}\n`;
+diff --git a/src/telemetry.ts b/src/telemetry.ts
+index ec60851..7ef8cb0 100644
+--- a/src/telemetry.ts
++++ b/src/telemetry.ts
+@@ -37,7 +37,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
+   z
+     .object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional(), interventions: N.optional() })
+     .strict(),
+-  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional(), model: Id.optional() }).strict(),
++  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional(), model: Id.optional(), billing: Id.optional() }).strict(),
+   z
+     .object({
+       ...base,
+diff --git a/test/integration/stats.test.ts b/test/integration/stats.test.ts
+index b21b8f9..3447062 100644
+--- a/test/integration/stats.test.ts
++++ b/test/integration/stats.test.ts
+@@ -55,7 +55,7 @@ describe("stats from a real run (scripted agent)", () => {
+     expect(renderStats(s)).toContain("fake-small");
+     // cost: USD in the live log and stats, micro-USD in telemetry
+     expect(s.stages[0].cost).toBe(0.0123);
+-    expect(renderStats(s)).toContain("cost $0.0123");
++    expect(renderStats(s)).toContain("cost at API prices $0.0123");
+     expect(readEvents(TELEMETRY).find((e) => e.run === r.run && e.span === "turn")).toMatchObject({ cost_micro_usd: 12300 });
+     // the environment: in full next to the run, as identifiers in telemetry
+     const env = JSON.parse(require("node:fs").readFileSync(join(process.env.JIG_HOME!, "runs", r.run, "env.json"), "utf8"));
+diff --git a/test/unit/billing.test.ts b/test/unit/billing.test.ts
+new file mode 100644
+index 0000000..2a0d540
+--- /dev/null
++++ b/test/unit/billing.test.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, test } from "bun:test";
++import { billingFindings } from "../../src/check.ts";
++import { billingFor, resolveFactory } from "../../src/config.ts";
++import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
++
++const HOST = {
++  PATH: "/bin", HOME: "/h", CLAUDE_CODE_OAUTH_TOKEN: "oauth", SECRET: "x",
++  ANTHROPIC_API_KEY: "a", ANTHROPIC_AUTH_TOKEN: "t", OPENAI_API_KEY: "o", CODEX_API_KEY: "c", GEMINI_API_KEY: "g", GOOGLE_API_KEY: "go",
++};
++
++describe("billing resolution", () => {
++  test("stage beats factory beats the subscription default", () => {
++    expect(billingFor({}, {})).toBe("subscription");
++    expect(billingFor({ billing: "api" }, {})).toBe("api");
++    expect(billingFor({ billing: "api" }, { billing: "subscription" })).toBe("subscription");
++  });
++  test("config accepts billing and rejects unknown values", () => {
++    const wf = { s: { harness: "fake", prompt: "p", billing: "api" } };
++    expect(resolveFactory({ version: 1, billing: "subscription", workflow: wf }).cfg?.workflow.s.billing).toBe("api");
++    expect(resolveFactory({ version: 1, workflow: { s: { harness: "fake", prompt: "p", billing: "free" } } }).problems.length).toBeGreaterThan(0);
++  });
++});
++
++describe("agentEnv", () => {
++  test("adapters declare their API keys", () => {
++    expect(HARNESSES.claude.apiKeys).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
++    expect(HARNESSES.codex.apiKeys).toEqual(["OPENAI_API_KEY", "CODEX_API_KEY"]);
++    expect(HARNESSES.antigravity.apiKeys).toEqual(["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
++    expect(HARNESSES.opencode.apiKeys).toEqual([]);
++  });
++  test("subscription passes no API key, keeps the OAuth token, drops unrelated secrets", () => {
++    const env = agentEnv(HOST, {}, [], "subscription", HARNESSES.claude.apiKeys);
++    expect(Object.keys(env).sort()).toEqual(["CLAUDE_CODE_OAUTH_TOKEN", "HOME", "PATH"]);
++  });
++  test("api passes the adapter's own keys only", () => {
++    expect(Object.keys(agentEnv(HOST, {}, [], "api", HARNESSES.claude.apiKeys)).sort()).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "PATH"]);
++    expect(agentEnv(HOST, {}, [], "api", HARNESSES.opencode.apiKeys)).not.toHaveProperty("ANTHROPIC_API_KEY");
++  });
++  test("a pass-through name cannot smuggle a key under subscription; extra is kept", () => {
++    const env = agentEnv(HOST, { X: "1" }, ["SECRET", "OPENAI_API_KEY"], "subscription", []);
++    expect(env).toMatchObject({ SECRET: "x", X: "1" });
++    expect(env).not.toHaveProperty("OPENAI_API_KEY");
++    expect(ALL_API_KEYS).toContain("ANTHROPIC_AUTH_TOKEN");
++  });
++});
++
++describe("billingFindings (jig check)", () => {
++  const f = (item: string, ok: boolean, detail = "") => ({ stage: "s", item, ok, detail });
++  test("subscription prints its line and passes", () => {
++    expect(billingFindings(f, "subscription", ["K"], {})).toEqual([f("billing subscription", true, "")]);
++  });
++  test("api passes when one key is set", () => {
++    expect(billingFindings(f, "api", ["A", "B"], { B: "x" })[0]).toMatchObject({ item: "billing api", ok: true });
++  });
++  test("api fails with a hint when no key is set (empty values count as unset)", () => {
++    const r = billingFindings(f, "api", ["A", "B"], { A: "" })[0];
++    expect(r.ok).toBe(false);
++    expect(r.detail).toContain("A, B");
++  });
++  test("api on a harness without keys fails", () => {
++    expect(billingFindings(f, "api", [], {})[0].ok).toBe(false);
++  });
++});
+diff --git a/test/unit/properties.test.ts b/test/unit/properties.test.ts
+index f2782f2..cc38621 100644
+--- a/test/unit/properties.test.ts
++++ b/test/unit/properties.test.ts
+@@ -3,6 +3,8 @@
+ import { describe, expect, test } from "bun:test";
+ import fc from "fast-check";
+ import { resolveFactory, topology } from "../../src/config.ts";
++import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
++import { fingerprint } from "../../src/run.ts";
+ import { type LiveEvent, parseInput } from "../../src/live.ts";
+ import { decide, globToRegex, segments } from "../../src/permissions.ts";
+ import { junitFailures } from "../../src/plugins.ts";
+@@ -249,6 +251,40 @@ describe("container runner", () => {
+   });
+ });
+ 
++describe("billing: subscription never leaks an API key to the agent", () => {
++  const keyNames = fc.constantFrom(...ALL_API_KEYS);
++  const hostEnv = fc.dictionary(fc.oneof(keyNames, word, fc.constantFrom("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN")), fc.string({ minLength: 1 }));
++  const adapterKeys = fc.constantFrom(...Object.values(HARNESSES).map((a) => a.apiKeys));
++  test("under subscription no API key name reaches the agent env, whatever the host holds", () => {
++    fc.assert(
++      fc.property(hostEnv, adapterKeys, fc.array(fc.oneof(keyNames, word)), (host, keys, pass) => {
++        const env = agentEnv(host, {}, pass, "subscription", keys);
++        return ALL_API_KEYS.every((k) => !(k in env));
++      }),
++    );
++  });
++  test("under api only the adapter's own keys pass", () => {
++    fc.assert(
++      fc.property(hostEnv, adapterKeys, (host, keys) => {
++        const env = agentEnv(host, {}, [], "api", keys);
++        return ALL_API_KEYS.every((k) => keys.includes(k) || !(k in env));
++      }),
++    );
++  });
++  test("billing is a binding: it changes the fingerprint, never the topology", () => {
++    fc.assert(
++      fc.property(fc.uniqueArray(word, { minLength: 1, maxLength: 5 }), (ids) => {
++        const wf = Object.fromEntries(ids.map((id) => [id, { harness: "fake", prompt: `do ${id}` }]));
++        const a = resolveFactory({ version: 1, workflow: wf });
++        const b = resolveFactory({ version: 1, billing: "api", workflow: Object.fromEntries(ids.map((id) => [id, { ...wf[id], billing: "subscription" }])) });
++        if (!a.cfg || !b.cfg) throw new Error([...a.problems, ...b.problems].join("; "));
++        const l = (cfg: NonNullable<typeof a.cfg>) => ({ cfg, dir: ".", path: "f.yaml", variant: "base" });
++        return topology(a.cfg) === topology(b.cfg) && fingerprint(l(a.cfg), new Map()) !== fingerprint(l(b.cfg), new Map());
++      }),
++    );
++  });
++});
++
+ describe("runner is a binding, not part of the topology", () => {
+   const stageIds = fc.uniqueArray(word, { minLength: 1, maxLength: 6 });
+   const stages = (ids: string[]) =>

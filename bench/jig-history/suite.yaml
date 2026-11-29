@@ -1,0 +1,27 @@
+# Mined from jig's own git history by jig bench mine (2026-11-29), then reviewed by hand: kept the five
+# tasks whose text names what their tests check; dropped four whose text was a short summary of a large
+# feature (stats, env.json, the Cursor adapter) or whose test needs Docker. A run is jig-sized: ~10 min.
+version: 1
+project: ../..
+snapshot: true
+tasks:
+  - id: 31ffe28-team-messages-are-labelled-with-their-se
+    base: 2e50914a8cf4e942842eee78fa806e44b17dbbe9
+    file: tasks/31ffe28-team-messages-are-labelled-with-their-se.md
+    solution: solutions/31ffe28-team-messages-are-labelled-with-their-se.patch
+  - id: 31d1a94-jig-implement-rmx0dpsccampc
+    base: 755d1b69ed8ce723657e71e4613ea37b38db3307
+    file: tasks/31d1a94-jig-implement-rmx0dpsccampc.md
+    solution: solutions/31d1a94-jig-implement-rmx0dpsccampc.patch
+  - id: 755d1b6-live-and-stats-report-cost-in-usd-teleme
+    base: badc18c5a57fea67659237cc02f6aec899119aec
+    file: tasks/755d1b6-live-and-stats-report-cost-in-usd-teleme.md
+    solution: solutions/755d1b6-live-and-stats-report-cost-in-usd-teleme.patch
+  - id: badc18c-jig-implement-rmx0d26of9dnf
+    base: 49e08a05fe7dcc79307afdc2b785b99d9b84afcd
+    file: tasks/badc18c-jig-implement-rmx0d26of9dnf.md
+    solution: solutions/badc18c-jig-implement-rmx0d26of9dnf.patch
+  - id: db342ba-contain-agents-to-their-worktree-and-sco
+    base: f0c3a6488b49a8ecf4740094b84cf597e614360c
+    file: tasks/db342ba-contain-agents-to-their-worktree-and-sco.md
+    solution: solutions/db342ba-contain-agents-to-their-worktree-and-sco.patch

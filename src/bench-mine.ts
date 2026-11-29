@@ -119,7 +119,9 @@ function mineCommit(x: Context, c: Commit): { task: Taken } | { skipped: string 
   // a deleted test has no version at the commit
   if (!writeHidden(x.repo, c.sha, selection.tests, hidden)) return drop("no test file to lay over (tests only deleted)");
   mkdirSync(dirname(solution), { recursive: true });
-  writeFileSync(solution, patchOf(x.repo, parent, c.sha, selection.others));
+  // the whole commit: a change of behaviour also updates the tests that pinned the old one, and the
+  // visible gates run those tests, so the source change alone would fail them
+  writeFileSync(solution, patchOf(x.repo, parent, c.sha, [...selection.tests, ...selection.others]));
   const problem = validate(x.l, x.repo, id, parent, solution);
   if (problem) return drop(problem);
   mkdirSync(join(x.out, "tasks"), { recursive: true });

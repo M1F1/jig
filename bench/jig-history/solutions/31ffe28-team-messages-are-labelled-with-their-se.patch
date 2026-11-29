@@ -1,0 +1,253 @@
+diff --git a/docs/LIVE.md b/docs/LIVE.md
+index 3a2bb59..eca4c62 100644
+--- a/docs/LIVE.md
++++ b/docs/LIVE.md
+@@ -30,6 +30,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
+ - Other changes bump it: renaming or removing a field, or changing what a field means.
+ - Readers must ignore event types and fields they do not know.
+ - Additive v1 change: `stage.start` gained the optional `billing` (`subscription` or `api`: how the stage's agent is paid for). Readers must ignore it if they do not know it.
++- Additive v1 change: `run.start` gained `task_id`, and `steer` gained `from` (a team message, not a person's).
+ - Additive v1 change: the event `message` (agents of a swarm talking to each other). Readers must ignore it if they do not know it.
+ - Additive v1 change: `stage.start` gained the optional `model` and `model_name`. Without them (a harness with no `model` option, or a stage with no agent) the model is unknown.
+ 
+@@ -45,7 +46,7 @@ Common fields:
+ 
+ | `e` | fields | when |
+ |---|---|---|
+-| `run.start` | `run`, `task`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line |
++| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
+ | `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text), `billing?` (`subscription` or `api`) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
+ | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
+ | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
+@@ -54,7 +55,7 @@ Common fields:
+ | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
+ | `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `status`, `findings`, `text?` (the feedback, on failure) | a check ran |
+ | `permission` | `stage`, `visit`, `key`, `allow`, `subject?` (command or path) | the stage's rules decided a permission request |
+-| `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer` | a person's message reached the run |
++| `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer`, `from?` | a message reached the run: a person's, or with `from` a team message delivered from that agent (the `message` event is the one to count) |
+ | `waiting` | `stage`, `for`: `message`, `approval` or `reason`, `question?`, `diff?: [{path, oldText, newText, added, deleted}]` | jig waits for a person |
+ | `answer` | `stage`, `approve`, `text?` | a human stage was answered |
+ | `message` | `src: "proxy"`, `stage` (the sender, e.g. `build/api`), `visit`, `to` (an agent id), `kind`: `tell`, `ask` or `answer`, `id` (a number, unique in the run), `reply_to?` (an answer's ask id), `text` | an agent of a swarm with `team` sent a message to another. The text is content: local only |
+diff --git a/docs/PRD.md b/docs/PRD.md
+index fc60d65..9928993 100644
+--- a/docs/PRD.md
++++ b/docs/PRD.md
+@@ -555,3 +555,5 @@ Conclusions:
+ | rmx0cdqrby0r8 (2026-11-28) | the container runner, from `docs/specs/container-runner.md` | pass in round 1, 11m53s, 6.5M tokens (6.1M cached), 16 files +599/−30; model `opencode/big-pickle` (read from OpenCode's log, since jig did not record it) | The agent used its check tools until they were clean (tsc 8 → 0, unit 2 → 0, lint 2 → 0), and the integration test runs a real container: a direct `fs` write outside the worktree does not reach the host. By hand: the spike, the spec, and a review; no changes were needed. → jig should record the model of each stage. |
+ | rmx0d26of9dnf (2026-11-28) | record the model of each stage (live, stats, telemetry) | pass in round 1, 2m3s, 672k tokens; **Claude Code, Sonnet 5.5** (subscription) | Clean diff. It brought to light that the live log carried cost in micro-USD, shown as dollars by `jig stats` ($352063 for $0.35; OpenCode Zen had reported 0). Fixed by hand, with a test that fails without the fix. |
+ | rmx0dpsccampc (2026-11-28) | billing: subscription by default, API keys never passed unless `billing: api` | pass in round 1, 3m41s, 1.29M tokens; Claude Code, Sonnet 5.5 | Clean diff. In review: `runner.docker.env` names never reached the container (a bug from the container run). Fixed by hand, with a container test that fails without the fix. |
++| rmx105ddmlef2 (2026-11-28) | agents of a swarm talk (`swarm.team`, `team__*` tools), from `docs/specs/agent-messages.md` | pass in round 1, 9m17s, 3.36M tokens; Claude Code, Sonnet 5.5 | It foresaw the race between proxies for message ids and claims them with an atomic mkdir. Known limit: two agents that ask each other at the same instant both wait until the timeout. In the browser review: a delivered team message was shown as a person's (`you:`). Fixed by hand: `steer` events carry `from`. |
++| rmx10j4dyy6hw (2026-11-29) | `jig ui`, from `docs/specs/ui.md` | pass in round 3 (the integration gate failed twice), 14m33s, 4.18M tokens; Claude Code, Sonnet 5.5 | Server hardened beyond the spec (Host check against DNS rebinding). In the browser review: a run with no cost was marked the cheapest, and the task id was guessed from the text. Fixed by hand: unknown cost stays unknown, and `run.start` records `task_id`. |
+diff --git a/src/live.ts b/src/live.ts
+index 41c40a3..baf7049 100644
+--- a/src/live.ts
++++ b/src/live.ts
+@@ -22,7 +22,7 @@ export const LIVE_VERSION = 1;
+ 
+ /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
+ export type LiveEvent = { ts?: number; v?: number } & (
+-  | { e: "run.start"; run: string; task: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
++  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
+   | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string } // billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
+   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
+   // written by the jig MCP proxy (another process): every call the agent made through it
+@@ -36,7 +36,7 @@ export type LiveEvent = { ts?: number; v?: number } & (
+   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
+   | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; status: string; findings: number; text?: string }
+   | { e: "permission"; stage: string; visit: number; key: string; allow: boolean; subject?: string }
+-  | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer" }
++  | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
+   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
+   | { e: "answer"; stage: string; approve: boolean; text?: string }
+   | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string; changes?: FileChange[] }
+diff --git a/src/run.ts b/src/run.ts
+index cd6234e..59d8279 100644
+--- a/src/run.ts
++++ b/src/run.ts
+@@ -185,7 +185,7 @@ export type StageResult = {
+  * routes commands from every adapter (terminal, editor) to it.
+  */
+ type Controller = {
+-  steer: (text: string) => void;
++  steer: (text: string, from?: string) => void; // from: the agent a team message came from
+   pause: () => void;
+   interrupt: (text: string) => void;
+   stop: () => void;
+@@ -356,30 +356,31 @@ async function runStage(p: StageInput): Promise<StageResult> {
+   let resumeWith: string | undefined;
+   let wake: ((text: string | null) => void) | undefined;
+   const cancelTurn = () => turnActive && s.conn.notify("session/cancel", { sessionId: s.sessionId });
+-  const queue = (text: string) => {
++  const steerEvent = (text: string, via: "injected" | "queued" | "resumed", from?: string) => live.emit({ e: "steer", stage: id, text, via, ...(from ? { from } : {}) });
++  const queue = (text: string, from?: string) => {
+     queued.push(text);
+-    live.emit({ e: "steer", stage: id, text, via: "queued" });
++    steerEvent(text, "queued", from);
+   };
+   setControl({
+-    steer: (text) => {
++    steer: (text, from) => {
+       if (wake) {
+         const w = wake;
+         wake = undefined;
+-        live.emit({ e: "steer", stage: id, text, via: "resumed" });
++        steerEvent(text, "resumed", from);
+         return w(text);
+       }
+       if (paused) {
+         resumeWith = text;
+-        return live.emit({ e: "steer", stage: id, text, via: "resumed" });
++        return steerEvent(text, "resumed", from);
+       }
+-      if (!turnActive || !steering) return queue(text);
++      if (!turnActive || !steering) return queue(text, from);
+       // mid-turn: OpenCode, Claude and Codex accept it (docs/PRD.md 11.1); otherwise after the turn
+       s.conn
+         .request<any>("_session/steering", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, 30_000)
+-        .then((r) => (r?.outcome === "injected" || r?.outcome === "startedNewTurn" ? live.emit({ e: "steer", stage: id, text, via: "injected" }) : queue(text)))
++        .then((r) => (r?.outcome === "injected" || r?.outcome === "startedNewTurn" ? steerEvent(text, "injected", from) : queue(text, from)))
+         .catch((e: Error) => {
+           if (/not found|unsupported|unknown method/i.test(e.message)) steering = false;
+-          queue(text);
++          queue(text, from);
+         });
+     },
+     pause: () => {
+@@ -590,14 +591,14 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
+   // agents that talk: the proxies write `message` events to the live log; this follows it and hands each
+   // message to the recipient's session (Controller.steer: mid-turn where the harness can, else next round)
+   const team = sw.team;
+-  const held = new Map<string, string[]>(); // for an agent that has not started yet
++  const held = new Map<string, { text: string; from: string }[]>(); // for an agent that has not started yet
+   const answered = new Set<number>();
+   const finished = new Set<string>();
+   const timers = new Set<ReturnType<typeof setTimeout>>();
+-  const deliver = (to: string, text: string) => {
++  const deliver = (to: string, text: string, from: string) => {
+     const c = controls.get(to);
+-    if (c) c.steer(text);
+-    else if (!finished.has(to)) held.set(to, [...(held.get(to) ?? []), text]);
++    if (c) c.steer(text, from);
++    else if (!finished.has(to)) held.set(to, [...(held.get(to) ?? []), { text, from }]);
+   };
+   const stopTeam =
+     team &&
+@@ -605,10 +606,10 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
+       if (e.e === "stage.end") finished.add(e.stage);
+       if (e.e !== "message") return;
+       if (e.kind === "answer") return void (e.reply_to !== undefined && answered.add(e.reply_to));
+-      deliver(e.to, deliveryText(e));
++      deliver(e.to, deliveryText(e), e.stage);
+       if (e.kind === "ask") {
+         // the proxy ends the wait itself; the recipient is told once that nobody waits any more
+-        timers.add(setTimeout(() => !answered.has(e.id) && !finished.has(e.to) && deliver(e.to, expiryText(e)), team.ask_timeout_s * 1000));
++        timers.add(setTimeout(() => !answered.has(e.id) && !finished.has(e.to) && deliver(e.to, expiryText(e), e.stage), team.ask_timeout_s * 1000));
+       }
+     });
+   const proxyTeam: ProxyTeam | undefined = team && {
+@@ -626,7 +627,7 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
+           control: (c) => {
+             if (!c) return void controls.delete(liveId(s));
+             controls.set(liveId(s), c);
+-            held.get(liveId(s))?.splice(0).forEach((t) => c.steer(t)); // sent before this agent started
++            held.get(liveId(s))?.splice(0).forEach((m) => c.steer(m.text, m.from)); // sent before this agent started
+           },
+           team: proxyTeam,
+         },
+@@ -750,7 +751,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
+   const env = captureEnv(cfg, plugins, binDirs(project, JIG_ROOT));
+   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
+   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env) });
+-  live.emit({ e: "run.start", run, task: p.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project });
++  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project });
+ 
+   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
+   // each stage starts from the previous stage's commit
+diff --git a/src/ui-data.ts b/src/ui-data.ts
+index 20d37e9..69cee74 100644
+--- a/src/ui-data.ts
++++ b/src/ui-data.ts
+@@ -14,7 +14,8 @@ export type RunSummary = {
+   id: string; start?: number; status: string; live: boolean; task: string; task_id: string; factory: string; topo: string; fp: string; variant: string;
+   stages: StageSummary[];
+   tokens: { in: number; out: number; cached: number; total: number };
+-  cost: number; ms: number; rounds: number; files: number; added: number; deleted: number;
++  cost?: number; // undefined when no stage reported one (never 0 for unknown)
++  ms: number; rounds: number; files: number; added: number; deleted: number;
+   gates: { pass: number; fail: number }; tools: number; messages: number;
+ };
+ 
+@@ -45,7 +46,7 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
+     status: end?.e === "run.end" ? end.status : begin ? "running" : "empty",
+     live: !!begin && !end,
+     task: begin?.task ?? "",
+-    task_id: taskIdOf(begin?.task ?? ""),
++    task_id: begin?.task_id ?? taskIdOf(begin?.task ?? ""), // derived only for runs from before run.start had task_id
+     factory: factoryName(factory?.factory),
+     topo: factory?.topo ?? begin?.topo ?? "-",
+     fp: factory?.fp ?? "-",
+@@ -55,7 +56,7 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
+       ...(x.model ? { model: x.model } : {}), ...(billing.get(x.key) ? { billing: billing.get(x.key) } : {}),
+     })),
+     tokens: t.tokens,
+-    cost: sum((x) => x.cost ?? 0),
++    cost: stats.stages.some((x) => x.cost !== undefined) ? sum((x) => x.cost ?? 0) : undefined,
+     ms: stats.ms ?? t.ms,
+     rounds: t.rounds,
+     files: files.length,
+diff --git a/src/watch.ts b/src/watch.ts
+index 132a28e..4c38441 100644
+--- a/src/watch.ts
++++ b/src/watch.ts
+@@ -107,7 +107,7 @@ function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
+       return out(`  ${mark} gate ${e.slot} ${st.dim(`(${e.plugin}${e.visibility === "hidden" ? ", hidden" : ""})`)}${ok ? "" : ` ${e.findings} finding(s)`}${detail}\n`);
+     }
+     case "steer":
+-      return out(`  ${st.yellow("✉")} you: ${first(e.text, 80)} ${st.dim(`(${e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it"})`)}\n`);
++      return out(`  ${st.yellow("✉")} ${e.from ? `${e.from} → ${e.stage ?? "agent"}` : "you"}: ${first(e.text, 80)} ${st.dim(`(${e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it"})`)}\n`);
+     case "message":
+       return out(`  ${st.cyan("✉")} ${messageLine(e)}\n`);
+     case "waiting": {
+diff --git a/test/integration/messages.test.ts b/test/integration/messages.test.ts
+index 25a3c26..2b5e42b 100644
+--- a/test/integration/messages.test.ts
++++ b/test/integration/messages.test.ts
+@@ -40,6 +40,9 @@ describe("agents of a swarm talk to each other", () => {
+       { stage: "build/b", to: "build/a", kind: "answer", reply_to: 1, text: "answer to #1" },
+     ]);
+     expect(notesOf(res, "B.md")).toContain("Message from build/a (ask #1; answer with team__answer({id: 1, text}))");
++    // the delivery is labelled with its sender, so no UI shows it as a person's message
++    expect(events.find((e) => e.e === "steer" && e.stage === "build/b")).toMatchObject({ from: "build/a" });
++    expect(events[0]).toMatchObject({ e: "run.start", task_id: expect.stringMatching(/^t-[0-9a-f]{8}$/) });
+     const st = statsOf(events);
+     expect(st.stages.find((s) => s.key === "build/a.1")!.team).toEqual({ sent: 1, received: 1, asks: 1, answered: 0, timed_out: 0 });
+     expect(st.stages.find((s) => s.key === "build/b.1")!.team).toEqual({ sent: 1, received: 1, asks: 0, answered: 1, timed_out: 0 });
+diff --git a/test/unit/ui-data.test.ts b/test/unit/ui-data.test.ts
+index fab2059..9cc2a9b 100644
+--- a/test/unit/ui-data.test.ts
++++ b/test/unit/ui-data.test.ts
+@@ -53,6 +53,11 @@ describe("compareRuns", () => {
+     expect(compareRuns([a, sum({ cost: 1 }), sum({ cost: 3 })]).rows.find((r) => r.key === "cost")!.best).toEqual([0, 1]);
+     expect(compareRuns([a, sum({ task_id: "t-other" })]).sameTask).toBe(false);
+   });
++  test("an unknown value is never the best: a harness that reports no cost does not win on cost", () => {
++    const none = sum({ id: "n", cost: undefined });
++    expect(compareRuns([none, a, b]).rows.find((r) => r.key === "cost")!.best).toEqual([1]);
++    expect(runSummary("r1", EVENTS.map((e) => (e.e === "turn" ? { ...e, cost: undefined } : e))).cost).toBeUndefined();
++  });
+ });
+ 
+ const cfgOf = (n: number, next: (i: number) => unknown) => {
+diff --git a/ui/lib.js b/ui/lib.js
+index a80e8a4..348a3c5 100644
+--- a/ui/lib.js
++++ b/ui/lib.js
+@@ -98,7 +98,7 @@ export function feedLine(e) {
+       return { kind: ok ? "gate" : "warn", stage, text: `${ok ? "✓" : e.status === "error" ? "!" : "✗"} gate ${e.slot} (${e.plugin}${e.visibility === "hidden" ? ", hidden" : ""})${ok ? "" : ` ${e.findings} finding(s)`}`, detail: !ok && e.text ? e.text.split("\n").slice(0, 6).join("\n") : undefined };
+     }
+     case "steer":
+-      return { kind: "steer", stage, text: `✉ you: ${first(e.text, 120)}`, detail: e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it" };
++      return { kind: e.from ? "message" : "steer", stage, text: `✉ ${e.from ? `${e.from} → ${stage}` : "you"}: ${first(e.text, 120)}`, detail: e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it" };
+     case "message":
+       return { kind: "message", stage, text: `✉ ${e.stage} → ${e.to}  ${e.kind} #${e.id}${e.reply_to !== undefined ? ` (to #${e.reply_to})` : ""}: ${first(e.text, 140)}` };
+     case "waiting":

@@ -58,7 +58,7 @@ describe("jig bench mine", () => {
     expect(readFileSync(join(h.out, "tasks", `${task}.md`), "utf8")).toBe("Add two(), the function that returns the number two\n");
     const patch = readFileSync(join(h.out, "solutions", `${task}.patch`), "utf8");
     expect(patch).toContain("src/two.ts");
-    expect(patch).not.toContain("two.test.ts");
+    expect(patch).toContain("two.test.ts"); // the whole commit, tests included
     const suite = join(h.out, "suite.yaml");
     expect(loadSuite(suite)).toMatchObject({ snapshot: true, tasks: [{ id: task, base: h.init, split: "dev" }] });
     expect(() => mineSuite({ repo: h.repo, out: h.out, say })).toThrow("is not empty");

@@ -1,0 +1,308 @@
+// Property-based tests (fast-check): invariants of the pure core, checked on generated inputs
+// rather than on hand-picked examples. A failure prints the smallest input that breaks it.
+import { describe, expect, test } from "bun:test";
+import fc from "fast-check";
+import { resolveFactory, topology } from "../../src/config.ts";
+import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
+import { fingerprint } from "../../src/run.ts";
+import { type LiveEvent, parseInput } from "../../src/live.ts";
+import { decide, globToRegex, segments } from "../../src/permissions.ts";
+import { junitFailures } from "../../src/plugins.ts";
+import { containerMounts, dockerArgs } from "../../src/runner.ts";
+import { statsOf, totals } from "../../src/stats.ts";
+import { parseSubtasks, pool, swarmStatus } from "../../src/swarm.ts";
+import { canonical, satisfies } from "../../src/util.ts";
+
+const word = fc.stringMatching(/^[a-z][a-z0-9]{0,5}$/);
+const reversedKeys = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(reversedKeys) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reversedKeys(x)])) : v;
+
+describe("canonical JSON (config hashes)", () => {
+  test("key order does not matter", () => {
+    fc.assert(fc.property(fc.jsonValue(), (v) => canonical(reversedKeys(v)) === canonical(v)));
+  });
+  test("it is valid JSON that reads back to the same canonical form", () => {
+    fc.assert(fc.property(fc.jsonValue(), (v) => canonical(JSON.parse(canonical(v))) === canonical(v)));
+  });
+});
+
+describe("topology id", () => {
+  const harness = fc.constantFrom("opencode", "claude", "codex", "cursor", "fake");
+  const workflow = (ids: string[], harnesses: string[], models: string[]) =>
+    Object.fromEntries(ids.map((id, i) => [id, { harness: harnesses[i % harnesses.length], prompt: `do ${id}`, options: { model: models[i % models.length] } }]));
+  const topo = (wf: Record<string, unknown>) => {
+    const r = resolveFactory({ version: 1, workflow: wf });
+    if (!r.cfg) throw new Error(r.problems.join("; "));
+    return topology(r.cfg);
+  };
+  const ids = fc.uniqueArray(word, { minLength: 1, maxLength: 6 });
+
+  test("bindings (harness, model, prompt) are not the shape: rebinding keeps the id", () => {
+    fc.assert(
+      fc.property(ids, fc.array(harness, { minLength: 1 }), fc.array(harness, { minLength: 1 }), fc.array(word, { minLength: 1 }), (ids, h1, h2, models) =>
+        topo(workflow(ids, h1, ["m"])) === topo(workflow(ids, h2, models)),
+      ),
+    );
+  });
+  test("a different number of stages is a different topology", () => {
+    fc.assert(
+      fc.property(ids, word, (ids, extra) => {
+        fc.pre(!ids.includes(extra));
+        return topo(workflow(ids, ["fake"], ["m"])) !== topo(workflow([...ids, extra], ["fake"], ["m"]));
+      }),
+    );
+  });
+});
+
+describe("parseInput (every adapter's commands)", () => {
+  const KNOWN = new Set(["steer", "interrupt", "pause", "stop", "status", "stats", "help", "approve", "reject", "error"]);
+  test("never throws and always gives a known command", () => {
+    fc.assert(fc.property(fc.string(), (s) => KNOWN.has(parseInput(s).c)));
+  });
+  test("plain text is a message, trimmed", () => {
+    const plain = fc.string({ minLength: 1 }).filter((s) => s.trim() !== "" && !/^[!/]/.test(s.trim()));
+    fc.assert(fc.property(plain, (s) => expect(parseInput(s)).toEqual({ c: "steer", text: s.trim() })));
+  });
+  test("/approve and /reject carry their note", () => {
+    const note = fc.string().filter((s) => s.trim() !== "");
+    fc.assert(
+      fc.property(fc.constantFrom("approve", "reject"), note, (c, n) => {
+        expect(parseInput(`/${c} ${n}`)).toEqual({ c, text: n.trim() } as never);
+      }),
+    );
+  });
+});
+
+describe("permission rules", () => {
+  const command = fc.array(word.filter((w) => w !== "cd"), { minLength: 1, maxLength: 4 }).map((t) => t.join(" "));
+  const sep = fc.constantFrom(" && ", " || ", "; ", " | ", "\n");
+
+  test("segments never throw", () => {
+    fc.assert(fc.property(fc.string(), (s) => segments(s) === null || Array.isArray(segments(s))));
+  });
+  test("a compound command is the segments of its parts", () => {
+    fc.assert(fc.property(command, sep, command, (a, s, b) => expect(segments(`${a}${s}${b}`)).toEqual([...segments(a)!, ...segments(b)!])));
+  });
+  test("deny wins: a denied segment anywhere denies the whole command, whatever is allowed", () => {
+    fc.assert(
+      fc.property(fc.array(command, { minLength: 1, maxLength: 4 }), fc.nat(), fc.array(word), (parts, pick, allow) => {
+        const denied = parts[pick % parts.length].split(" ")[0];
+        const perms = { execute: { allow: [...allow, ...parts], deny: [denied] } };
+        return !decide(perms, ["execute"], "execute", parts.join(" && "), "/w").allow;
+      }),
+    );
+  });
+  test("without rules for a kind, the kind alone decides (inside the worktree)", () => {
+    const kind = fc.constantFrom("read", "edit", "delete", "execute", "search", "fetch");
+    const inside = fc.array(word, { minLength: 1, maxLength: 3 }).map((p) => p.join("/"));
+    fc.assert(
+      fc.property(kind, fc.subarray(["read", "edit", "delete", "execute", "search", "fetch"] as const), fc.option(inside), (k, allowKinds, subject) =>
+        decide({}, [...allowKinds], k, subject ?? undefined, "/w").allow === (allowKinds as readonly string[]).includes(k),
+      ),
+    );
+  });
+  test("no write leaves the worktree: an absolute path elsewhere is rejected under any rules", () => {
+    const path = fc.array(word, { minLength: 1, maxLength: 4 }).map((p) => `/${p.join("/")}`);
+    const rules = fc.record({ allow: fc.array(fc.constantFrom("**", "*", "src/**", "")), deny: fc.array(fc.constantFrom("x/**")) });
+    fc.assert(
+      fc.property(path, rules, fc.constantFrom("edit", "delete", "move"), (p, r, kind) => {
+        fc.pre(!p.startsWith("/wt/") && p !== "/wt");
+        return !decide({ [kind]: r }, ["edit", "delete", "move"], kind, p, "/wt").allow;
+      }),
+    );
+  });
+  test("an allowlist of paths is a scope: what it allows is a subset of it", () => {
+    const rel = fc.array(fc.constantFrom("src", "test", "a.ts", "b.md", ".."), { minLength: 1, maxLength: 4 }).map((p) => p.join("/"));
+    fc.assert(
+      fc.property(rel, fc.array(fc.constantFrom("src/**", "test/*.ts", "b.md"), { minLength: 1 }), (p, allow) => {
+        const d = decide({ edit: { allow, deny: [] } }, ["edit"], "edit", p, "/wt");
+        return !d.allow || d.rule.startsWith("allow.");
+      }),
+    );
+  });
+  test("a path without wildcards matches itself only; ** matches any path", () => {
+    const path = fc.array(word, { minLength: 1, maxLength: 4 }).map((p) => p.join("/"));
+    fc.assert(
+      fc.property(path, path, (p, q) => {
+        expect(globToRegex(p).test(p)).toBe(true);
+        expect(globToRegex(p).test(q)).toBe(p === q);
+        expect(globToRegex("**").test(q)).toBe(true);
+      }),
+    );
+  });
+});
+
+describe("version ranges", () => {
+  const v = fc.tuple(fc.nat(30), fc.nat(30), fc.nat(30)).map((x) => x.join("."));
+  test("exactly one of <, =, > holds", () => {
+    fc.assert(fc.property(v, v, (a, b) => [satisfies(a, `<${b}`), satisfies(a, `=${b}`), satisfies(a, `>${b}`)].filter(Boolean).length === 1));
+  });
+  test(">=b and <c is the same as both", () => {
+    fc.assert(fc.property(v, v, v, (a, b, c) => satisfies(a, `>=${b} <${c}`) === (satisfies(a, `>=${b}`) && satisfies(a, `<${c}`))));
+  });
+});
+
+describe("the orchestrator's plan", () => {
+  const sw = { from: "analyze", file: ".jig/subtasks.json", roles: { dev: { description: "", gate: [] }, qa: { description: "", gate: [], models: ["fast"] } }, parallel: 2, max_agents: 6 } as never;
+  const subtask = fc.record({ id: word, role: fc.constantFrom("dev", "qa"), task: fc.string({ minLength: 1 }) });
+  const plan = fc.uniqueArray(subtask, { minLength: 1, maxLength: 6, selector: (s) => s.id });
+
+  test("any text, or any JSON, is either a plan or a list of problems; it never throws", () => {
+    fc.assert(fc.property(fc.oneof(fc.string(), fc.jsonValue().map((j) => JSON.stringify(j))), (t) => {
+      const r = parseSubtasks(t, sw);
+      return r.subtasks ? r.problems.length === 0 : r.problems.length > 0;
+    }));
+  });
+  test("a valid plan reads back as written", () => {
+    fc.assert(fc.property(plan, (p) => expect(parseSubtasks(JSON.stringify({ subtasks: p }), sw)).toEqual({ subtasks: p, problems: [] })));
+  });
+  test("an id used twice is a problem the orchestrator is told about", () => {
+    fc.assert(fc.property(plan, (p) => parseSubtasks(JSON.stringify({ subtasks: [...p, p[0]] }), sw).problems.some((x) => x.includes(`${p[0].id} is used twice`))));
+  });
+});
+
+describe("swarm status and pool", () => {
+  const status = fc.constantFrom("pass", "fail_gate", "timeout", "stopped", "agent_error");
+  test("pass only when every agent passed, nothing conflicted and the gates passed; stopped first", () => {
+    fc.assert(
+      fc.property(fc.array(status.map((s) => ({ status: s }))), fc.nat(3), fc.constantFrom("pass", "fail_gate"), (agents, conflicts, gate) => {
+        const s = swarmStatus(agents, conflicts, gate);
+        expect(s === "pass").toBe(agents.every((a) => a.status === "pass") && conflicts === 0 && gate === "pass");
+        if (agents.some((a) => a.status === "stopped")) expect(s).toBe("stopped");
+      }),
+    );
+  });
+  test("pool keeps order and never runs more than n at a time", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(fc.nat(3)), fc.integer({ min: 1, max: 5 }), async (delays, n) => {
+        let running = 0;
+        let peak = 0;
+        const out = await pool(delays, n, async (d, i) => {
+          peak = Math.max(peak, ++running);
+          await Bun.sleep(d);
+          running--;
+          return i * 2;
+        });
+        expect(out).toEqual(delays.map((_, i) => i * 2));
+        expect(peak).toBeLessThanOrEqual(n);
+      }),
+      { numRuns: 30 },
+    );
+  });
+});
+
+describe("stats", () => {
+  const turn = fc.record({ stage: fc.constantFrom("plan", "build"), tokens_in: fc.nat(10_000), tokens_out: fc.nat(10_000) });
+  test("token totals are the sum of the turns, however stages interleave", () => {
+    fc.assert(
+      fc.property(fc.array(turn), (turns) => {
+        const events = [
+          { e: "stage.start", stage: "plan", visit: 1, harness: "x" },
+          { e: "stage.start", stage: "build", visit: 1, harness: "x" },
+          ...turns.map((t, i) => ({ e: "turn", visit: 1, round: i, ms: 1, stop: "end_turn", ...t })),
+        ] as LiveEvent[];
+        const t = totals(statsOf(events));
+        expect(t.tokens.total).toBe(turns.reduce((a, x) => a + x.tokens_in + x.tokens_out, 0));
+        expect(statsOf(events).stages.map((s) => s.turns)).toEqual(["plan", "build"].map((st) => turns.filter((x) => x.stage === st).length));
+      }),
+    );
+  });
+});
+
+describe("junit reports", () => {
+  test("any text parses without throwing", () => {
+    fc.assert(fc.property(fc.string(), (s) => Array.isArray(junitFailures(s))));
+  });
+});
+
+describe("container runner", () => {
+  const path = fc.stringMatching(/^\/[a-z0-9/_-]+$/);
+  const base = {
+    worktree: "/wt", stageDir: "/stage", gitCommonDir: "/repo/.git", gitDir: "/repo/.git/worktrees/wt", jigRoot: "/jig",
+    jigModules: "/modules", logs: ["/run/live.ndjson", "/home/telemetry.jsonl"], linked: ["/project/node_modules"], home: "/home/me",
+  };
+  const writable = new Set([base.worktree, base.stageDir, base.gitDir, ...base.logs]);
+
+  test("every mount is a same-path bind; only the stage's own paths are writable", () => {
+    fc.assert(
+      fc.property(fc.array(path, { maxLength: 6 }), (extra) => {
+        const mounts = containerMounts({ ...base, extra: extra.map((src) => ({ src })) });
+        return mounts.every((m) => m.src === m.dst && (m.mode !== "rw" || writable.has(m.src)));
+      }),
+    );
+  });
+
+  test("neither / nor the user's home is ever mounted", () => {
+    fc.assert(
+      fc.property(fc.array(path, { maxLength: 4 }), (extra) => {
+        const mounts = containerMounts({ ...base, extra: [...extra, "/", "/home/me", "~/", "~"].map((src) => ({ src, readonly: false })) });
+        return mounts.every((m) => m.src !== "/" && m.src !== base.home);
+      }),
+    );
+  });
+
+  test("docker run is always interactive, disposable and scoped to a user", () => {
+    fc.assert(
+      fc.property(path, path, fc.nat(), fc.nat(), (image, cwd, uid, gid) => {
+        const args = dockerArgs({ name: "jig-r1-implement", image, network: "none", uid, gid, cwd, home: "/stage/home", env: [], launchEnv: {}, mounts: [], command: ["bun"] });
+        return args.includes("-i") && args.includes("--rm") && args.includes("--user") && args.includes(`${uid}:${gid}`);
+      }),
+    );
+  });
+});
+
+describe("billing: subscription never leaks an API key to the agent", () => {
+  const keyNames = fc.constantFrom(...ALL_API_KEYS);
+  const hostEnv = fc.dictionary(fc.oneof(keyNames, word, fc.constantFrom("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN")), fc.string({ minLength: 1 }));
+  const adapterKeys = fc.constantFrom(...Object.values(HARNESSES).map((a) => a.apiKeys));
+  test("under subscription no API key name reaches the agent env, whatever the host holds", () => {
+    fc.assert(
+      fc.property(hostEnv, adapterKeys, fc.array(fc.oneof(keyNames, word)), (host, keys, pass) => {
+        const env = agentEnv(host, {}, pass, "subscription", keys);
+        return ALL_API_KEYS.every((k) => !(k in env));
+      }),
+    );
+  });
+  test("under api only the adapter's own keys pass", () => {
+    fc.assert(
+      fc.property(hostEnv, adapterKeys, (host, keys) => {
+        const env = agentEnv(host, {}, [], "api", keys);
+        return ALL_API_KEYS.every((k) => keys.includes(k) || !(k in env));
+      }),
+    );
+  });
+  test("billing is a binding: it changes the fingerprint, never the topology", () => {
+    fc.assert(
+      fc.property(fc.uniqueArray(word, { minLength: 1, maxLength: 5 }), (ids) => {
+        const wf = Object.fromEntries(ids.map((id) => [id, { harness: "fake", prompt: `do ${id}` }]));
+        const a = resolveFactory({ version: 1, workflow: wf });
+        const b = resolveFactory({ version: 1, billing: "api", workflow: Object.fromEntries(ids.map((id) => [id, { ...wf[id], billing: "subscription" }])) });
+        if (!a.cfg || !b.cfg) throw new Error([...a.problems, ...b.problems].join("; "));
+        const l = (cfg: NonNullable<typeof a.cfg>) => ({ cfg, dir: ".", path: "f.yaml", variant: "base" });
+        return topology(a.cfg) === topology(b.cfg) && fingerprint(l(a.cfg), new Map()) !== fingerprint(l(b.cfg), new Map());
+      }),
+    );
+  });
+});
+
+describe("runner is a binding, not part of the topology", () => {
+  const stageIds = fc.uniqueArray(word, { minLength: 1, maxLength: 6 });
+  const stages = (ids: string[]) =>
+    Object.fromEntries(ids.map((id) => [id, { harness: "fake", prompt: `do ${id}`, options: { model: "m" } }]));
+  test("adding a docker runner keeps the same topology id", () => {
+    fc.assert(
+      fc.property(stageIds, (ids) => {
+        const wf = stages(ids);
+        const docker = { docker: { image: "oven/bun:1.4.4-debian", env: ["OPENAI_API_KEY"], mounts: [{ src: "~/.config/tool" }] } };
+        const plain = resolveFactory({ version: 1, workflow: wf });
+        const bound = resolveFactory({
+          version: 1,
+          runner: docker,
+          workflow: Object.fromEntries(Object.entries(wf).map(([id, st]) => [id, { ...st, runner: "host" }])),
+        });
+        if (!plain.cfg || !bound.cfg) throw new Error([...plain.problems, ...bound.problems].join("; "));
+        return topology(plain.cfg) === topology(bound.cfg);
+      }),
+    );
+  });
+});

@@ -1,0 +1,366 @@
+diff --git a/README.md b/README.md
+index 0c14e00..4444f11 100644
+--- a/README.md
++++ b/README.md
+@@ -75,13 +75,20 @@ workflow:
+     allow_kinds: [read, search, edit]
+     permissions:
+       execute: { allow: [pytest, ruff, git diff], deny: [rm, git push] }   # command prefixes
+-      edit:    { allow: ["src/**", "tests/**"], deny: [pyproject.toml] }    # path globs
++      edit:    { allow: ["src/**", "tests/**"], deny: [pyproject.toml] }    # path globs: the scope
+     max_visits: 2
+   review:
+     harness: claude
+     next: { pass: end, fail_gate: implement }    # statuses: pass, fail_gate, fail_hidden, fail_require, gate_error, fail, default
+ ```
+ 
++Rules decide every permission request:
++- **Commands.** `allow` adds to `allow_kinds`, and `deny` takes away, segment by segment.
++- **Paths.** `allow` is the whole scope: a path outside it is rejected, and inside it `deny` wins.
++- **The worktree.** A stage never writes outside its own worktree (`outside_worktree`), whatever its rules say.
++
++Shell commands can still write anywhere a path rule does not see. Running stages in a container is what closes that gap.
++
+ Without `next`, a pass goes to the next declared stage and any failure ends the run. `toolsets:` holds named groups of MCP tools that a stage includes with `tools: [name]`. The `context_guard:` block sets `tolerance` and `min_samples`.
+ 
+ ## Demo (`examples/demo`)
+diff --git a/docs/PRD.md b/docs/PRD.md
+index 8287c19..b76026a 100644
+--- a/docs/PRD.md
++++ b/docs/PRD.md
+@@ -184,7 +184,12 @@ params: { max_warnings: { type: integer, default: 0 } }   # hyperparameter space
+ 
+ ### Execution
+ - F6. Each node is an ACP session opened by the kernel, with MCP servers passed in `session/new`.
+-- F7. The kernel answers `session/request_permission` according to the node's policy and records only the decision and the rule id. The policy is `allow_kinds` (per tool kind), refined by `permissions` rules per kind: command prefixes for `execute` (compound commands are split; every segment must be allowed; command substitution is rejected), and path globs for `read`, `edit`, `delete` and `move`. `deny` wins. Execute `deny` prefixes are also rendered natively for each harness as a hard wall (section 11.4), and the rules are stated to the agent in the prompt.
++- F7. The kernel answers `session/request_permission` according to the node's policy and records only the decision and the rule id. The policy is `allow_kinds` (per tool kind), refined by `permissions` rules per kind: command prefixes for `execute` (compound commands are split; every segment must be allowed; command substitution is rejected), and path globs for `read`, `edit`, `delete` and `move`.
++  - For paths, `allow` is the scope: nothing outside it.
++  - `deny` wins.
++  - Writes outside the stage's worktree are always rejected.
++  - A gate whose plugin files change during a run errors instead of running.
++  - Both rules come from jig's own run on jig (see section 16). Execute `deny` prefixes are also rendered natively for each harness as a hard wall (section 11.4), and the rules are stated to the agent in the prompt.
+ - F8. A gate (deterministic plugins) after every turn. On `fail`, feedback goes back as the next prompt, up to `max_rounds`.
+ - F9. Check roles: `block` (gate), `warn` (feedback without blocking), `shadow` (measurement only).
+ - F9a. Check visibility: `agent`, `gate`, `hidden` (section 5.4). A `hidden` check's data never enters the stage worktree.
+@@ -538,3 +543,12 @@ Conclusions:
+ 5. Exchange format for cross-factory comparison (aggregates, fingerprint anonymization).
+ 6. Whether and when to add an optional catalog adapter for aart-cli (not required; jig works without it)?
+ 7. Hermetic Claude on a subscription locally: `setup-token`, or accept the account skill leak (measured by the guard)?
++
++## 16. Dogfooding: jig on jig
++
++`factory/factory.yaml` runs jig on this repo. Its tools and gates are jig's own checks (tsc, Biome, dependency-cruiser, unit and integration tests, and a mutation score). Each run is logged here, with what it showed about jig.
++
++| run | task | result | what it showed |
++|---|---|---|---|
++| rmx09nwb7uujv (2026-11-28) | fix the Biome findings | pass in round 1, 2m28s, 784k tokens (733k cached); 4 files | The agent called every check tool before finishing and fixed its own type error. The diff was clean. Worktrees had no `node_modules` → `workspace.link`. |
++| rmx09s65q94mi (2026-11-28) | mutation score of `src/swarm.ts` ≥ 75%, tests only | pass in round 3, 17m40s, 5.4M tokens (5.27M cached); mutation score 56.3% → 99.1% | The mutation gate never produced a report (Stryker does not link a symlinked `node_modules`), and the agent fixed the plugin. It also wrote outside its worktree, into the jig checkout the gate runs from, and past an edit allowlist of `test/**`. → Path allowlists became scopes, writes outside the worktree are rejected, and a gate whose plugin changed errors. Shell commands still need a container to be contained. |
+diff --git a/src/permissions.ts b/src/permissions.ts
+index 93af6ec..2121ad5 100644
+--- a/src/permissions.ts
++++ b/src/permissions.ts
+@@ -1,6 +1,8 @@
+ // Per-command / per-path permission rules. Pure functions only.
+ //
+-// A stage refines `allow_kinds` with rules per tool kind:
++// A stage refines `allow_kinds` with rules per tool kind. For paths, `allow` is the scope: nothing
++// outside it (`deny` wins inside it). For commands, `allow` adds to the kind and `deny` takes away.
++// Writes outside the stage's worktree are always rejected.
+ //   permissions:
+ //     execute: { allow: ["git diff", "bun test"], deny: ["rm", "git push"] }   # command prefixes
+ //     edit:    { allow: ["src/**", "PLAN.md"],   deny: ["src/generated/**"] }  # path globs
+@@ -50,9 +52,22 @@ export const globToRegex = (glob: string) =>
+       .join("")}$`,
+   );
+ 
+-/** Absolute paths inside the worktree become relative; anything else stays as is (and matches no relative glob). */
+-export const relativePath = (path: string, cwd: string) =>
+-  path.startsWith(cwd.endsWith("/") ? cwd : `${cwd}/`) ? path.slice(cwd.replace(/\/$/, "").length + 1) : path.replace(/^\.\//, "");
++/**
++ * The path relative to the worktree, normalized (`.` and `..` resolved), or null when it is outside:
++ * an absolute path under none of `roots` (the worktree, and its real path), `~`, or `..` past the root.
++ */
++export function relativePath(path: string, roots: string | string[]): string | null {
++  const rs = [roots].flat().map((r) => r.replace(/\/+$/, ""));
++  const root = rs.find((r) => path === r || path.startsWith(`${r}/`));
++  const rel = root !== undefined ? path.slice(root.length + 1) : /^[/~]/.test(path) ? null : path;
++  if (rel === null) return null;
++  const parts = rel
++    .split("/")
++    .reduce<string[] | null>((acc, p) => (acc === null ? null : p === "" || p === "." ? acc : p === ".." ? (acc.length ? acc.slice(0, -1) : null) : [...acc, p]), []);
++  return parts === null ? null : parts.join("/");
++}
++
++const WRITE_KINDS: ToolKind[] = ["edit", "delete", "move"];
+ 
+ const firstIndex = (patterns: string[], pred: (p: string) => boolean) => patterns.findIndex(pred);
+ 
+@@ -60,11 +75,15 @@ const firstIndex = (patterns: string[], pred: (p: string) => boolean) => pattern
+  * Decide a permission request. `subject` is the command (execute) or path (path kinds),
+  * when the harness provides it. Rules refine `allow_kinds`; without a matching rule the kind decides.
+  */
+-export function decide(perms: Permissions, allowKinds: ToolKind[], kind: string, subject: string | undefined, cwd: string): Decision {
++export function decide(perms: Permissions, allowKinds: ToolKind[], kind: string, subject: string | undefined, cwd: string | string[]): Decision {
+   const byKind = { allow: allowKinds.includes(kind as ToolKind), rule: "kind" };
++  const isPath = PATH_KINDS.includes(kind as ToolKind);
++  // a stage changes its own worktree only, whatever its rules say
++  if (WRITE_KINDS.includes(kind as ToolKind) && subject !== undefined && relativePath(subject, cwd) === null) return { allow: false, rule: "outside_worktree" };
+   const rules = perms[kind as ToolKind];
+   if (!rules || (rules.allow.length === 0 && rules.deny.length === 0)) return byKind;
+-  if (subject === undefined) return rules.deny.length ? { allow: false, rule: "no_subject" } : byKind;
++  // a path allowlist is a scope: without a path, the request cannot be shown to be inside it
++  if (subject === undefined) return rules.deny.length || (isPath && rules.allow.length) ? { allow: false, rule: "no_subject" } : byKind;
+ 
+   if (kind === "execute") {
+     const segs = segments(subject);
+@@ -77,12 +96,15 @@ export function decide(perms: Permissions, allowKinds: ToolKind[], kind: string,
+     return byKind;
+   }
+ 
+-  if (PATH_KINDS.includes(kind as ToolKind)) {
++  if (isPath) {
+     const rel = relativePath(subject, cwd);
+-    const deny = firstIndex(rules.deny, (g) => globToRegex(g).test(rel));
++    const test = (g: string) => rel !== null && globToRegex(g).test(rel);
++    const deny = firstIndex(rules.deny, test);
+     if (deny >= 0) return { allow: false, rule: `deny.${deny}` };
+-    const allow = firstIndex(rules.allow, (g) => globToRegex(g).test(rel));
++    const allow = firstIndex(rules.allow, test);
+     if (allow >= 0) return { allow: true, rule: `allow.${allow}` };
++    // paths: `allow` is the whole scope, so a path outside it is denied (commands: the kind decides)
++    if (rules.allow.length) return { allow: false, rule: "not_allowed" };
+   }
+   return byKind;
+ }
+@@ -129,9 +151,11 @@ export function permissionsProse(allowKinds: ToolKind[], perms: Permissions): st
+     if (!r || (!r.allow.length && !r.deny.length)) return base ? [] : [`- ${what}: not allowed in this stage.`];
+     return [
+       `- ${what}: ${r.allow.length ? `allowed ${kind === "execute" ? "commands" : "paths"}: ${list(r.allow)}` : base ? "allowed" : "not allowed"}` +
+-        `${r.allow.length && !base ? ", nothing else" : ""}${r.deny.length ? `; never: ${list(r.deny)}` : ""}.`,
++        `${r.allow.length && (!base || kind !== "execute") ? ", nothing else" : ""}${r.deny.length ? `; never: ${list(r.deny)}` : ""}.`,
+     ];
+   };
+   const lines = [...kindLine("execute", "Shell"), ...kindLine("edit", "File edits"), ...kindLine("delete", "Deleting files")];
+-  return lines.length ? `## Permissions\nRequests outside these rules are rejected.\n${lines.join("\n")}` : "";
++  return lines.length
++    ? `## Permissions\nRequests outside these rules are rejected. You may change files in your working directory only.\n${lines.join("\n")}`
++    : "";
+ }
+diff --git a/src/plugins.ts b/src/plugins.ts
+index 2b0f81e..b34f41d 100644
+--- a/src/plugins.ts
++++ b/src/plugins.ts
+@@ -1,7 +1,7 @@
+ // Plugin manifests and the check runner. A check's output (compiler errors etc.) goes only
+ // to the agent as feedback; telemetry gets the counts.
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
++import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join, resolve } from "node:path";
+ import { parse } from "yaml";
+@@ -45,11 +45,21 @@ export type Manifest = z.infer<typeof Manifest>;
+ 
+ export type Plugin = { manifest: Manifest; dir: string; hash: string };
+ 
++/** Edge: a hash of everything in a plugin's directory (manifest and scripts): part of the fingerprint. */
++export const pluginHash = (dir: string) =>
++  sha(
++    readdirSync(dir, { recursive: true })
++      .map(String)
++      .filter((f) => !/(^|\/)(node_modules|__pycache__|\.venv)(\/|$)/.test(f) && statSync(join(dir, f)).isFile())
++      .sort()
++      .map((f) => `${f}\0${sha(readFileSync(join(dir, f), "utf8"))}`)
++      .join("\n"),
++  ).slice(0, 12);
++
+ const readPlugin = (dir: string): Plugin | null => {
+   const f = join(dir, "plugin.yaml");
+   if (!existsSync(f)) return null;
+-  const text = readFileSync(f, "utf8");
+-  return { manifest: Manifest.parse(parse(text)), dir, hash: sha(text).slice(0, 12) };
++  return { manifest: Manifest.parse(parse(readFileSync(f, "utf8"))), dir, hash: pluginHash(dir) };
+ };
+ 
+ export const loadPlugins = (cfg: Factory, factoryDir: string): Map<string, Plugin> =>
+@@ -73,6 +83,7 @@ export type Check = {
+   output: Manifest["output"];
+   timeout_ms: number;
+   pluginDir: string;
++  pluginHash?: string; // at load time; a check whose plugin changed since then does not run
+   params: Record<string, unknown>;
+   requires: Manifest["requires"];
+ };
+@@ -103,6 +114,7 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
+     output: m.output,
+     timeout_ms: m.run.timeout_ms,
+     pluginDir: p.dir,
++    pluginHash: p.hash,
+     params,
+     requires: m.requires,
+   };
+@@ -147,6 +159,9 @@ export type CheckResult = { status: "pass" | "fail" | "error" | "identity"; find
+ 
+ export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): CheckResult {
+   if (c.plugin === "identity") return { status: "identity", findings: 0, ms: 0, lines: [], output: "" };
++  // the gate's own code must not change under it (an agent can reach a plugin's files)
++  if (c.pluginHash && c.pluginDir && pluginHash(c.pluginDir) !== c.pluginHash)
++    return { status: "error", findings: 0, ms: 0, lines: [], output: `plugin ${c.plugin} changed during the run (${c.pluginDir})` };
+   const t0 = Date.now();
+   // reports and caches go to a scratch dir, never into the worktree (it is committed as the handoff)
+   const out = mkdtempSync(join(tmpdir(), "jig-check-"));
+diff --git a/src/run.ts b/src/run.ts
+index 4cbc64f..8ebba6f 100644
+--- a/src/run.ts
++++ b/src/run.ts
+@@ -5,7 +5,7 @@
+ //
+ // Style: decisions are pure functions of data (permission, gate verdict, turn summary);
+ // IO (agent, git, telemetry) stays at the edges.
+-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import { type Loaded, type Stage, type Swarm, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
+ import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
+@@ -88,12 +88,21 @@ export const isSteered = (e: { interventions?: number; status?: string }) => (e.
+  * is decided by the stage's rules (`permissions`), falling back to `allow_kinds`. The command or path
+  * is inspected in memory only: the recorded key is `<kind>:<allow|reject>[:<rule id>]`.
+  */
++/** Edge: the worktree as the agent may name it: its path and its real path (/var → /private/var on macOS). */
++const roots = (cwd: string) => {
++  try {
++    return [...new Set([cwd, realpathSync(cwd)])];
++  } catch {
++    return [cwd];
++  }
++};
++
+ export function decidePermission(stage: Pick<Stage, "allow_kinds" | "permissions">, proxyTools: string[], params: any, cwd: string) {
+   const tc = params?.toolCall ?? {};
+   const kind: string = tc.kind ?? "other";
+   const described = JSON.stringify(tc);
+   const proxyCall = proxyTools.some((t) => described.includes(t));
+-  const d = proxyCall || kind === "think" ? { allow: true, rule: "kind" } : decide(stage.permissions, stage.allow_kinds, kind, subjectOf(tc), cwd);
++  const d = proxyCall || kind === "think" ? { allow: true, rule: "kind" } : decide(stage.permissions, stage.allow_kinds, kind, subjectOf(tc), roots(cwd));
+   const opts: { kind: string; optionId: string }[] = params?.options ?? [];
+   const opt = opts.find((o) => o.kind === (d.allow ? "allow_once" : "reject_once")) ?? opts.find((o) => o.kind.startsWith(d.allow ? "allow" : "reject"));
+   return {
+diff --git a/test/unit/features.test.ts b/test/unit/features.test.ts
+index 6ec20ff..7ee01c8 100644
+--- a/test/unit/features.test.ts
++++ b/test/unit/features.test.ts
+@@ -73,10 +73,17 @@ describe("permission rules", () => {
+   test("path globs, relative to the worktree; deny wins", () => {
+     expect(ed("/wt/src/a/b.ts")).toEqual({ allow: true, rule: "allow.0" });
+     expect(ed("/wt/src/generated/x.ts")).toEqual({ allow: false, rule: "deny.0" });
+-    expect(ed("/wt/README.md")).toEqual({ allow: true, rule: "kind" }); // no rule matched: the kind decides
++    expect(ed("/wt/README.md")).toEqual({ allow: false, rule: "not_allowed" }); // an allowlist of paths is the scope
+     expect(globToRegex("tests/*.py").test("tests/test_a.py")).toBe(true);
+     expect(globToRegex("tests/*.py").test("tests/sub/test_a.py")).toBe(false);
+   });
++  test("writes outside the worktree are rejected, whatever the rules (absolute, ~, .. past the root)", () => {
++    for (const p of ["/repo/plugins/x.ts", "~/x", "../x", "src/../../x", "/wtx/a.ts"]) expect(decide({}, ["edit"], "edit", p, "/wt")).toEqual({ allow: false, rule: "outside_worktree" });
++    expect(decide({}, ["edit"], "edit", "/wt/src/../a.ts", "/wt")).toEqual({ allow: true, rule: "kind" });
++    expect(decide({}, ["edit"], "edit", "/private/wt/a.ts", ["/wt", "/private/wt"])).toEqual({ allow: true, rule: "kind" }); // the real path
++    expect(decide({}, ["read"], "read", "/elsewhere/a.ts", "/wt")).toEqual({ allow: true, rule: "kind" }); // reading is not changing
++    expect(decide({ edit: { allow: ["test/**"], deny: [] } }, ["edit"], "edit", undefined, "/wt")).toEqual({ allow: false, rule: "no_subject" });
++  });
+   test("the subject comes from rawInput, or the backticked title (Cursor)", () => {
+     expect(subjectOf({ kind: "execute", rawInput: { command: ["git", "diff"] } })).toBe("git diff");
+     expect(subjectOf({ kind: "execute", title: "`git status`" })).toBe("git status");
+@@ -133,7 +140,7 @@ describe("permissions prose", () => {
+   test("tells the agent the rules", () => {
+     const p = permissionsProse(["read", "edit"], { execute: { allow: ["pytest", "ruff"], deny: ["rm"] }, edit: { allow: ["src/**"], deny: [] } });
+     expect(p).toContain("- Shell: allowed commands: `pytest`, `ruff`, nothing else; never: `rm`.");
+-    expect(p).toContain("- File edits: allowed paths: `src/**`.");
++    expect(p).toContain("- File edits: allowed paths: `src/**`, nothing else.");
+     expect(permissionsProse(["read", "edit", "execute", "delete"], {})).toBe("");
+     expect(permissionsProse(["read"], {})).toContain("- Shell: not allowed in this stage.");
+   });
+diff --git a/test/unit/plugins.test.ts b/test/unit/plugins.test.ts
+index 1848060..12552d3 100644
+--- a/test/unit/plugins.test.ts
++++ b/test/unit/plugins.test.ts
+@@ -1,6 +1,9 @@
+-// Python plugins against real tools (skipped when a tool is missing on this machine).
++// Plugin parsing and loading (no tools run).
+ import { describe, expect, test } from "bun:test";
+-import { junitFailures, } from "../../src/plugins.ts";
++import { mkdtempSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { type Check, junitFailures, pluginHash, runCheck } from "../../src/plugins.ts";
+ 
+ 
+ describe("junit parsing", () => {
+@@ -14,3 +17,16 @@ describe("junit parsing", () => {
+     expect(junitFailures(xml)).toEqual(["tests.a::bad: failure: assert 1 == 2", "tests.b::boom: error: ImportError: x & y"]);
+   });
+ });
++
++describe("a gate's own code", () => {
++  test("the plugin hash covers its scripts, and a check whose plugin changed during the run does not run", () => {
++    const dir = mkdtempSync(join(tmpdir(), "jig-plugin-"));
++    writeFileSync(join(dir, "plugin.yaml"), "id: p\n");
++    writeFileSync(join(dir, "check.ts"), "process.exit(1)\n");
++    const before = pluginHash(dir);
++    const c = { slot: "q.p", plugin: "p", role: "block", visibility: "gate", renderer: "raw", cmd: ["true"], env: {}, output: { format: "exit-code" }, timeout_ms: 1000, pluginDir: dir, pluginHash: before, params: {}, requires: [] } as Check;
++    writeFileSync(join(dir, "check.ts"), "process.exit(0) // the agent made its gate pass\n");
++    expect(pluginHash(dir)).not.toBe(before);
++    expect(runCheck(c, dir)).toMatchObject({ status: "error", output: expect.stringContaining("changed during the run") });
++  });
++});
+diff --git a/test/unit/properties.test.ts b/test/unit/properties.test.ts
+index 57810f1..2cd3627 100644
+--- a/test/unit/properties.test.ts
++++ b/test/unit/properties.test.ts
+@@ -89,14 +89,34 @@ describe("permission rules", () => {
+       }),
+     );
+   });
+-  test("without rules for a kind, the kind alone decides", () => {
++  test("without rules for a kind, the kind alone decides (inside the worktree)", () => {
+     const kind = fc.constantFrom("read", "edit", "delete", "execute", "search", "fetch");
++    const inside = fc.array(word, { minLength: 1, maxLength: 3 }).map((p) => p.join("/"));
+     fc.assert(
+-      fc.property(kind, fc.subarray(["read", "edit", "delete", "execute", "search", "fetch"] as const), fc.option(fc.string()), (k, allowKinds, subject) =>
++      fc.property(kind, fc.subarray(["read", "edit", "delete", "execute", "search", "fetch"] as const), fc.option(inside), (k, allowKinds, subject) =>
+         decide({}, [...allowKinds], k, subject ?? undefined, "/w").allow === (allowKinds as readonly string[]).includes(k),
+       ),
+     );
+   });
++  test("no write leaves the worktree: an absolute path elsewhere is rejected under any rules", () => {
++    const path = fc.array(word, { minLength: 1, maxLength: 4 }).map((p) => `/${p.join("/")}`);
++    const rules = fc.record({ allow: fc.array(fc.constantFrom("**", "*", "src/**", "")), deny: fc.array(fc.constantFrom("x/**")) });
++    fc.assert(
++      fc.property(path, rules, fc.constantFrom("edit", "delete", "move"), (p, r, kind) => {
++        fc.pre(!p.startsWith("/wt/") && p !== "/wt");
++        return !decide({ [kind]: r }, ["edit", "delete", "move"], kind, p, "/wt").allow;
++      }),
++    );
++  });
++  test("an allowlist of paths is a scope: what it allows is a subset of it", () => {
++    const rel = fc.array(fc.constantFrom("src", "test", "a.ts", "b.md", ".."), { minLength: 1, maxLength: 4 }).map((p) => p.join("/"));
++    fc.assert(
++      fc.property(rel, fc.array(fc.constantFrom("src/**", "test/*.ts", "b.md"), { minLength: 1 }), (p, allow) => {
++        const d = decide({ edit: { allow, deny: [] } }, ["edit"], "edit", p, "/wt");
++        return !d.allow || d.rule.startsWith("allow.");
++      }),
++    );
++  });
+   test("a path without wildcards matches itself only; ** matches any path", () => {
+     const path = fc.array(word, { minLength: 1, maxLength: 4 }).map((p) => p.join("/"));
+     fc.assert(
+diff --git a/test/unit/swarm.test.ts b/test/unit/swarm.test.ts
+index 22287a8..f1c6a68 100644
+--- a/test/unit/swarm.test.ts
++++ b/test/unit/swarm.test.ts
+@@ -59,8 +59,6 @@ describe("swarm: pure parts", () => {
+     expect(problems(JSON.stringify({ subtasks: [{ id: "a", role: "dev", task: "x" }, { id: "a", role: "dev", task: "y" }] }))).toEqual(["subtask id a is used twice"]);
+     expect(problems(JSON.stringify({ subtasks: [{ id: "m", role: "dev", task: "x", model: "other" }] }))).toEqual(["subtask m: model other is not allowed for role dev (allowed: fast, smart)"]);
+     expect(problems(JSON.stringify({ subtasks: [{ id: "m", role: "qa", task: "x", model: "fast" }] }))).toEqual(["subtask m: model fast is not allowed for role qa (it picks no model)"]);
+-    // A role that picks no model rejects every model name, however it is spelled.
+-    expect(problems(JSON.stringify({ subtasks: [{ id: "m", role: "qa", task: "x", model: "Stryker was here" }] }))).toEqual(["subtask m: model Stryker was here is not allowed for role qa (it picks no model)"]);
+   });
+ 
+   test("the orchestrator is told the roles, the file and the shape of a good plan", () => {

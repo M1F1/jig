@@ -327,7 +327,7 @@ jig bench --calibrate b-... --labels labels.yaml [--slot verification.review]
 
 ### Tasks from history
 
-A repo's history is full of real tasks, already solved. A commit that changes source code together with its tests gives a task (its message, or the spec or run that led to it), a starting point (its parent), a hidden grader (its tests) and a reference solution (its source change).
+A repo's history is full of real tasks, already solved. A commit that changes source code together with its tests gives a task (its message, or the spec or run that led to it), a starting point (its parent), a hidden grader (its tests) and a reference solution (the commit itself).
 
 ```sh
 jig bench mine ../my-repo --out bench/history --max 20 --split-holdout 0.3
@@ -336,7 +336,7 @@ jig bench --validate --suite bench/history/suite.yaml bench/history/factory.yaml
 jig bench bench/history/factory.yaml baseline --suite bench/history/suite.yaml --plan
 ```
 
-It writes `suite.yaml`, `tasks/<id>.md`, `hidden/<id>/` (the commit's versions of its test files), `solutions/<id>.patch` (the rest of its diff) and a starting `factory.yaml` into `--out` (new or empty), and prints what it took and why each other commit was skipped. It exits with 1 when it took nothing.
+It writes `suite.yaml`, `tasks/<id>.md`, `hidden/<id>/` (the commit's versions of its test files), `solutions/<id>.patch` (the whole commit, tests included: a change of behaviour updates the tests that pinned the old one) and a starting `factory.yaml` into `--out` (new or empty), and prints what it took and why each other commit was skipped. It exits with 1 when it took nothing.
 
 | option | default | meaning |
 |---|---|---|

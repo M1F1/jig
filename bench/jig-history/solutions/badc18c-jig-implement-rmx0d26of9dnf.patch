@@ -1,0 +1,301 @@
+diff --git a/docs/LIVE.md b/docs/LIVE.md
+index 85c425e..10d6bac 100644
+--- a/docs/LIVE.md
++++ b/docs/LIVE.md
+@@ -29,6 +29,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
+ - Some changes keep the version: adding an event type, or adding an optional field.
+ - Other changes bump it: renaming or removing a field, or changing what a field means.
+ - Readers must ignore event types and fields they do not know.
++- Additive v1 change: `stage.start` gained the optional `model` and `model_name`. Without them (a harness with no `model` option, or a stage with no agent) the model is unknown.
+ 
+ ## Events
+ 
+@@ -43,7 +44,7 @@ Common fields:
+ | `e` | fields | when |
+ |---|---|---|
+ | `run.start` | `run`, `task`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line |
+-| `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
++| `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
+ | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
+ | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
+ | `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` | an agent turn ended |
+diff --git a/src/harness.ts b/src/harness.ts
+index 3ce0c10..af493a0 100644
+--- a/src/harness.ts
++++ b/src/harness.ts
+@@ -188,3 +188,15 @@ export const hermeticEnv = (extra: Record<string, string>, passThrough: string[]
+   ...Object.fromEntries([...ENV_KEEP, ...passThrough].flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]!]]))),
+   ...extra,
+ });
++
++export type ConfigOption = { id: string; currentValue?: string; options?: { value: string; name?: string; options?: { value: string; name?: string }[] }[] };
++export type ModelInfo = { id: string; name?: string };
++
++/** Pure: the model a session runs on, from its ACP config options (a group's options count too). No model option or no value → undefined. */
++export function modelOf(configOptions: ConfigOption[]): ModelInfo | undefined {
++  const o = configOptions.find((x) => x.id === "model");
++  if (!o || typeof o.currentValue !== "string" || !o.currentValue) return undefined;
++  const flat = (o.options ?? []).flatMap((x) => (x.options ? x.options : [x]));
++  const name = flat.find((x) => x.value === o.currentValue)?.name;
++  return { id: o.currentValue, ...(name ? { name } : {}) };
++}
+diff --git a/src/live.ts b/src/live.ts
+index f141bf7..a7701ea 100644
+--- a/src/live.ts
++++ b/src/live.ts
+@@ -22,7 +22,7 @@ export const LIVE_VERSION = 1;
+ /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
+ export type LiveEvent = { ts?: number; v?: number } & (
+   | { e: "run.start"; run: string; task: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
+-  | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[] } // tools: what the jig MCP proxy exposes
++  | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string } // tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
+   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
+   // written by the jig MCP proxy (another process): every call the agent made through it
+   | { e: "tool"; src: "proxy"; stage: string; visit: number; server: string; tool: string; status: string; ms: number; bytes: number; findings?: number; calls: number; budget?: number; args?: string; summary?: string }
+diff --git a/src/run.ts b/src/run.ts
+index 4728e75..6d5dfe7 100644
+--- a/src/run.ts
++++ b/src/run.ts
+@@ -13,7 +13,7 @@ import { decide, permissionsProse, subjectOf } from "./permissions.ts";
+ import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
+ import { runnerFor } from "./runner.ts";
+ import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
+-import { type Ctx, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
++import { type Ctx, Id, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
+ import { JIG_HOME, JIG_ROOT, addArgs, binDirs, canonical, git, linkWorkspace, sha } from "./util.ts";
+ import { captureEnv, envId } from "./env.ts";
+ import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
+@@ -339,8 +339,10 @@ async function runStage(p: StageInput): Promise<StageResult> {
+       },
+     },
+   });
+-  sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}) });
+-  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools });
++  // the model id is an identifier and may go to telemetry; its display name is free text and stays local
++  const idOk = s.model && Id.safeParse(s.model.id).success;
++  sink.emit(ctx, { span: "stage.start", ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
++  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
+   const gate = emitGate(sink, ctx, live, at);
+   let contextStart: number | undefined; // first turn's starting context, for the guard
+ 
+diff --git a/src/session.ts b/src/session.ts
+index c70c0f5..ff473fc 100644
+--- a/src/session.ts
++++ b/src/session.ts
+@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } fr
+ import { homedir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+ import { type Factory, type Runner, type Stage, parseHarness } from "./config.ts";
+-import { type HarnessAdapter, type HomeSetup, type Launch, adapter, hermeticEnv, materialize } from "./harness.ts";
++import { type ConfigOption, type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
+ import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
+ import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
+ import { ACP_CLIENT_CAPABILITIES, type Rpc, type RpcHandlers, spawnRpc } from "./rpc.ts";
+@@ -53,7 +53,8 @@ export type OpenedSession = {
+   agentVersion?: string;
+   adapter: HarnessAdapter;
+   pin?: string;
+-  configOptions: { id: string; currentValue?: string; options?: { value: string }[] }[];
++  configOptions: ConfigOption[];
++  model?: ModelInfo; // what the agent runs on, after the stage options were applied
+   modes: string[];
+   exposedProxyTools: string[];
+ };
+@@ -195,18 +196,23 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession>
+     throw new Error(`session/new: ${(e as Error).message.replace(/^session\/new: /, "")}`);
+   }
+   const sessionId: string = sn.sessionId;
+-  const configOptions = sn.configOptions ?? [];
++  let configOptions: ConfigOption[] = sn.configOptions ?? [];
+   const modes: string[] = sn.modes?.availableModes?.map((m: { id: string }) => m.id) ?? configOptions.find((o: { id: string }) => o.id === "mode")?.options?.map((o: { value: string }) => o.value) ?? [];
+ 
+   if (p.applyOptions) {
+     if (launch.modeId) await conn.request("session/set_mode", { sessionId, modeId: launch.modeId }, 30_000);
+     // sequential on purpose: some harnesses reject concurrent config changes
+     await Object.entries(p.stage.options).reduce<Promise<unknown>>(
+-      (prev, [configId, value]) => prev.then(() => conn.request("session/set_config_option", { sessionId, configId, value }, 30_000)),
++      (prev, [configId, value]) =>
++        prev.then(async () => {
++          const r: any = await conn.request("session/set_config_option", { sessionId, configId, value }, 30_000);
++          // the reply carries the full, updated list; without it, record the value we set
++          configOptions = Array.isArray(r?.configOptions) ? r.configOptions : configOptions.map((o) => (o.id === configId ? { ...o, currentValue: value } : o));
++        }),
+       Promise.resolve(),
+     );
+   }
+   const exposedProxyTools = proxyToolNames(p.checks, p.upstreams);
+   const agentVersion: string | undefined = init?.agentInfo?.version ?? (a.versionArgs ? cliVersion(launch.cmd, a.versionArgs) : undefined);
+-  return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, modes, exposedProxyTools };
++  return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, model: modelOf(configOptions), modes, exposedProxyTools };
+ }
+diff --git a/src/stats.ts b/src/stats.ts
+index f5e1e21..8c372c8 100644
+--- a/src/stats.ts
++++ b/src/stats.ts
+@@ -11,6 +11,8 @@ export type StageStats = {
+   stage: string;
+   visit: number;
+   harness: string;
++  model?: string; // the id the agent ran on, as the harness reported it
++  model_name?: string;
+   status: string;
+   rounds: number;
+   turns: number;
+@@ -50,7 +52,7 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
+     case "run.start":
+       return { ...emptyStats(), run: e.run, task: e.task };
+     case "stage.start":
+-      return { ...s, stages: [...s.stages.filter((x) => x.key !== `${e.stage}.${e.visit}`), fresh(e.stage, e.visit, e.harness)] };
++      return { ...s, stages: [...s.stages.filter((x) => x.key !== `${e.stage}.${e.visit}`), { ...fresh(e.stage, e.visit, e.harness), ...(e.model ? { model: e.model } : {}), ...(e.model_name ? { model_name: e.model_name } : {}) }] };
+     case "turn":
+       return onStage(s, e.stage, e.visit, (x) => ({
+         ...x,
+@@ -163,12 +165,12 @@ export function renderStats(s: RunStats): string {
+   if (!s.stages.length) return "no stages yet\n";
+   const t = totals(s);
+   const rows = [
+-    ["stage", "harness", "status", "rounds", "time", "tokens", "files"],
++    ["stage", "harness", "model", "status", "rounds", "time", "tokens", "files"],
+     ...s.stages.map((x) => [
+-      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens),
++      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens),
+       x.changes.length ? `${x.changes.length} +${x.changes.reduce((a, c) => a + c.added, 0)}/-${x.changes.reduce((a, c) => a + c.deleted, 0)}` : "-",
+     ]),
+-    ["total", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), String(artifacts(s).length)],
++    ["total", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), String(artifacts(s).length)],
+   ];
+   const detail = s.stages.flatMap((x) => {
+     const tools = toolsLine(x);
+@@ -196,10 +198,10 @@ export function statsMarkdown(s: RunStats): string {
+   const t = totals(s);
+   const row = (c: string[]) => `| ${c.join(" | ")} |`;
+   const table = [
+-    row(["stage", "harness", "status", "rounds", "time", "tokens", "tools"]),
+-    row(["---", "---", "---", "---:", "---:", "---:", "---"]),
+-    ...s.stages.map((x) => row([x.key, x.harness, x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
+-    row(["**total**", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
++    row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "tools"]),
++    row(["---", "---", "---", "---", "---:", "---:", "---:", "---"]),
++    ...s.stages.map((x) => row([x.key, x.harness, x.model ?? "-", x.status, String(x.rounds), secs(x.ms), NO_AGENT.has(x.harness) ? "-" : tokensCell(x.tokens), toolsLine(x) || "-"])),
++    row(["**total**", "", "", s.status ?? "running", String(t.rounds), secs(s.ms ?? t.ms), tokensCell(t.tokens), ""]),
+   ];
+   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);
+   return `${[...table, ...(files.length ? ["", "**files**", ...files] : []), ...(s.branch ? ["", `result: branch \`${s.branch}\``] : [])].join("\n")}\n`;
+diff --git a/src/telemetry.ts b/src/telemetry.ts
+index 0c5f8d1..ec60851 100644
+--- a/src/telemetry.ts
++++ b/src/telemetry.ts
+@@ -37,7 +37,7 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
+   z
+     .object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional(), interventions: N.optional() })
+     .strict(),
+-  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional() }).strict(),
++  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional(), model: Id.optional() }).strict(),
+   z
+     .object({
+       ...base,
+diff --git a/test/fake-agent.ts b/test/fake-agent.ts
+index d34cfdc..f0fce9e 100644
+--- a/test/fake-agent.ts
++++ b/test/fake-agent.ts
+@@ -43,6 +43,10 @@ const plan = (text: string) => {
+   mkdirSync(join(process.cwd(), ".jig"), { recursive: true });
+   writeFileSync(join(process.cwd(), ".jig/subtasks.json"), JSON.stringify({ subtasks }));
+ };
++let model = "fake-small";
++const modelOptions = () => [
++  { id: "model", name: "Model", type: "select", currentValue: model, options: [{ value: "fake-small", name: "Fake Small" }, { value: "fake-large", name: "Fake Large" }] },
++];
+ let cancelled = false;
+ let noSteer = false;
+ const peer = createPeer((l) => process.stdout.write(l), {
+@@ -53,7 +57,11 @@ const peer = createPeer((l) => process.stdout.write(l), {
+     if (method === "initialize") return { protocolVersion: 1, agentInfo: { name: "fake", version: "1.0.0" } };
+     if (method === "session/new") {
+       servers = params?.mcpServers ?? [];
+-      return { sessionId: "s1" };
++      return { sessionId: "s1", configOptions: modelOptions() };
++    }
++    if (method === "session/set_config_option") {
++      if (params.configId === "model") model = params.value;
++      return { configOptions: modelOptions() };
+     }
+     if (method === "_session/steering") {
+       if (noSteer) throw new Error("Method not found");
+diff --git a/test/integration/stats.test.ts b/test/integration/stats.test.ts
+index 67be2fd..748039e 100644
+--- a/test/integration/stats.test.ts
++++ b/test/integration/stats.test.ts
+@@ -7,7 +7,7 @@ import { resolveFactory } from "../../src/config.ts";
+ import type { Live, LiveEvent } from "../../src/live.ts";
+ import { TELEMETRY, fileChanges, runWorkflow } from "../../src/run.ts";
+ import { readEvents } from "../../src/telemetry.ts";
+-import { statsOf } from "../../src/stats.ts";
++import { renderStats, statsOf } from "../../src/stats.ts";
+ import { git } from "../../src/util.ts";
+ 
+ 
+@@ -50,7 +50,9 @@ describe("stats from a real run (scripted agent)", () => {
+     expect(s.stages[0].jig.check__policy_notes).toMatchObject({ calls: 1, budget: 3 });
+     expect(s.stages[0].tokens).toMatchObject({ in: 8, out: 2, total: 10 });
+     expect(s.stages[0].changes.map((c) => [c.path, c.status])).toEqual([["NOTES.md", "A"]]);
+-    expect(events.find((e) => e.e === "stage.start")).toMatchObject({ tools: ["check__policy_notes"] });
++    expect(events.find((e) => e.e === "stage.start")).toMatchObject({ tools: ["check__policy_notes"], model: "fake-small", model_name: "Fake Small" });
++    expect(s.stages[0]).toMatchObject({ model: "fake-small", model_name: "Fake Small" });
++    expect(renderStats(s)).toContain("fake-small");
+     // the environment: in full next to the run, as identifiers in telemetry
+     const env = JSON.parse(require("node:fs").readFileSync(join(process.env.JIG_HOME!, "runs", r.run, "env.json"), "utf8"));
+     expect(env).toMatchObject({ os: process.platform, arch: process.arch, bun: Bun.version, harnesses: { fake: expect.any(String) }, tools: { git: expect.stringMatching(/^\d/) } });
+diff --git a/test/unit/model.test.ts b/test/unit/model.test.ts
+new file mode 100644
+index 0000000..4b2672e
+--- /dev/null
++++ b/test/unit/model.test.ts
+@@ -0,0 +1,35 @@
++import { describe, expect, test } from "bun:test";
++import { modelOf } from "../../src/harness.ts";
++import type { LiveEvent } from "../../src/live.ts";
++import { renderStats, statsOf } from "../../src/stats.ts";
++import { TelemetryEvent } from "../../src/telemetry.ts";
++
++const opt = (currentValue?: string) => ({ id: "model", currentValue, options: [{ value: "a", name: "Model A" }, { value: "b" }] });
++
++describe("modelOf", () => {
++  test("id and display name", () => expect(modelOf([opt("a")])).toEqual({ id: "a", name: "Model A" }));
++  test("a value without a name", () => expect(modelOf([opt("b")])).toEqual({ id: "b" }));
++  test("a value not in the list", () => expect(modelOf([opt("zzz")])).toEqual({ id: "zzz" }));
++  test("grouped options", () => expect(modelOf([{ id: "model", currentValue: "g", options: [{ value: "", options: [{ value: "g", name: "G" }] }] }])).toEqual({ id: "g", name: "G" }));
++  test("no model option", () => expect(modelOf([{ id: "mode", currentValue: "x" }])).toBeUndefined());
++  test("no current value", () => expect(modelOf([opt(undefined)])).toBeUndefined());
++  test("no options at all", () => expect(modelOf([])).toBeUndefined());
++});
++
++describe("model in stats and telemetry", () => {
++  const events: LiveEvent[] = [
++    { e: "stage.start", stage: "build", visit: 1, harness: "claude", model: "sonnet-5-5", model_name: "Sonnet 5.5" },
++    { e: "stage.start", stage: "plan", visit: 1, harness: "opencode" },
++  ];
++  test("stats carry the model per stage and show it", () => {
++    const s = statsOf(events);
++    expect(s.stages.map((x) => x.model)).toEqual(["sonnet-5-5", undefined]);
++    expect(s.stages[0].model_name).toBe("Sonnet 5.5");
++    expect(renderStats(s)).toContain("sonnet-5-5");
++  });
++  test("telemetry accepts a model id, rejects free text", () => {
++    const base = { v: 1, ts: 1, run: "r", variant: "v", fp: "f", task: "t", source: "kernel", span: "stage.start" };
++    expect(TelemetryEvent.safeParse({ ...base, model: "sonnet-5-5" }).success).toBe(true);
++    expect(TelemetryEvent.safeParse({ ...base, model: "Sonnet 5.5 (fast)" }).success).toBe(false);
++  });
++});
+diff --git a/test/unit/stats.test.ts b/test/unit/stats.test.ts
+index a795340..0a0f3be 100644
+--- a/test/unit/stats.test.ts
++++ b/test/unit/stats.test.ts
+@@ -49,6 +49,6 @@ describe("stats: a pure reduction over the live log", () => {
+     expect(text).toContain("2.5k (2.2k in / 300 out)");
+     expect(text).toContain("edit×2 read×1 · jig: check:types×1/3 (1 denied) [2 finding(s)] tracker__get_issue×1");
+     expect(text).toContain("A PLAN.md  +6 -1  (plan.1, implement.1)");
+-    expect(statsMarkdown(statsOf(EVENTS))).toContain("| implement.1 | claude | pass | 2 | 3.0s |");
++    expect(statsMarkdown(statsOf(EVENTS))).toContain("| implement.1 | claude | - | pass | 2 | 3.0s |");
+   });
+ });

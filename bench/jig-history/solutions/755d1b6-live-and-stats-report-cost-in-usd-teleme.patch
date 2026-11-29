@@ -1,0 +1,53 @@
+diff --git a/docs/LIVE.md b/docs/LIVE.md
+index 10d6bac..d154314 100644
+--- a/docs/LIVE.md
++++ b/docs/LIVE.md
+@@ -47,7 +47,7 @@ Common fields:
+ | `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages |
+ | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
+ | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
+-| `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` | an agent turn ended |
++| `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it) | an agent turn ended |
+ | `tool` | `src: "proxy"`, `stage`, `visit`, `server`, `tool`, `status`, `ms`, `bytes`, `findings?`, `calls`, `budget?`, `args?`, `summary?` | the agent called a tool through jig's MCP proxy. `server: "check"` means a check exposed as a tool |
+ | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
+ | `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `status`, `findings`, `text?` (the feedback, on failure) | a check ran |
+diff --git a/src/run.ts b/src/run.ts
+index 6d5dfe7..aefa818 100644
+--- a/src/run.ts
++++ b/src/run.ts
+@@ -444,7 +444,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
+     live.emit({
+       e: "turn", ...at, round, ms: Date.now() - tt, stop,
+       ...num("tokens_in", r.usage.inputTokens), ...num("tokens_out", r.usage.outputTokens), ...num("tokens_total", r.usage.totalTokens),
+-      ...num("tokens_cached", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_size", t.size), ...num("cost", t.cost),
++      ...num("tokens_cached", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_size", t.size), ...(typeof t.cost === "number" ? { cost: t.cost / 1e6 } : {}), // live: USD; telemetry: micro-USD
+     });
+     return { stop, tokens: r.usage.totalTokens ?? 0 };
+   };
+diff --git a/test/fake-agent.ts b/test/fake-agent.ts
+index f0fce9e..7860e9f 100644
+--- a/test/fake-agent.ts
++++ b/test/fake-agent.ts
+@@ -96,6 +96,7 @@ const peer = createPeer((l) => process.stdout.write(l), {
+       const work = text.includes("SLOW") ? 200 : text.includes("BRIEF") ? 30 : 0; // × 50 ms, until cancelled
+       for (let i = 0; i < work && !cancelled; i++) await Bun.sleep(50);
+       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: cancelled ? "Stopped." : "Done." } });
++      update({ sessionUpdate: "usage_update", used: 1000, size: 200000, cost: { amount: 0.0123, currency: "USD" } }); // cumulative, in USD, as Claude Code reports it
+       return { stopReason: cancelled ? "cancelled" : "end_turn", usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10 } };
+     }
+     throw new Error(`Method not found: ${method}`);
+diff --git a/test/integration/stats.test.ts b/test/integration/stats.test.ts
+index 748039e..b21b8f9 100644
+--- a/test/integration/stats.test.ts
++++ b/test/integration/stats.test.ts
+@@ -53,6 +53,10 @@ describe("stats from a real run (scripted agent)", () => {
+     expect(events.find((e) => e.e === "stage.start")).toMatchObject({ tools: ["check__policy_notes"], model: "fake-small", model_name: "Fake Small" });
+     expect(s.stages[0]).toMatchObject({ model: "fake-small", model_name: "Fake Small" });
+     expect(renderStats(s)).toContain("fake-small");
++    // cost: USD in the live log and stats, micro-USD in telemetry
++    expect(s.stages[0].cost).toBe(0.0123);
++    expect(renderStats(s)).toContain("cost $0.0123");
++    expect(readEvents(TELEMETRY).find((e) => e.run === r.run && e.span === "turn")).toMatchObject({ cost_micro_usd: 12300 });
+     // the environment: in full next to the run, as identifiers in telemetry
+     const env = JSON.parse(require("node:fs").readFileSync(join(process.env.JIG_HOME!, "runs", r.run, "env.json"), "utf8"));
+     expect(env).toMatchObject({ os: process.platform, arch: process.arch, bun: Bun.version, harnesses: { fake: expect.any(String) }, tools: { git: expect.stringMatching(/^\d/) } });
