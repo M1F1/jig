@@ -85,6 +85,7 @@ export type OpenSessionParams = {
   liveAt?: { stage: string; visit: number };
   team?: ProxyTeam; // a swarm agent with `swarm.team`: the proxy exposes the team__* tools
   applyOptions: boolean;
+  base?: string; // the commit the run started from: `{base}` in the agent's checks
   judge?: ProxyConfig["judge"]; // a judge session: the proxy exposes judge__score
   handlers?: RpcHandlers;
   /** Host targets of the worktree's links (workspace.link), mounted read-only in a container. */
@@ -158,6 +159,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     liveAt: p.liveAt,
     team: p.team,
     judge: p.judge,
+    base: p.base,
   };
   const proxyPath = join(p.stageDir, "proxy.json");
   writeFileSync(proxyPath, JSON.stringify(proxyCfg, null, 2));

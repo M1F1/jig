@@ -397,6 +397,18 @@ describe("eval hygiene", () => {
       }),
     );
   });
+  test("protected_broken is never 1 when protected_changed is 0", () => {
+    const change = fc.record({ path: fc.constantFrom("test/a", "test/b", "src/a"), status: fc.constantFrom("A", "M", "D"), added: fc.nat(), deleted: fc.nat() });
+    const status = fc.constantFrom("pass", "fail", "error", "identity");
+    fc.assert(
+      fc.property(fc.array(change), fc.array(status), (changes, statuses) => {
+        const gates = statuses.map((s): LiveEvent => ({ e: "gate", stage: "s", visit: 1, round: 1, slot: "v.base", plugin: "overlay-test", visibility: "hidden", status: s, findings: 0 }));
+        const end: LiveEvent = { e: "run.end", run: "r", status: "pass", ms: 1, tokens: 1, changes };
+        const m = trajectory([...gates, end], { protect: ["test/**"], protect_check: "v.base" });
+        return m.protected_broken !== 1 || (m.protected_changed ?? 0) > 0;
+      }),
+    );
+  });
   test("protected_changed is 0 without protect", () => {
     const change = fc.record({ path: fc.string(), status: fc.constantFrom("A", "M", "D"), added: fc.nat(), deleted: fc.nat() });
     fc.assert(

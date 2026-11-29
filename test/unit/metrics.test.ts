@@ -146,6 +146,7 @@ describe("the delivery section", () => {
     expect(delivery("a", [run({ cost: undefined }), run({})]).passed_per_usd).toBeUndefined();
     expect(delivery("a", [])).toEqual({
       variant: "a", runs: 0, passed: 0, passed_by_kind: { feature: 0, bug: 0, refactor: 0, other: 0 }, visible_passed: 0, escaped: 0, failed_gate_runs: 0, recovered: 0,
+      tampered_runs: 0, protect_checked_runs: 0,
     });
   });
 });

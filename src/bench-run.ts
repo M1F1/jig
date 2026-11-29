@@ -230,15 +230,18 @@ export async function resumeBench(id: string, o: Options = {}): Promise<BenchOut
 
 // ---------- validate: check the instrument, zero tokens ----------
 
-/** Every check some stage (or swarm role) gates on, and the last stage's gate. */
-function validationChecks(l: Loaded, taskId: string) {
+/**
+ * Every check some stage (or swarm role) gates on, and the last stage's gate. Not the suite's
+ * `protect_check`: the old tests pass at base, and a solution may rightly change what they pin.
+ */
+function validationChecks(l: Loaded, taskId: string, protectCheck?: string) {
   const plugins = loadPlugins(l.cfg, l.dir);
   const stages = Object.values(l.cfg.workflow);
   const gates = stages.flatMap((st) => [...st.gate, ...Object.values(st.swarm?.roles ?? {}).flatMap((r) => r.gate)]);
   const resolveGate = (gate: string[]) => {
     const c = stageChecks(l.cfg, plugins, { ...stages[0], gate }, l.dir, taskId);
     // a judge says nothing about whether a task can pass, and validating spends no tokens
-    return [...c.gates, ...c.hidden].filter((x) => x.plugin !== "identity" && !x.judge);
+    return [...c.gates, ...c.hidden].filter((x) => x.plugin !== "identity" && !x.judge && x.slot !== protectCheck);
   };
   const hidden = resolveGate([...new Set(gates)]).filter((c) => c.visibility === "hidden");
   const last = resolveGate(stages.at(-1)!.gate);
@@ -258,8 +261,9 @@ function validateTask(l: Loaded, suite: Suite, task: Task): string[] {
       linkWorkspace(project, wt, l.cfg.workspace.link);
     }
     const dirs = binDirs(wt, project, JIG_ROOT);
-    const run = (c: Check) => ({ slot: c.slot, r: runCheck(c, wt, dirs) });
-    const checks = validationChecks(l, task.id);
+    const start = git(wt, ["rev-parse", "HEAD"]); // as in a run; a snapshot has its own commit
+    const run = (c: Check) => ({ slot: c.slot, r: runCheck(c, wt, dirs, start) });
+    const checks = validationChecks(l, task.id, suite.trajectory?.protect_check);
     if (!checks.hidden.length) return ["no hidden check: the task measures nothing"];
     const before = checks.hidden.map(run).flatMap(({ slot, r }) =>
       r.status === "fail" ? [] : [r.status === "pass" ? `hidden check ${slot} passes at base: the task measures nothing` : `hidden check ${slot} could not run: ${r.output.trim().split("\n")[0]}`],

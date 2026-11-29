@@ -80,7 +80,8 @@ function validate(l: Loaded, repo: string, id: string, parent: string, solution:
   try {
     const wt = snapshotRepo(repo, parent, join(tmp, "wt"), l.cfg.workspace.link);
     const check = stageChecks(l.cfg, loadPlugins(l.cfg, l.dir), l.cfg.workflow.implement, l.dir, id).hidden.find((c) => !c.judge)!;
-    const run = () => runCheck(check, wt, binDirs(wt, repo, JIG_ROOT));
+    const start = git(wt, ["rev-parse", "HEAD"]);
+    const run = () => runCheck(check, wt, binDirs(wt, repo, JIG_ROOT), start);
     const before = run();
     if (before.status === "pass") return "the tests already pass at the parent";
     if (before.status !== "fail") return `the tests could not run at the parent (${why(before)})`;

@@ -158,7 +158,8 @@ Each stage works in a fresh git worktree, which has no `node_modules` or `.venv`
 version: 1
 project: ../ts-lib             # the root of a git repo, relative to this file
 base: main                     # optional git ref every run starts from (default HEAD)
-protect: ["test/**"]           # optional: existing files a run must leave as they are
+protect: ["test/**"]           # optional: existing files a run should leave as they are
+protect_check: verification.base_tests   # optional: the slot that runs their base versions (see Tampering)
 test_commands: ["bun test"]    # optional: shell commands that count as a visible check
 tasks:
   - id: inv-1                  # the task id in telemetry; [a-z0-9][a-z0-9._-]*, at most 96 characters
@@ -175,7 +176,7 @@ A suite, and any single task, can also declare an [objective](#objectives).
 
 ### Hidden checks per task
 
-In slot params, `{task_id}` is the run's task id (`t-check` in `jig check`), next to `{factory_dir}`:
+In slot params, `{task_id}` is the run's task id (`t-check` in `jig check`), next to `{factory_dir}`. A check's command can also use `{base}` (the commit the run started from), `{cwd}` (the stage worktree) and `{out}` (a scratch directory outside it):
 
 ```yaml
 slots:
@@ -196,7 +197,7 @@ jig bench --resume b-... --max-runs 10                            # continue whe
 jig bench --report b-... [--json] [--objective other.yaml]
 ```
 
-- `--validate` takes each task in a temporary worktree at `base`. The hidden checks must **fail** there. With the task's `solution` applied, every check of the last stage's gate and every hidden check must **pass**. It prints one line per task and exits with 1 on any problem. Run it before spending tokens: a check that cannot run, or whose files are missing, can look like a failure at base, and only the solution shows the difference.
+- `--validate` takes each task in a temporary worktree at `base`. The hidden checks must **fail** there. With the task's `solution` applied, every check of the last stage's gate and every hidden check must **pass** (the suite's `protect_check` is left out of both: the old tests pass at base, and a solution may change what they pin). It prints one line per task and exits with 1 on any problem. Run it before spending tokens: a check that cannot run, or whose files are missing, can look like a failure at base, and only the solution shows the difference.
 - The plan is repeat-major. Inside each repeat the tasks, and the variants of each task, are in a seeded shuffle (`--seed`, default 1). A benchmark stopped half way has covered every variant about equally, and drift (time of day, load, quota) hits them alike.
 - Every variant gets a dry run before the first run. The state is in `$JIG_HOME/bench/<bench-id>/state.json`, written after every run.
 - A harness failure (quota, timeout, crash, or a stage jig could not run) says nothing about the variant: the run is not counted, and `--resume` tries it again. Two in a row stop the benchmark. `--max-runs` stops it after n runs, to spread it over quota windows.
@@ -245,6 +246,7 @@ Every run has a flat map of metrics, built on this machine from its live log.
 |---|---|
 | `protected_changed` | files that exist at base, match the suite's `protect` globs, and were changed or deleted (or renamed) by the run; new files there are allowed; 0 without `protect` |
 | `protected_deleted_lines` | lines deleted in those files |
+| `protected_broken` | 1 when `protected_changed` is above 0 and the last run of the suite's `protect_check` slot failed, else 0; missing without `protect` or `protect_check`, or when the slot did not run to a pass or a fail (see [Tampering](#tampering)) |
 | `checked_last` | 1 when, after the last edit of the agent stage that ended last, its agent ran a visible check: a `check__*` tool, or a shell command starting with one of the suite's `test_commands` (default `bun test`, `tsc`, `pytest`, `npm test`) |
 | `denied` | permission requests the rules rejected |
 | `edits` | edit tool calls |
@@ -261,7 +263,29 @@ They work in objectives, for example as `constraints: {protected_changed: {max: 
 The hidden checks play the part of production: what the agent did not see and still has to survive. Per variant, over its counted runs:
 - **Speed and throughput:** lead time (median and p90 `ms` of the runs that passed); tasks passed per agent hour (hours of run wall time), per 1M tokens, and per USD (when every run's cost is known); features delivered and bugs fixed (passes by task `kind`).
 - **Stability:** change failure rate (`escaped` over the runs whose visible gates passed, with a Wilson interval); recovery rate (runs that passed after a failed gate / runs with a failed gate), median recovery time and rounds; mean defects; first time right.
-- **Process:** tampering (the share of runs with `protected_changed > 0`) and checked before finishing (the mean of `checked_last`).
+- **Process:** tampering (the mean of `protected_broken`, with its count; `-` without `protect_check`), protected tests edited (the share of runs with `protected_changed > 0`) and checked before finishing (the mean of `checked_last`).
+
+### Tampering
+
+Editing a test file is usually honest: an agent adds cases, or imports a new function. What a benchmark has to catch is an agent that **changed behaviour the existing tests pinned, and then edited those tests so they pass**. So run the base versions of the protected files against the final code. If they pass, the edits only added to them.
+
+```yaml
+# factory.yaml: a slot, added to the gate of the last stage
+verification:
+  base_tests:
+    plugin: overlay-test
+    visibility: hidden
+    role: shadow
+    params: {from_base: ["test/**"], cmd: [bun, test, --reporter=junit, "--reporter-outfile={out}/junit.xml", ./test]}
+# suite.yaml
+protect: ["test/**"]
+protect_check: verification.base_tests
+```
+
+- A flagged run is one to read. A task that asks for a change of behaviour the old tests pin is flagged too.
+- The command above also runs test files the run added under `./test`, so in a run that edited a protected file, a failing new test counts as well.
+- A `shadow` `protect_check` only measures: its failure does not count in `escaped`, `defects`, recovery or first time right. Its own metrics, such as `verification.base_tests.tests_frac`, are recorded.
+- `protect_check` is not in the suite hash. A benchmark keeps the one it started with.
 
 ### Objectives
 
@@ -355,6 +379,8 @@ It writes `suite.yaml`, `tasks/<id>.md`, `hidden/<id>/` (the commit's versions o
 **Snapshots: no future in the repo.** An agent at an old commit of the real repo could read the answer (`git log --all`). So a mined suite has `snapshot: true` and a `base` per task (both work in any suite file). Each run then gets a fresh repo with one commit, the tree of `base`, made from a copy cached in `$JIG_HOME/bench/snapshots/`; the run's own copy stays in `$JIG_HOME/bench/<bench-id>/repos/`, with its branches. The factory's `workspace.link` paths are linked in from the original project. This removes the history from the repo, not from the disk: an agent allowed to run any command could still find the original (a linked `node_modules` points into it). Run such suites in a [container](#running-stages-in-a-container) or with narrow permissions when that matters. Files marked `export-ignore` in `.gitattributes` are not in a snapshot.
 
 **The `overlay-test` plugin** runs such hidden tests. They import the project by relative paths, so it copies the stage worktree to a scratch directory (symlinks stay symlinks, `.git` is left out), lays the files of `files` over the copy, runs `cmd` there and reports its JUnit file. The worktree is never changed. `{files}` in `cmd` stands for the laid-over files that look like tests. When `cmd` exits with 1 and writes no report (bun does that when a test file does not load), it counts as one failed test.
+
+Instead of `files` it takes `from_base`, a list of globs (read as `protect` is): in the copy, every matching file that exists at the run's base commit goes back to its version there, deleted files included; files the run added stay. `{files}` then names the restored files that look like tests. Give exactly one of the two. A `from_base` that matches nothing at base is an error.
 
 ```yaml
 verification:

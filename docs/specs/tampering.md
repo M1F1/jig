@@ -1,6 +1,16 @@
 # Spec: tampering means the old tests no longer pass
 
-Status: draft. It builds on `docs/specs/eval-hygiene.md` and `docs/specs/mine.md`.
+Status: implemented. It builds on `docs/specs/eval-hygiene.md` and `docs/specs/mine.md`.
+
+Where the build differs from the text below, or settles what it leaves open:
+- **Missing wins over 0.** `protected_broken` is missing whenever the slot's last result is not `pass` or `fail`, or there is none, also in a run with `protected_changed: 0`. So a misspelt `protect_check` shows `-`, not "no tampering". An empty `protect` counts as none, a log without `run.end.changes` gives no value, and `identity` is no result. The last result is the slot's last gate in the live log, over all stages and visits; a call of it as an agent's tool does not count.
+- **A `shadow` `protect_check` only measures,** like a shadow judge: its failure does not count in `escaped` (so not in the change failure rate), `defects`, recovery or first time right. Its check metrics are recorded. With another role it counts like any check.
+- **`--validate` leaves the `protect_check` slot out.** It is hidden and passes at base, which would read as "the task measures nothing", and a solution may rightly change what the old tests pin.
+- **Added tests run too.** The command in `bench/ts-lib` runs all of `./test`, so in a run that edited a protected file, a failing test in a new file flags it as well.
+- **`{base}`** is filled when the check runs, as `{cwd}` and `{out}` are: in gates, hidden checks and the agent's check tools, with the run's start commit in every stage and swarm agent. In `--validate` and `bench mine` it is the commit of the temporary worktree or snapshot. Outside these it stays as written.
+- **`from_base` globs** are read as `protect` globs are. The base versions are the raw blobs (`git ls-tree`, `git cat-file`, replace refs ignored), without end-of-line or LFS filters. Symlinks come back as symlinks; submodules are skipped. A `from_base` that matches no file at base is an error (it would check nothing). As with `files`, `{files}` names all of them when none looks like a test.
+- **Config:** loading a factory refuses both or neither of `files` and `from_base`, so `jig check` and `jig run` do. `files` must be a non-empty string, `from_base` a non-empty list of strings. The plugin is now version 2.
+- **`--json`:** each delivery row has `tampering`, `tampered_runs`, `protect_checked_runs` and `protected_edited`. A benchmark started before this change has no `protect_check`, so its `tampering` shows `-`.
 
 ## Why
 

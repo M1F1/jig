@@ -37,6 +37,7 @@ export const SuiteFile = z
     version: z.literal(1), project: z.string(), base: z.string().optional(), objective: Objective.optional(),
     snapshot: z.boolean().optional(), // run each task on a repo with one commit, the tree of its base
     protect: z.array(z.string().min(1)).optional(), test_commands: z.array(z.string().min(1)).optional(),
+    protect_check: z.string().min(1).optional(), // the factory slot that runs the base versions of the protected files
     tasks: z.array(SuiteTask).min(1),
   })
   .strict();
@@ -59,6 +60,7 @@ export type Suite = { path: string; project: string; base?: string; snapshot?: b
 /** Pure: what the suite says about trajectories. */
 const trajectoryOf = (s: Trajectory): Trajectory => ({
   ...(s.protect ? { protect: s.protect } : {}), ...(s.test_commands ? { test_commands: s.test_commands } : {}),
+  ...(s.protect_check ? { protect_check: s.protect_check } : {}),
 });
 
 /** Pure: what a suite optimizes: its objective (the pass rate without one), and the tasks that replace it. */
@@ -464,7 +466,8 @@ const DELIVERY_ROWS: [string, (d: Delivery) => string][] = [
   ["recovery rounds (median)", (d) => known(d.recovery_median_rounds, value)],
   ["defects (mean)", (d) => known(d.defects_mean, fixed)],
   ["first time right", (d) => known(d.first_try, percent)],
-  ["tampering", (d) => known(d.tampering, percent)],
+  ["tampering", (d) => (d.tampering === undefined ? "-" : `${percent(d.tampering)} (${d.tampered_runs}/${d.protect_checked_runs})`)],
+  ["protected tests edited", (d) => known(d.protected_edited, percent)],
   ["checked before finishing", (d) => known(d.checked_before_finishing, percent)],
 ];
 

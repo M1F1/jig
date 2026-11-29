@@ -22,7 +22,8 @@ export const Manifest = z
       .default([]),
     run: z.object({
       cmd: z.array(z.string()),
-      // placeholders: {cwd} the stage worktree, {out} a scratch dir outside it (reports), {params.x}, {plugin_dir}, {factory_dir}, {task_id}
+      // placeholders: {cwd} the stage worktree, {out} a scratch dir outside it (reports), {base} the commit the run
+      // started from, {params.x}, {plugin_dir}, {factory_dir}, {task_id}
       env: z.record(z.string(), z.string()).default({}),
       timeout_ms: z.number().int().default(120_000),
     }),
@@ -79,7 +80,7 @@ export type Check = {
   role: "block" | "warn" | "shadow";
   visibility: "agent" | "gate" | "hidden";
   renderer: "raw" | "top_n" | "summary";
-  cmd: string[]; // unexpanded: {cwd} and {out} are filled in at run time
+  cmd: string[]; // unexpanded: {cwd}, {out} and {base} are filled in at run time
   env: Record<string, string>;
   output: Manifest["output"];
   timeout_ms: number;
@@ -125,7 +126,7 @@ export function resolveCheck(cfg: Factory, plugins: Map<string, Plugin>, slotPat
     role: ref.role ?? m.defaults.role,
     visibility: ref.visibility ?? m.defaults.visibility,
     renderer: ref.renderer ?? m.defaults.renderer,
-    // plugin_dir, factory_dir and task_id are known now; cwd is known only per stage
+    // plugin_dir, factory_dir and task_id are known now; cwd, out and base only when the check runs
     cmd: expandArgs(m.run.cmd, vars).map(fill),
     env: Object.fromEntries(Object.entries(m.run.env).map(([k, v]) => [k, fill(expand(v, vars))])),
     output: m.output,
@@ -206,7 +207,8 @@ export type CheckResult = {
 /** Pure: the result of a check that did not run its command to a verdict. */
 const noVerdict = (status: "error" | "identity", ms: number, output: string): CheckResult => ({ status, findings: 0, ms, lines: [], output, metrics: {} });
 
-export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): CheckResult {
+/** Edge: run a check in `cwd`. `base` is the commit the run started from; without it `{base}` stays as written. */
+export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = [], base?: string): CheckResult {
   if (c.plugin === "identity") return noVerdict("identity", 0, "");
   if (c.judge) return noVerdict("error", 0, `${c.slot}: a judge runs only inside a run`);
   // the gate's own code must not change under it (an agent can reach a plugin's files)
@@ -215,7 +217,7 @@ export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = []): Ch
   const t0 = Date.now();
   // reports and caches go to a scratch dir, never into the worktree (it is committed as the handoff)
   const out = mkdtempSync(join(tmpdir(), "jig-check-"));
-  const fill = (a: string) => a.replaceAll("{cwd}", cwd).replaceAll("{out}", out);
+  const fill = (a: string) => a.replaceAll("{cwd}", cwd).replaceAll("{out}", out).replaceAll("{base}", base ?? "{base}");
   try {
     const [bin, ...args] = c.cmd.map(fill);
     const exe = which(bin, [...binDirs(cwd), ...extraBinDirs]);

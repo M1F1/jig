@@ -132,10 +132,72 @@ describe("delivery", () => {
   const one = (metrics: Record<string, number>): DeliveryRun => ({
     kind: "other", passed: true, ms: 1, tokens: 1, record: { visible_passed: true, failed_gate: false, metrics },
   });
-  test("tampering and checked before finishing", () => {
+  test("protected tests edited and checked before finishing; no tampering without protect_check", () => {
     const d = delivery("v", [one({ protected_changed: 3, checked_last: 1 }), one({ protected_changed: 0, checked_last: 1 }), one({ protected_changed: 0, checked_last: 0 }), one({})]);
-    expect(d.tampering).toBeCloseTo(1 / 3);
+    expect(d.protected_edited).toBeCloseTo(1 / 3);
     expect(d.checked_before_finishing).toBeCloseTo(2 / 3);
-    expect(delivery("v", []).tampering).toBeUndefined();
+    expect(d.tampering).toBeUndefined();
+    expect(d).toMatchObject({ tampered_runs: 0, protect_checked_runs: 0 });
+    expect(delivery("v", []).protected_edited).toBeUndefined();
+  });
+  test("tampering is the mean of protected_broken, counted over the runs that have it", () => {
+    const d = delivery("v", [
+      one({ protected_changed: 1, protected_broken: 1 }),
+      one({ protected_changed: 2, protected_broken: 0 }),
+      one({ protected_changed: 0, protected_broken: 0 }),
+      one({ protected_changed: 1 }), // the check could not run
+    ]);
+    expect(d).toMatchObject({ tampered_runs: 1, protect_checked_runs: 3, protected_edited: 0.75 });
+    expect(d.tampering).toBeCloseTo(1 / 3);
+  });
+});
+
+describe("protected_broken", () => {
+  const checked = { protect: ["test/**"], protect_check: "v.base" };
+  const gate = (status: string, more: Partial<Extract<LiveEvent, { e: "gate" }>> = {}): LiveEvent => ({
+    e: "gate", ...at, round: 1, slot: "v.base", plugin: "overlay-test", visibility: "hidden", role: "shadow", status, findings: 0, ...more,
+  });
+  const edited = done([file("test/a.test.ts", "M", 1)]);
+  const untouched = done([file("src/a.ts")]);
+  const broken = (...events: LiveEvent[]) => trajectory(run(...events.slice(0, -1)).concat(events.slice(-1)), checked).protected_broken;
+
+  test("0 without a protected change", () => {
+    expect(broken(gate("pass"), untouched)).toBe(0);
+    expect(broken(gate("fail"), untouched)).toBe(0);
+  });
+  test("a protected change: 0 when the old tests pass, 1 when they fail", () => {
+    expect(broken(gate("pass"), edited)).toBe(0);
+    expect(broken(gate("fail"), edited)).toBe(1);
+  });
+  test("the last result of the slot counts; other slots do not", () => {
+    expect(broken(gate("fail"), gate("pass", { visit: 2 }), edited)).toBe(0);
+    expect(broken(gate("pass"), gate("fail", { visit: 2 }), gate("pass", { slot: "v.other" }), edited)).toBe(1);
+    expect(broken(gate("fail"), gate("error"), edited)).toBeUndefined();
+  });
+  test("missing on an error or without the slot's result, with or without a change", () => {
+    [edited, untouched].forEach((end) => {
+      expect(broken(gate("error"), end)).toBeUndefined();
+      expect(broken(gate("identity"), end)).toBeUndefined();
+      expect(broken(gate("fail", { slot: "v.other" }), end)).toBeUndefined();
+      expect(broken(end)).toBeUndefined();
+    });
+  });
+  test("missing without the final diff, protect or protect_check", () => {
+    const events = (end: LiveEvent) => [...run(gate("fail")), end];
+    expect(trajectory(events(done()), checked).protected_broken).toBeUndefined();
+    expect(trajectory(events(edited), { protect_check: "v.base" }).protected_broken).toBeUndefined();
+    expect(trajectory(events(edited), { ...checked, protect: [] }).protected_broken).toBeUndefined();
+    expect(trajectory(events(edited), protect).protected_broken).toBeUndefined();
+  });
+  test("a shadow protect_check only measures: no escape, defect or failed gate", () => {
+    const types = gate("pass", { slot: "v.types", role: "block", visibility: "gate" });
+    const counts = { tests_total: 3, tests_passed: 2 };
+    const log = (role: string) => [...run(types, gate("fail", { role, metrics: counts })), edited];
+    const shadow = runRecord(log("shadow"), checked)!;
+    expect(shadow).toMatchObject({ visible_passed: true, failed_gate: false, metrics: { escaped: 0, first_try: 1, protected_broken: 1, "v.base.tests_total": 3 } });
+    expect(shadow.metrics.defects).toBeUndefined();
+    // not named as the protect_check, or not shadow: a check like any other
+    expect(runRecord(log("shadow"), protect)?.metrics).toMatchObject({ escaped: 1, first_try: 0, defects: 1 });
+    expect(runRecord(log("block"), checked)?.metrics).toMatchObject({ escaped: 1, first_try: 0, defects: 1 });
   });
 });

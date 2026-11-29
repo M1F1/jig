@@ -185,7 +185,8 @@ describe("jig bench: trajectories and splits", () => {
       protected_changed: 1, protected_deleted_lines: 2, checked_last: 0, denied: 0, edits: 1, reverted_edits: 0,
     });
     const r = reportOf(id);
-    expect(r.delivery[0].tampering ?? r.delivery[1].tampering).toBe(1);
+    expect(r.delivery[0].protected_edited ?? r.delivery[1].protected_edited).toBe(1);
+    expect(r.delivery.map((d) => d.tampering)).toEqual([undefined, undefined]); // no protect_check
     // it passed, and broke the constraint
     expect(r.objective.tasks[0].variants.find((v) => v.runs)).toMatchObject({ mean: 0, violation_rate: 1 });
   }, 60_000);

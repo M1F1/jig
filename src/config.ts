@@ -290,7 +290,7 @@ export function validate(cfg: Factory): string[] {
   const target = (from: string, to: string) => (to === "end" || ids.includes(to) ? [] : [`stage ${from}: next ${to} is not a stage (or "end")`]);
   return [
     ...(cfg.start && !ids.includes(cfg.start) ? [`start ${cfg.start} is not a stage`] : []),
-    ...Object.entries(cfg.slots).flatMap(([g, s]) => Object.entries(s).flatMap(([n, ref]) => (ref.plugin === JUDGE ? judgeSlotProblems(`${g}.${n}`, ref) : []))),
+    ...Object.entries(cfg.slots).flatMap(([g, s]) => Object.entries(s).flatMap(([n, ref]) => slotProblems(`${g}.${n}`, ref))),
     ...Object.entries(cfg.workflow).flatMap(([id, st]) => [
       ...st.gate.filter((g) => !slotRef(cfg, g)).map((g) => `stage ${id}: gate ${g} is not a slot in slots:`),
       ...(isHumanStage(st) && (st.gate.length || Object.keys(st.mcp).length || st.tools.length || st.require.length)
@@ -307,7 +307,22 @@ export function validate(cfg: Factory): string[] {
   ];
 }
 
-const swarmProblems = (cfg: Factory, id: string, st: Stage, sw: Swarm): string[] => [
+const OVERLAY = "overlay-test";
+
+/** Pure: `overlay-test` takes its files from a directory or from the run's base commit: exactly one of the two. */
+function overlayProblems(slot: string, { params: { files, from_base: globs } }: SlotRef): string[] {
+  const at = `slot ${slot}: ${OVERLAY}`;
+  if ((files === undefined) === (globs === undefined))
+    return [`${at} needs exactly one of params files and from_base (${files === undefined ? "neither is" : "both are"} given)`];
+  if (files !== undefined) return typeof files === "string" && files ? [] : [`${at}: files must name a directory`];
+  return Array.isArray(globs) && globs.length && globs.every((g) => typeof g === "string" && g) ? [] : [`${at}: from_base must be a list of globs`];
+}
+
+/** Pure: what is wrong with a slot's params, for the plugins whose rules jig knows. */
+const slotProblems = (slot: string, ref: SlotRef) =>
+  ref.plugin === JUDGE ? judgeSlotProblems(slot, ref) : ref.plugin === OVERLAY ? overlayProblems(slot, ref) : [];
+
+const swarmProblems =(cfg: Factory, id: string, st: Stage, sw: Swarm): string[] => [
   ...(!cfg.workflow[sw.from] ? [`stage ${id}: swarm.from ${sw.from} is not a stage`] : []),
   ...(sw.from === id ? [`stage ${id}: a swarm cannot be its own orchestrator`] : []),
   ...(cfg.workflow[sw.from]?.swarm ? [`stage ${id}: swarm.from ${sw.from} is a swarm itself`] : []),

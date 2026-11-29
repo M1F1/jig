@@ -1,17 +1,19 @@
 id: overlay-test
-version: 1
+version: 2
 kind: check
-description: Tests laid over a copy of the project (hidden acceptance tests that import it by relative paths). The worktree is not changed; reports the command's JUnit file.
+description: Tests run on a copy of the project, with files laid over it (hidden acceptance tests that import it by relative paths) or put back to their versions at the run's base commit. The worktree is not changed; reports the command's JUnit file.
 determinism: deterministic
 requires:
   - { bin: bun, version: ">=1.2", hint: "https://bun.sh" }
 run:
-  cmd: [bun, "{plugin_dir}/overlay.ts", "{cwd}", "{out}", "{params.files}", "{params.cmd}"]
+  cmd: [bun, "{plugin_dir}/overlay.ts", "{cwd}", "{out}", "{base}", --files, "{params.files}", --from-base, "{params.from_base}", --, "{params.cmd}"]
   timeout_ms: 300000
 output: { format: junit, file: "{out}/junit.xml" }
 emits: [findings]
 defaults: { role: block, visibility: gate, renderer: top_n }
 params:
-  files: { type: string } # a directory whose tree is laid over the copy
-  # the test command, run in the copy; "{out}/junit.xml" is the report, "{files}" the laid-over test files
+  # exactly one of files and from_base
+  files: { type: string, default: "" } # a directory whose tree is laid over the copy
+  from_base: { type: "string[]", default: [] } # globs: matching files that exist at {base} go back to their versions there
+  # the test command, run in the copy; "{out}/junit.xml" is the report, "{files}" the laid-over, or restored, test files
   cmd: { type: "string[]", default: [bun, test, --reporter=junit, "--reporter-outfile={out}/junit.xml", "{files}"] }

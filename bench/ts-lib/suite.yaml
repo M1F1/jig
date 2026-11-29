@@ -8,6 +8,7 @@ version: 1
 project: ../../.bench/ts-lib
 base: main
 protect: ["test/**"]
+protect_check: verification.base_tests
 tasks:
   - {id: money-neg, kind: bug, file: tasks/money-neg.md, solution: solutions/money-neg.patch}
   - {id: csv-quotes, kind: bug, file: tasks/csv-quotes.md, solution: solutions/csv-quotes.patch}

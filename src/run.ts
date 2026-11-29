@@ -209,6 +209,7 @@ type Human = { live: Live; current?: Controller; stopped: boolean; notes: string
 type StageInput = {
   l: Loaded; id: string; visit: number; stage: Stage; plugins: Map<string, Plugin>; project: string; runDir: string; base: string; prevBase: string; task: string;
   ctx: Ctx; sink: Sink; human: Human; say: (s: string) => void;
+  start: string; // the commit the run started from (`base` is this stage's): `{base}` in checks
   handoff?: string; // from the previous stage, added to the first prompt
   /** A swarm agent: telemetry names the swarm stage with an index and role; the live view uses `id` (swarm/subtask). */
   agent?: { swarm: string; index: number; role: string; name: string; notes: string[]; control: (c: Controller | undefined) => void; team?: ProxyTeam };
@@ -260,7 +261,7 @@ export function fileChanges(repo: string, from: string, to: string, renames = tr
 type CheckSite = { at: { stage: string; visit: number }; ctx: Ctx; wt: string; linked: string[]; dirs: string[] };
 
 /** Edge: run checks one after another on a stage's worktree: each a command, or a judge's sessions. */
-function runChecks(p: Pick<StageInput, "l" | "stage" | "project" | "task" | "base" | "human">, checks: Check[], on: CheckSite): Promise<{ c: Check; r: CheckResult }[]> {
+function runChecks(p: Pick<StageInput, "l" | "stage" | "project" | "task" | "base" | "start" | "human">, checks: Check[], on: CheckSite): Promise<{ c: Check; r: CheckResult }[]> {
   const one = (c: Check) =>
     c.judge
       ? runJudge({
@@ -269,7 +270,7 @@ function runChecks(p: Pick<StageInput, "l" | "stage" | "project" | "task" | "bas
           stopped: () => p.human.stopped,
           onSample: (sample, s) => p.human.live.emit({ e: "judge", ...on.at, slot: c.slot, sample, ...s }),
         })
-      : runCheck(c, on.wt, on.dirs);
+      : runCheck(c, on.wt, on.dirs, p.start);
   return checks.reduce<Promise<{ c: Check; r: CheckResult }[]>>(async (acc, c) => [...(await acc), { c, r: await one(c) }], Promise.resolve([]));
 }
 
@@ -350,7 +351,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const log: AgentEvent[] = []; // append-only, in memory
 
   const s = await openSession({
-    stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at, team: p.agent?.team,
+    stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at, team: p.agent?.team, base: p.start,
     links: linked.map((l) => join(p.project, l)),
     handlers: {
       notification: (method, params) => {
@@ -799,7 +800,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
     }
     say(`  ${visitName(id, visit)} (${stage.harness}) ... `);
     try {
-      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, prevBase, task: p.task, ctx, sink, human, say, handoff });
+      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff });
       say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}\n`);
       return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r], r.handoff);
     } catch (e) {

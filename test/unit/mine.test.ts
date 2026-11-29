@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parse } from "yaml";
-import { expandCmd, isTestFile } from "../../plugins/overlay-test/overlay.ts";
+import { expandCmd, isTestFile, matchingEntries, parseArgs } from "../../plugins/overlay-test/overlay.ts";
 import { parseSuite, suiteHash, taskRef } from "../../src/bench.ts";
 import { resolveFactory } from "../../src/config.ts";
 import {
@@ -68,6 +68,27 @@ describe("commit selection", () => {
     expect(noRunnableTest(DEFAULT_TEST_CMD, ["test/fixture.json"])).toContain("no runnable test file");
     expect(noRunnableTest(DEFAULT_TEST_CMD, ["test/fixture.json", "test/a.test.ts"])).toBeUndefined();
     expect(noRunnableTest(["pytest"], ["test/fixture.json"])).toBeUndefined();
+  });
+});
+
+describe("overlay-test: from_base", () => {
+  test("the files and symlinks of the base tree that match a glob", () => {
+    const tree = ["100644 blob a1\ttest/a.test.ts", "100755 blob a2\ttest/deep/run me.sh", "120000 blob a3\ttest/link", "160000 commit a4\ttest/sub", "100644 blob a5\tsrc/a.ts", ""].join("\0");
+    expect(matchingEntries(tree, ["test/**"])).toEqual([
+      { mode: "100644", oid: "a1", path: "test/a.test.ts" },
+      { mode: "100755", oid: "a2", path: "test/deep/run me.sh" },
+      { mode: "120000", oid: "a3", path: "test/link" },
+    ]);
+    expect(matchingEntries(tree, ["src/*.ts", "test/link"]).map((e) => e.path)).toEqual(["test/link", "src/a.ts"]);
+    expect(matchingEntries(tree, ["docs/**"])).toEqual([]);
+    expect(matchingEntries("", ["**"])).toEqual([]);
+  });
+  test("the script's arguments", () => {
+    const argv = ["/wt", "/out", "abc", "--files", "", "--from-base", "test/**", "--", "bun", "test", "--", "x"];
+    expect(parseArgs(argv)).toEqual({ cwd: "/wt", out: "/out", base: "abc", files: "", fromBase: ["test/**"], cmd: ["bun", "test", "--", "x"] });
+    expect(parseArgs(argv.slice(0, 8))).toBeUndefined(); // no command
+    expect(parseArgs(["/wt", "/out", "abc", "--files", "d", "--from-base", "bun"])).toBeUndefined(); // no "--"
+    expect(parseArgs(["/wt", "/out", "/files", "bun", "test"])).toBeUndefined();
   });
 });
 

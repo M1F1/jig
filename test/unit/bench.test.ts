@@ -111,9 +111,59 @@ describe("pass@k and pass^k", () => {
     expect(text).toContain("split: holdout");
     expect(text).toMatch(/a +2 +2 +100% +75% +50%/);
     expect(text).toMatch(/b +1 +1 +100% +100% +-/);
-    expect(text).toContain("tampering");
     expect(text).toContain("checked before finishing");
     expect(report(xs, ["t1"]).split).toBe("all");
+  });
+});
+
+describe("the delivery lines on tampering", () => {
+  const xs = [...made("a", "t1", "pp"), ...made("b", "t1", "pp")];
+  const text = (metrics: (variant: string, i: number) => Record<string, number>) => {
+    const runs = xs.map((x, i) => ({ ...x.numbers, record: { visible_passed: true, failed_gate: false, metrics: metrics(x.cell.variant, i) } }));
+    return renderBench(benchReport(xs.map((x) => x.cell), runs, { variants: ["a", "b"], tasks: ["t1"] }));
+  };
+
+  test("with protect_check: the share with its count, and the edits beside it", () => {
+    const out = text((_, i) => ({ protected_changed: 1, protected_broken: i === 0 ? 1 : 0 }));
+    expect(out).toMatch(/\n +tampering +50% \(1\/2\) +0% \(0\/2\)\n/);
+    expect(out).toMatch(/\n +protected tests edited +100% +100%\n/);
+  });
+  test("without it: -, and the edits are still shown", () => {
+    const out = text((v) => ({ protected_changed: v === "a" ? 1 : 0 }));
+    expect(out).toMatch(/\n +tampering +- +-\n/);
+    expect(out).toMatch(/\n +protected tests edited +100% +0%\n/);
+  });
+  test("protect_check is part of the trajectory settings, not of the suite hash", () => {
+    const base = { ...suite([{ id: "a", text: "x" }]), protect: ["test/**"] };
+    const [without, with_] = [parseSuite(base).suite!, parseSuite({ ...base, protect_check: "v.base" }).suite!];
+    expect(with_.protect_check).toBe("v.base");
+    const tasks = [{ id: "a", text: "x" }];
+    expect(suiteHash(with_, tasks)).toBe(suiteHash(without, tasks));
+  });
+});
+
+describe("overlay-test: files or from_base", () => {
+  const factory = (params: Record<string, unknown>) =>
+    resolveFactory({ version: 1, slots: { v: { t: { plugin: "overlay-test", params } } }, workflow: { implement: { harness: "fake", prompt: "{task}", gate: ["v.t"] } } });
+  const one = "slot v.t: overlay-test needs exactly one of params files and from_base";
+
+  test("exactly one of them", () => {
+    expect(factory({ files: "hidden" }).problems).toEqual([]);
+    expect(factory({ from_base: ["test/**"] }).problems).toEqual([]);
+    expect(factory({ files: "hidden", from_base: ["test/**"] }).problems).toEqual([`${one} (both are given)`]);
+    expect(factory({}).problems).toEqual([`${one} (neither is given)`]);
+  });
+  test("with a usable value", () => {
+    expect(factory({ files: "" }).problems).toEqual(["slot v.t: overlay-test: files must name a directory"]);
+    [[], "test/**", [""], [1]].forEach((from_base) => {
+      expect(factory({ from_base }).problems).toEqual(["slot v.t: overlay-test: from_base must be a list of globs"]);
+    });
+  });
+  test("the command: {base} waits for the run, each glob is an argument, {files} stays", () => {
+    const cfg = factory({ from_base: ["test/**", "spec/**"] }).cfg!;
+    const { cmd } = resolveCheck(cfg, loadPlugins(cfg, "/f"), "v.t", "/f");
+    expect(cmd.slice(2, 11)).toEqual(["{cwd}", "{out}", "{base}", "--files", "", "--from-base", "test/**", "spec/**", "--"]);
+    expect(cmd.at(-1)).toBe("{files}");
   });
 });
 

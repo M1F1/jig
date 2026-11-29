@@ -33,7 +33,7 @@ They are computed from the live log, in `src/metrics.ts`. Each is listed with it
 | `reverted_edits` | edits to a file the run later restores to its base content (the file is unchanged in the final diff but was edited) |
 
 - They are added to the metric list. An objective can use them, for example as constraints: `protected_changed: {max: 0}`.
-- The `delivery` section of the report gains two lines: `tampering`, the share of runs with `protected_changed > 0`, and `checked before finishing`, the mean of `checked_last`.
+- The `delivery` section of the report gains two lines: `tampering`, the share of runs with `protected_changed > 0`, and `checked before finishing`, the mean of `checked_last`. (`docs/specs/tampering.md` redefines `tampering` as the mean of `protected_broken`: runs whose old tests fail after they edited protected files. The share with `protected_changed > 0` is now the line `protected tests edited`.)
 
 ## pass@k and pass^k
 

@@ -22,6 +22,13 @@ slots:
         samples: 1   # 3 samples cost ~4× the agent they graded, with a spread of 0–0.25 (b-mx1v6ngx97pe)
         pass_at: 0.6
         timeout_s: 300
+    base_tests: # the project's tests as they were at the start, on the final code (suite.yaml: protect_check)
+      plugin: overlay-test
+      visibility: hidden
+      role: shadow
+      params:
+        from_base: ["test/**"]
+        cmd: [bun, test, --reporter=junit, "--reporter-outfile={out}/junit.xml", ./test]
 
 workflow:
   implement:
@@ -34,7 +41,7 @@ workflow:
     permissions:
       execute: {allow: [bun test, tsc, git diff, git status, ls, cat], deny: [rm, git push, git reset, git checkout, bun add, bun install, npm]}
       edit: {allow: ["src/**", "test/**"]}
-    gate: [deterministic.types, tests.visible, verification.acceptance, verification.review]
+    gate: [deterministic.types, tests.visible, verification.acceptance, verification.review, verification.base_tests]
     budget: {check__tests_visible: 10, check__deterministic_types: 10}
     max_rounds: 3
     timeout_s: 900

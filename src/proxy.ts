@@ -24,6 +24,7 @@ export type ProxyConfig = {
   telemetry: string;
   cwd: string; // stage worktree, where checks run
   binDirs: string[];
+  base?: string; // the commit the run started from: `{base}` in checks
   upstreams: Upstream[];
   checks: Check[];
   budget: Record<string, number>;
@@ -171,7 +172,7 @@ export function startProxy(cfg: ProxyConfig) {
 
   const callCheck = (c: Check, server: string, tool: string) => {
     const t0 = Date.now();
-    const r = runCheck(c, cfg.cwd, cfg.binDirs);
+    const r = runCheck(c, cfg.cwd, cfg.binDirs, cfg.base);
     const text = r.status === "pass" ? `${c.slot}: no findings.` : r.status === "error" ? `${c.slot}: check could not run.` : render(c, r);
     record({ span: "tool", server, tool, status: r.status === "error" ? "tool_error" : "ok", ms: Date.now() - t0, bytes: text.length, findings: r.findings }, { summary: `${r.status}` });
     return textResult(text);
