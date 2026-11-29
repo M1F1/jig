@@ -19,7 +19,7 @@ slots:
         options: {model: opus}
         billing: subscription
         rubric: "{factory_dir}/rubrics/change.md"
-        samples: 3
+        samples: 1   # 3 samples cost ~4× the agent they graded, with a spread of 0–0.25 (b-mx1v6ngx97pe)
         pass_at: 0.6
         timeout_s: 300
 
