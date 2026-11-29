@@ -4,7 +4,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
-import { type Delivery, type RunRecord, TASK_KINDS, type TaskKind, delivery } from "./metrics.ts";
+import { type Delivery, type RunRecord, TASK_KINDS, type TaskKind, type Trajectory, delivery } from "./metrics.ts";
 import { type Interval, mean, median, optional, overlap, total, wilson } from "./numbers.ts";
 import { DEFAULT_LENS, type Lens, Objective, type ObjectiveReport, type Scored, missingMetrics, objectiveReport } from "./objective.ts";
 import type { TelemetryEvent } from "./telemetry.ts";
@@ -17,13 +17,26 @@ export { type Interval, median, wilson };
 // the id is the run's task id in telemetry (96 characters at most) and part of paths ({task_id})
 const TaskId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,95}$/, "must match [a-z0-9][a-z0-9._-]* (at most 96 characters)");
 
+export const SPLITS = ["dev", "holdout"] as const;
+export type Split = (typeof SPLITS)[number];
+/** Which tasks a benchmark runs. */
+export const SPLIT_FILTERS = [...SPLITS, "all"] as const;
+export type SplitFilter = (typeof SPLIT_FILTERS)[number];
+
 const SuiteTask = z
-  .object({ id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional(), kind: z.enum(TASK_KINDS).default("other"), objective: Objective.optional() })
+  .object({
+    id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional(),
+    kind: z.enum(TASK_KINDS).default("other"), split: z.enum(SPLITS).default("dev"), objective: Objective.optional(),
+  })
   .strict()
   .refine((t) => (t.file === undefined) !== (t.text === undefined), { message: "needs exactly one of file and text" });
 
 export const SuiteFile = z
-  .object({ version: z.literal(1), project: z.string(), base: z.string().optional(), objective: Objective.optional(), tasks: z.array(SuiteTask).min(1) })
+  .object({
+    version: z.literal(1), project: z.string(), base: z.string().optional(), objective: Objective.optional(),
+    protect: z.array(z.string().min(1)).optional(), test_commands: z.array(z.string().min(1)).optional(),
+    tasks: z.array(SuiteTask).min(1),
+  })
   .strict();
 export type SuiteFile = z.infer<typeof SuiteFile>;
 
@@ -37,9 +50,14 @@ export function parseSuite(raw: unknown): { suite: SuiteFile; problems: [] } | {
   return twice.length ? { problems: twice.map((id) => `duplicate task id ${id}`) } : { suite: r.data, problems: [] };
 }
 
-export type Task = { id: string; text: string; kind?: TaskKind; objective?: Objective; solution?: string };
+export type Task = { id: string; text: string; kind?: TaskKind; split?: Split; objective?: Objective; solution?: string };
 /** A loaded suite: absolute paths, task texts read, and the hash of what a run depends on. */
-export type Suite = { path: string; project: string; base?: string; objective?: Objective; tasks: Task[]; hash: string };
+export type Suite = { path: string; project: string; base?: string; objective?: Objective; trajectory?: Trajectory; tasks: Task[]; hash: string };
+
+/** Pure: what the suite says about trajectories. */
+const trajectoryOf = (s: Trajectory): Trajectory => ({
+  ...(s.protect ? { protect: s.protect } : {}), ...(s.test_commands ? { test_commands: s.test_commands } : {}),
+});
 
 /** Pure: what a suite optimizes: its objective (the pass rate without one), and the tasks that replace it. */
 export const lensOf = (s: { objective?: Objective; tasks: Pick<Task, "id" | "objective">[] }): Lens => ({
@@ -47,9 +65,12 @@ export const lensOf = (s: { objective?: Objective; tasks: Pick<Task, "id" | "obj
   tasks: Object.fromEntries(s.tasks.flatMap((t) => (t.objective ? [[t.id, t.objective]] : []))),
 });
 
-/** Pure: changes when the project, the base or a task's id or text changes (solutions never reach a run). */
+/**
+ * Pure: changes when the project, the base or a task's id, text or split changes (solutions never
+ * reach a run). `dev` is the default and adds nothing, so a suite without splits keeps its hash.
+ */
 export const suiteHash = (s: Pick<SuiteFile, "project" | "base">, tasks: Task[]) =>
-  sha(canonical({ project: s.project, base: s.base ?? null, tasks: tasks.map(({ id, text }) => ({ id, text })) })).slice(0, 12);
+  sha(canonical({ project: s.project, base: s.base ?? null, tasks: tasks.map(({ id, text, split }) => ({ id, text, ...(split === "holdout" ? { split } : {}) })) })).slice(0, 12);
 
 /** Edge: is this directory the root of a git repository? */
 const isRepoRoot = (dir: string) => {
@@ -78,10 +99,13 @@ export function loadSuite(path: string): Suite {
   ];
   if (problems.length) return reject(problems);
   const tasks = suite.tasks.map((t) => ({
-    id: t.id, kind: t.kind, text: t.text ?? readFileSync(at(t.file!), "utf8"),
+    id: t.id, kind: t.kind, split: t.split, text: t.text ?? readFileSync(at(t.file!), "utf8"),
     ...(t.objective ? { objective: t.objective } : {}), ...(t.solution ? { solution: at(t.solution) } : {}),
   }));
-  return { path: abs, project, ...(suite.base ? { base: suite.base } : {}), ...(suite.objective ? { objective: suite.objective } : {}), tasks, hash: suiteHash(suite, tasks) };
+  return {
+    path: abs, project, ...(suite.base ? { base: suite.base } : {}), ...(suite.objective ? { objective: suite.objective } : {}),
+    trajectory: trajectoryOf(suite), tasks, hash: suiteHash(suite, tasks),
+  };
 }
 
 /** Pure: the tasks named in "a,b" (all of them without a filter), in suite order. */
@@ -91,6 +115,31 @@ export function selectTasks<T extends { id: string }>(tasks: T[], filter?: strin
   const unknown = want.filter((id) => !tasks.some((t) => t.id === id));
   if (unknown.length || !want.length) throw new Error(unknown.length ? `unknown task(s): ${unknown.join(", ")}` : "no task selected");
   return tasks.filter((t) => want.includes(t.id));
+}
+
+/** Pure: the tasks of a split, narrowed by "a,b"; naming a task of another split is an error. */
+export function splitTasks<T extends { id: string; split?: Split }>(tasks: T[], split: SplitFilter, filter?: string): T[] {
+  const named = selectTasks(tasks, filter);
+  const selected = named.filter((t) => split === "all" || (t.split ?? "dev") === split);
+  const outside = filter === undefined ? [] : named.filter((t) => !selected.includes(t));
+  if (outside.length) throw new Error(`task(s) not in split ${split}: ${outside.map((t) => t.id).join(", ")} (see --split)`);
+  if (!selected.length) throw new Error(`no task in split ${split}`);
+  return selected;
+}
+
+// ---------- the holdout ledger ----------
+
+/** One benchmark that ran holdout tasks (a line of $JIG_HOME/bench/holdout.ndjson). */
+export type HoldoutEntry = { date: string; suite_hash: string; bench: string; fps: string[] };
+export const HOLDOUT_REMINDER = "holdout: run this when a variant is chosen on dev, not to choose it";
+export const HOLDOUT_LOOKS = 3;
+
+/** Pure: the warning once a suite's holdout has been run for several different sets of variants. */
+export function holdoutWarning(ledger: HoldoutEntry[], suite: string): string | undefined {
+  const sets = new Set(ledger.filter((e) => e.suite_hash === suite).map((e) => canonical([...new Set(e.fps)].sort()))).size;
+  return sets >= HOLDOUT_LOOKS
+    ? `warning: the holdout of this suite has been run for ${sets} different sets of variants. It has been looked at often enough that it starts to be part of tuning: add new holdout tasks`
+    : undefined;
 }
 
 // ---------- the plan ----------
@@ -133,7 +182,9 @@ export type BenchState = {
   tasks: string[]; // in suite order
   variants: string[]; // in experiment order: the first one is the baseline
   fp: Record<string, string>;
+  split?: SplitFilter; // absent in benchmarks from before there were splits
   // how the report reads the runs, as the suite said at the start (absent in older benchmarks)
+  trajectory?: Trajectory;
   kinds?: Record<string, TaskKind>;
   lens?: Lens;
   cells: StateCell[];
@@ -228,7 +279,33 @@ export type Score = { passes: number; runs: number };
 export type TaskVerdict = "separates" | "all pass" | "all fail" | "same" | "incomplete";
 export type TaskReport = { task: string; results: Record<string, Score>; verdict: TaskVerdict };
 export type Paired = { variant: string; baseline: string; tasks: number; higher: number; lower: number; equal: number; mean_diff?: number };
+export type Reliability = {
+  variant: string;
+  tasks: number; // the tasks it has valid runs on
+  k: number; // the smallest number of valid runs among them; each task counts its first k
+  pass_rate?: number; // over those runs
+  pass_at_k?: number; // the share of tasks where at least one of them passed
+  pass_pow_k?: number; // pass^k: the share where every one passed; needs k of 2 or more
+};
+
+/** Pure: pass@k and pass^k of a variant, from each task's outcomes in plan order. */
+export function reliability(variant: string, byTask: boolean[][]): Reliability {
+  const ran = byTask.filter((runs) => runs.length);
+  if (!ran.length) return { variant, tasks: 0, k: 0 };
+  const k = Math.min(...ran.map((runs) => runs.length));
+  const first = ran.map((runs) => runs.slice(0, k));
+  const share = (tasks: boolean[][]) => tasks.length / first.length;
+  return {
+    variant, tasks: ran.length, k,
+    pass_rate: first.flat().filter(Boolean).length / (first.length * k),
+    pass_at_k: share(first.filter((runs) => runs.some(Boolean))),
+    ...optional("pass_pow_k", k >= 2 ? share(first.filter((runs) => runs.every(Boolean))) : undefined),
+  };
+}
+
 export type BenchReport = {
+  split: SplitFilter; // which tasks it covers
+  reliability: Reliability[];
   cells: Record<CellStatus, number>;
   variants: VariantReport[];
   matrix: TaskReport[];
@@ -271,6 +348,7 @@ export type ReportOrder = {
   variants: string[]; tasks: string[];
   kinds?: Record<string, TaskKind>; lens?: Lens;
   id?: string; // the bench id: seeds the bootstrap
+  split?: SplitFilter; // all, when absent
 };
 
 /**
@@ -330,7 +408,13 @@ export function benchReport(cells: StateCell[], runs: RunNumbers[], order: Repor
     ...(valid.length ? missingMetrics(scored, lens) : []),
   ];
   const cellsWith = (status: CellStatus) => cells.filter((c) => c.status === status).length;
+  // `valid` keeps the cells' order, which is the plan's
+  const reliable = order.variants.map((v) =>
+    reliability(v, order.tasks.map((task) => valid.filter((c) => c.task === task && c.variant === v).map((c) => c.r.status === "pass"))),
+  );
   return {
+    split: order.split ?? "all",
+    reliability: reliable,
     cells: { done: cellsWith("done"), pending: cellsWith("pending"), harness_failure: cellsWith("harness_failure") },
     variants, matrix, paired: others.map((v) => pairedOf(matrix, v, baseline)),
     delivery: delivered, objective: objectiveReport(scored, lens, order), notes,
@@ -369,9 +453,17 @@ const DELIVERY_ROWS: [string, (d: Delivery) => string][] = [
   ["recovery rounds (median)", (d) => known(d.recovery_median_rounds, value)],
   ["defects (mean)", (d) => known(d.defects_mean, fixed)],
   ["first time right", (d) => known(d.first_try, percent)],
+  ["tampering", (d) => known(d.tampering, percent)],
+  ["checked before finishing", (d) => known(d.checked_before_finishing, percent)],
 ];
 
 const renderDelivery = (rows: Delivery[]) => pad([["measure", ...rows.map((d) => d.variant)], ...DELIVERY_ROWS.map(([name, f]) => [name, ...rows.map(f)])]);
+
+const renderReliability = (rows: Reliability[]) =>
+  pad([
+    ["variant", "tasks", "k", "pass@k", "pass rate", "pass^k"],
+    ...rows.map((r) => [r.variant, String(r.tasks), String(r.k), known(r.pass_at_k, percent), known(r.pass_rate, percent), known(r.pass_pow_k, percent)]),
+  ]);
 
 /** Pure: the rankings under the objective. */
 function renderObjective(o: ObjectiveReport): string[] {
@@ -419,9 +511,11 @@ export function renderBench(r: BenchReport): string {
   );
   return [
     `objective: ${r.objective.objective}`,
+    `split: ${r.split}`,
     `cells: ${r.cells.done} done, ${r.cells.pending} pending, ${r.cells.harness_failure} harness failure`,
     "", ...variants,
     "", "passes / runs by task", ...matrix,
+    "", "reliability over tasks (the first k valid runs of each)", ...renderReliability(r.reliability),
     ...(paired.length ? ["", "paired by task (against the baseline)", ...paired] : []),
     "", "delivery", ...renderDelivery(r.delivery),
     "", ...renderObjective(r.objective),

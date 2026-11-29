@@ -1,11 +1,11 @@
 // The kernel side of `jig bench`: run the plan cell by cell, keep the state on disk, and validate a
 // suite's tasks in temporary worktrees. The decisions are in bench.ts.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync,readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  type BenchReport, type BenchState, FAILURES_IN_A_ROW, type CellStatus, type Stop, type Suite, type Task,
-  benchPlan, benchReport, cellDone, lensOf, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, selectTasks, shouldStop,
+  type BenchReport, type BenchState, FAILURES_IN_A_ROW, type CellStatus, HOLDOUT_REMINDER, type HoldoutEntry, type SplitFilter, type Stop, type Suite, type Task,
+  benchPlan, benchReport, cellDone, holdoutWarning, lensOf, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, shouldStop, splitTasks,
 } from "./bench.ts";
 import { parse } from "yaml";
 import { readLive } from "./live.ts";
@@ -34,6 +34,18 @@ export function loadState(id: string): BenchState {
   return JSON.parse(readFileSync(stateFile(id), "utf8")) as BenchState;
 }
 
+const HOLDOUT_LEDGER = join(JIG_HOME, "bench", "holdout.ndjson");
+
+/** Edge: note one more look at a suite's holdout in the ledger, and say what it means. */
+function lookAtHoldout(entry: HoldoutEntry, say: (line: string) => void) {
+  mkdirSync(join(HOLDOUT_LEDGER, ".."), { recursive: true });
+  appendFileSync(HOLDOUT_LEDGER, `${JSON.stringify(entry)}\n`);
+  const ledger = readFileSync(HOLDOUT_LEDGER, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as HoldoutEntry);
+  say(HOLDOUT_REMINDER);
+  const warning = holdoutWarning(ledger, entry.suite_hash);
+  if (warning) say(warning);
+}
+
 /** Edge: read an `--objective` file. Throws with every problem found. */
 function loadLens(path: string, tasks: string[]): Lens {
   if (!existsSync(path)) throw new Error(`objective ${path}: not found`);
@@ -48,7 +60,7 @@ export function reportOf(id: string, objective?: string): BenchReport {
   const lens = objective === undefined ? s.lens : loadLens(objective, s.tasks);
   const ids = s.cells.flatMap((c) => (c.run ? [c.run] : []));
   const runs = runNumbers(readEvents(TELEMETRY), ids).map((r) => {
-    const record = runRecord(readLive(join(JIG_HOME, "runs", r.run)));
+    const record = runRecord(readLive(join(JIG_HOME, "runs", r.run)), s.trajectory);
     return record ? { ...r, record } : r;
   });
   return benchReport(s.cells, runs, { ...s, lens });
@@ -56,7 +68,7 @@ export function reportOf(id: string, objective?: string): BenchReport {
 
 const fingerprintOf = (l: Loaded) => fingerprint(l, loadPlugins(l.cfg, l.dir));
 
-export type BenchInput = { factory: string; experiment: string; suite: string; repeats?: number; tasks?: string; seed: number };
+export type BenchInput = { factory: string; experiment: string; suite: string; repeats?: number; tasks?: string; split?: SplitFilter; seed: number };
 
 /** Edge: read the suite and the factory; the plan is a pure function of them. */
 export function planBench(p: BenchInput) {
@@ -64,15 +76,17 @@ export function planBench(p: BenchInput) {
   const e = base.cfg.experiments[p.experiment];
   if (!e) throw new Error(`unknown experiment ${p.experiment}`);
   const suite = loadSuite(p.suite);
-  const tasks = selectTasks(suite.tasks, p.tasks).map((t) => t.id);
+  const split = p.split ?? "dev";
+  const selected = splitTasks(suite.tasks, split, p.tasks);
+  const tasks = selected.map((t) => t.id);
   const variants = Object.keys(e.variants).map((v) => `${p.experiment}/${v}`);
   if (!variants.length) throw new Error(`experiment ${p.experiment} has no variants`);
   const repeats = p.repeats ?? e.repeats;
   // the objectives and kinds of the selected tasks only
-  const selected = suite.tasks.filter((t) => tasks.includes(t.id));
   const kinds = Object.fromEntries(selected.map((t) => [t.id, t.kind ?? "other"]));
   const lens = lensOf({ objective: suite.objective, tasks: selected });
-  return { factory: base.path, suite, tasks, kinds, lens, variants,repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
+  const holdout = selected.filter((t) => t.split === "holdout").map((t) => t.id);
+  return { factory: base.path, suite, split, tasks, holdout, kinds, lens, variants, repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
 }
 
 export type BenchOutcome = { id: string; stopped?: Stop | "config_changed" };
@@ -146,12 +160,16 @@ export async function startBench(p: BenchInput & Options): Promise<BenchOutcome>
     tasks: b.tasks,
     variants: b.variants,
     fp: Object.fromEntries(b.variants.map((v) => [v, fingerprintOf(loadFactory(b.factory, v))])),
+    split: b.split,
+    trajectory: b.suite.trajectory,
     kinds: b.kinds,
     lens: b.lens,
     cells: pendingCells(b.plan),
   };
   saveState(state);
   say(`\nbench ${state.id}`);
+  // `all` runs holdout tasks too, so it counts as a look at them
+  if (b.holdout.length) lookAtHoldout({ date: new Date().toISOString(), suite_hash: state.suite_hash, bench: state.id, fps: Object.values(state.fp) }, say);
   return runCells(state, b.suite, p);
 }
 
@@ -225,12 +243,13 @@ function validateTask(l: Loaded, project: string, base: string, task: Task): str
 }
 
 /** Edge: validate the suite's tasks against the factory's checks, one line per task. True when all are ok. */
-export function validateSuite(p: { factory: string; suite: string; variant?: string; tasks?: string; say?: (line: string) => void }): boolean {
+export function validateSuite(p: { factory: string; suite: string; variant?: string; tasks?: string; split?: SplitFilter; say?: (line: string) => void }): boolean {
   const say = p.say ?? console.log;
   const l = loadFactory(resolve(p.factory), p.variant);
   const suite = loadSuite(p.suite);
   const base = git(suite.project, ["rev-parse", "--verify", `${suite.base ?? "HEAD"}^{commit}`]);
-  return selectTasks(suite.tasks, p.tasks)
+  // no agent sees anything here, so every split is checked unless one is asked for
+  return splitTasks(suite.tasks, p.split ?? "all", p.tasks)
     .map((t) => {
       const problems = validateTask(l, suite.project, base, t);
       say(`${t.id}: ${problems.length ? problems.join("; ") : t.solution ? "ok" : "ok (no solution: not checked that it can pass)"}`);

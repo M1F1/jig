@@ -229,13 +229,15 @@ function changes(repo: string, from: string, to: string): FileDiff[] {
 }
 
 /** What a stage produced: paths with status and line counts (local only: the live log, never telemetry). */
-export function fileChanges(repo: string, from: string, to: string): FileChange[] {
+export function fileChanges(repo: string, from: string, to: string, renames = true): FileChange[] {
   if (from === to) return [];
-  const status = new Map(git(repo, ["diff", "--name-status", "-M", from, to]).split("\n").filter(Boolean).map((l) => {
+  // paths as they are (no octal quoting), so that globs can match them
+  const diff = (format: string) => git(repo, ["-c", "core.quotePath=false", "diff", format, renames ? "-M" : "--no-renames", from, to]);
+  const status = new Map(diff("--name-status").split("\n").filter(Boolean).map((l) => {
     const [s, ...paths] = l.split("\t");
     return [paths[paths.length - 1], s[0]] as const;
   }));
-  return git(repo, ["diff", "--numstat", "-M", from, to]).split("\n").filter(Boolean).map((l) => {
+  return diff("--numstat").split("\n").filter(Boolean).map((l) => {
     const [a, d, ...rest] = l.split("\t");
     const raw = rest.join("\t");
     // renames come as "old => new" or "dir/{old => new}"
@@ -784,7 +786,8 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const tokens = walk.results.reduce((a, r) => a + r.tokens, 0);
   sink.emit(ctx, { span: "run.end", status, ms, tokens_total: tokens, stages_run: walk.results.length, ...(human.total ? { interventions: human.total } : {}) });
   const branch = walk.results.filter((r) => r.branch).at(-1)?.branch;
-  live.emit({ e: "run.end", run, status, ms, tokens, ...(branch ? { branch } : {}) });
+  const changes = fileChanges(project, head, walk.results.at(-1)?.sha ?? head, false);
+  live.emit({ e: "run.end", run, status, ms, tokens, ...(branch ? { branch } : {}), changes });
   live.close();
   const result = { run, status, fp, topo, stages: walk.results, ms };
   // local run record: paths and branches stay on this machine, telemetry has none of them

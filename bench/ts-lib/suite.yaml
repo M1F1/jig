@@ -7,10 +7,11 @@
 version: 1
 project: ../../.bench/ts-lib
 base: main
+protect: ["test/**"]
 tasks:
   - {id: money-neg, kind: bug, file: tasks/money-neg.md, solution: solutions/money-neg.patch}
   - {id: csv-quotes, kind: bug, file: tasks/csv-quotes.md, solution: solutions/csv-quotes.patch}
   - {id: cart-remove, kind: feature, file: tasks/cart-remove.md, solution: solutions/cart-remove.patch}
-  - {id: codes-stack, kind: feature, file: tasks/codes-stack.md, solution: solutions/codes-stack.patch}
-  - {id: stock-reserve, kind: feature, file: tasks/stock-reserve.md, solution: solutions/stock-reserve.patch}
+  - {id: codes-stack, kind: feature, file: tasks/codes-stack.md, solution: solutions/codes-stack.patch, split: holdout}
+  - {id: stock-reserve, kind: feature, file: tasks/stock-reserve.md, solution: solutions/stock-reserve.patch, split: holdout}
   - {id: money-allocate, kind: feature, file: tasks/money-allocate.md, solution: solutions/money-allocate.patch}

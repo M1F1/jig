@@ -42,6 +42,7 @@ describe("the metrics of a run", () => {
       metrics: {
         pass: 1, tokens: 70, cost_usd: 0.75, ms: 900, rounds: 3, files: 2, lines: 11, tool_calls: 2, steers: 1,
         escaped: 0, first_try: 1, "v.tests.size": 4, "v.acceptance.quality": 0.75,
+        protected_changed: 0, protected_deleted_lines: 0, checked_last: 0, denied: 0, edits: 1, // no final diff: reverted_edits unknown
       },
     });
   });

@@ -63,7 +63,7 @@ Common fields:
 | `swarm.start` | `stage`, `visit`, `parallel`, `agents: [{id, subtask, role, harness, model?, task, files?}]` | a swarm starts its agents |
 | `swarm.end` | `stage`, `visit`, `merged`, `conflicts`, `failed` (subtask ids), `branch` | the agents finished and their branches were merged |
 | `stage.end` | `stage`, `visit`, `status`, `next`, `rounds`, `tokens`, `ms`, `files`, `added`, `deleted`, `branch`, `changes?: [{path, status, added, deleted}]` | a stage ended. A swarm stage reports 0 tokens and rounds, because its agents carry them |
-| `run.end` | `run`, `status`, `ms`, `tokens`, `branch?` | last line |
+| `run.end` | `run`, `status`, `ms`, `tokens`, `branch?`, `changes?` | last line; `changes` is the run's final diff (its start commit to its last one), as in `stage.end`, with a rename listed as a delete and an add |
 
 Stage statuses:
 - `pass`

@@ -5,6 +5,7 @@
 // FILE=<name> makes it write to <name> instead of NOTES.md; ESCAPE=<absolute path> tries to write
 // there directly with fs (no permission request), which only works if that path is mounted.
 // AGENT_ERROR=<path> fails the prompt with an agent error while that file exists.
+// DELETE=<path> removes that file of its worktree.
 // As an orchestrator: SUBTASKS writes a
 // plan of two subtasks (dev role, files A.md and B.md), SUBTASKS_CONFLICT two that both write X.md,
 // SUBTASKS_BAD an invalid plan first and a valid one when told what is wrong.
@@ -12,7 +13,7 @@
 // writes the result to its notes (ANSWER: ...); a message with an ask id is answered with
 // team__answer ("answer to #<id>"), unless DEAF. LONG works for 20 s (until cancelled).
 // These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPeer, lineReader, spawnRpc } from "../src/rpc.ts";
 
@@ -123,6 +124,8 @@ const peer = createPeer((l) => process.stdout.write(l), {
       if (file) notes = join(process.cwd(), file);
       // ENV=<NAME> records whether the agent got that variable (and its value), to test what passes in
       for (const [, name] of text.matchAll(/ENV=(\w+)/g)) appendFileSync(notes, `ENV ${name}=${process.env[name] ?? "<unset>"}\n`);
+      const doomed = /DELETE=(\S+)/.exec(text)?.[1];
+      if (doomed) rmSync(join(process.cwd(), doomed), { force: true });
       const outside = /ESCAPE=(\S+)/.exec(text)?.[1];
       if (outside) {
         // Edge: a shell-free write outside the worktree; a container makes it land nowhere on the host

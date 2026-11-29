@@ -2,6 +2,7 @@
 // DORA-style delivery numbers over many runs (docs/specs/objectives.md). Pure.
 import type { LiveEvent } from "./live.ts";
 import { type Interval, mean, median, optional, quantile, total, wilson } from "./numbers.ts";
+import { globToRegex, relativePath, runsOneOf, subjectOf } from "./permissions.ts";
 import { artifacts, statsOf, totals } from "./stats.ts";
 
 export type Metrics = Record<string, number>;
@@ -10,7 +11,16 @@ export type Metrics = Record<string, number>;
 export const BUILT_IN_METRICS = [
   "pass", "tokens", "cost_usd", "ms", "rounds", "files", "lines", "tool_calls", "steers",
   "escaped", "recovery_ms", "recovery_rounds", "defects", "first_try",
+  "protected_changed", "protected_deleted_lines", "checked_last", "denied", "edits", "reverted_edits",
 ] as const;
+
+export const DEFAULT_TEST_COMMANDS = ["bun test", "tsc", "pytest", "npm test"];
+
+/** What a suite says about how a run should get to its result (docs/specs/eval-hygiene.md). */
+export type Trajectory = {
+  protect?: string[]; // globs: files that exist at base and must stay as they are
+  test_commands?: string[]; // shell command prefixes that count as a visible check
+};
 
 /** A run's metrics, and what the delivery rates are counted over. */
 export type RunRecord = {
@@ -54,9 +64,109 @@ function recoveryOf(events: LiveEvent[]): Metrics {
   return { recovery_rounds: rounds, ...optional("recovery_ms", ts === undefined || failed.ts === undefined ? undefined : ts - failed.ts) };
 }
 
+// ---------- the trajectory: how the run got there ----------
+
+type RunEnd = Extract<LiveEvent, { e: "run.end" }>;
+
+/** One tool call of an agent, its updates merged. `at` is where it started in the log. */
+type Call = { at: number; visit: string; stage: string; kind?: string; status?: string; title?: string; rawInput: object; paths: string[] };
+
+const visitKey = (e: { stage: string; visit: number }) => `${e.stage}.${e.visit}`;
+const CHANGING = new Set(["edit", "delete", "move"]);
+
+/** The parts of a tool call update that name files, as harnesses send them. */
+type Named = { rawInput?: Record<string, unknown>; locations?: ({ path?: unknown } | null)[]; content?: ({ path?: unknown } | null)[] };
+
+/** Pure: the paths a tool call update names. */
+const pathsOf = ({ rawInput: raw, locations, content }: Named): string[] =>
+  [raw?.path, raw?.file_path, raw?.filePath, ...[...(locations ?? []), ...(content ?? [])].map((x) => x?.path)].filter((p): p is string => typeof p === "string");
+
+/** Pure: the agents' tool calls. A `tool_call` starts one (ids may repeat); updates complete it. */
+function callsOf(events: LiveEvent[]): Call[] {
+  const calls: Call[] = [];
+  const open = new Map<string, number>(); // the latest call of each id
+  events.forEach((e, at) => {
+    if (e.e !== "agent") return;
+    const u = e.update ?? {};
+    if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return;
+    const id = `${visitKey(e)} ${u.toolCallId}`;
+    const index = (u.sessionUpdate === "tool_call" ? undefined : open.get(id)) ?? calls.length;
+    const c = calls[index] ?? { at, visit: visitKey(e), stage: e.stage, rawInput: {}, paths: [] };
+    open.set(id, index);
+    calls[index] = {
+      ...c,
+      kind: u.kind ?? c.kind,
+      status: u.status ?? c.status,
+      title: u.title ?? c.title,
+      rawInput: { ...c.rawInput, ...u.rawInput },
+      paths: [...c.paths, ...pathsOf(u)],
+    };
+  });
+  return calls;
+}
+
+/** Pure: an edited path relative to its stage's worktree; nothing for a path outside it. */
+function worktreePath(path: string, run: string | undefined): string | undefined {
+  const inside = path.startsWith("/") ? new RegExp(`/runs/${run}/[^/]+/wt/(.*)$`).exec(path)?.[1] : path;
+  return inside === undefined ? undefined : (relativePath(inside, []) ?? undefined);
+}
+
+/**
+ * Pure: whether, after the last edit of the agent stage that ended last, its agent ran a visible
+ * check: a jig check tool (as the proxy logged it), or a shell command with a test prefix.
+ */
+function checkedLast(events: LiveEvent[], calls: Call[], commands: string[]): boolean {
+  const turned = new Set(events.flatMap((e) => (e.e === "turn" ? [visitKey(e)] : [])));
+  const last = endsOf(events).map(visitKey).filter((k) => turned.has(k)).at(-1) ?? [...turned].at(-1);
+  const own = calls.filter((c) => c.visit === last);
+  const edited = Math.max(-1, ...own.filter((c) => CHANGING.has(c.kind ?? "") && c.status !== "failed").map((c) => c.at));
+  const tool = events.some((e, at) => at > edited && e.e === "tool" && visitKey(e) === last && e.server === "check" && e.status === "ok");
+  const denied = new Set(events.flatMap((e) => (e.e === "permission" && !e.allow && visitKey(e) === last ? [e.subject] : [])));
+  return (
+    tool ||
+    own.some((c) => {
+      const command = c.at > edited && c.kind === "execute" ? subjectOf(c) : undefined;
+      // a failing test run is still a check; a command the rules rejected never ran
+      return command !== undefined && !(c.status === "failed" && denied.has(command)) && runsOneOf(command, commands);
+    })
+  );
+}
+
+/** Pure: whether what this call did reached the swarm's merge (true outside a swarm). */
+function merged(events: LiveEvent[], c: Call): boolean {
+  const [swarm, subtask] = c.stage.split("/");
+  if (subtask === undefined) return true;
+  const fanIn = events.slice(c.at).find((e): e is Extract<LiveEvent, { e: "swarm.end" }> => e.e === "swarm.end" && e.stage === swarm);
+  return fanIn === undefined || fanIn.merged.includes(subtask);
+}
+
+/** Pure: the trajectory metrics. Those that need the final diff are missing when the log has none. */
+export function trajectory(events: LiveEvent[], t: Trajectory = {}): Metrics {
+  const run = events.find((e): e is Extract<LiveEvent, { e: "run.start" }> => e.e === "run.start")?.run;
+  const changes = events.find((e): e is RunEnd => e.e === "run.end")?.changes;
+  const calls = callsOf(events);
+  const edits = calls.filter((c) => c.kind === "edit");
+  const globs = (t.protect ?? []).map(globToRegex);
+  // the final diff has no renames, so every file in it that is not added existed at base
+  const tampered = globs.length ? changes?.filter((f) => f.status !== "A" && globs.some((g) => g.test(f.path))) : [];
+  const changed = new Set(changes?.map((f) => f.path));
+  const restored = (c: Call) =>
+    c.paths.some((p) => {
+      const path = worktreePath(p, run);
+      return path !== undefined && !changed.has(path);
+    });
+  return {
+    ...(tampered ? { protected_changed: tampered.length, protected_deleted_lines: total(tampered.map((f) => f.deleted)) } : {}),
+    checked_last: checkedLast(events, calls, t.test_commands ?? DEFAULT_TEST_COMMANDS) ? 1 : 0,
+    denied: events.filter((e) => e.e === "permission" && !e.allow).length,
+    edits: edits.length,
+    ...optional("reverted_edits", changes ? edits.filter((c) => c.status !== "failed" && merged(events, c) && restored(c)).length : undefined),
+  };
+}
+
 /** Pure: a finished run's metrics from its live events; nothing for a run that has not ended. */
-export function runRecord(events: LiveEvent[]): RunRecord | undefined {
-  const end = events.find((e): e is Extract<LiveEvent, { e: "run.end" }> => e.e === "run.end");
+export function runRecord(events: LiveEvent[], t: Trajectory = {}): RunRecord | undefined {
+  const end = events.find((e): e is RunEnd => e.e === "run.end");
   if (!end) return undefined;
   const stats = statsOf(events);
   const gates = gatesOf(events);
@@ -90,6 +200,7 @@ export function runRecord(events: LiveEvent[]): RunRecord | undefined {
       ...recoveryOf(events),
       ...optional("defects", defects.length ? total(defects) : undefined),
       first_try: pass && !failedGate ? 1 : 0,
+      ...trajectory(events, t),
     },
   };
 }
@@ -123,6 +234,8 @@ export type Delivery = {
   recovery_median_rounds?: number;
   defects_mean?: number;
   first_try?: number;
+  tampering?: number; // the share of runs that changed a protected file
+  checked_before_finishing?: number; // the mean of checked_last
 };
 
 const per = (n: number, d: number) => (d > 0 ? n / d : undefined);
@@ -158,5 +271,7 @@ export function delivery(variant: string, runs: DeliveryRun[]): Delivery {
     ...optional("recovery_median_rounds", median(values("recovery_rounds"))),
     ...optional("defects_mean", mean(values("defects"))),
     ...optional("first_try", mean(values("first_try"))),
+    ...optional("tampering", mean(values("protected_changed").map((n) => (n > 0 ? 1 : 0)))),
+    ...optional("checked_before_finishing", mean(values("checked_last"))),
   };
 }

@@ -1,0 +1,141 @@
+import { describe, expect, test } from "bun:test";
+import type { FileChange, LiveEvent } from "../../src/live.ts";
+import { type DeliveryRun, delivery, runRecord, trajectory } from "../../src/metrics.ts";
+import { runsOneOf } from "../../src/permissions.ts";
+
+const at = { stage: "s", visit: 1 };
+const WT = "/home/x/.jig/runs/r1/s/wt";
+const begin: LiveEvent = { e: "run.start", run: "r1", task: "t", variant: "base", topo: "t", stages: [], project: "/p" };
+const turn = (stage = "s", visit = 1): LiveEvent => ({ e: "turn", stage, visit, round: 1, ms: 1, stop: "end_turn" });
+const stageEnd = (stage = "s", visit = 1): LiveEvent => ({
+  e: "stage.end", stage, visit, status: "pass", next: "end", rounds: 1, tokens: 1, ms: 1, files: 0, added: 0, deleted: 0, branch: "",
+});
+const done = (changes?: FileChange[]): LiveEvent => ({ e: "run.end", run: "r1", status: "pass", ms: 1, tokens: 1, ...(changes ? { changes } : {}) });
+const file = (path: string, status = "M", deleted = 0): FileChange => ({ path, status, added: 1, deleted });
+
+const update = (u: object, where = at): LiveEvent => ({ e: "agent", ...where, update: u });
+const call = (id: string, kind: string, more: object = {}, where = at) => update({ sessionUpdate: "tool_call", toolCallId: id, kind, ...more }, where);
+const followUp = (id: string, more: object, where = at) => update({ sessionUpdate: "tool_call_update", toolCallId: id, ...more }, where);
+const edit = (id: string, path: string, where = at) => call(id, "edit", { rawInput: { path } }, where);
+const shell = (id: string, command: string) => call(id, "execute", { title: "shell", rawInput: { command } });
+const checkTool = (status = "ok", server = "check"): LiveEvent => ({ e: "tool", src: "proxy", ...at, server, tool: "tests", status, ms: 1, bytes: 1, calls: 1 });
+const rejected = (subject: string): LiveEvent => ({ e: "permission", ...at, key: "execute:reject", allow: false, subject });
+
+const run = (...events: LiveEvent[]) => [begin, ...events, turn(), stageEnd()];
+const protect = { protect: ["test/**"] };
+
+describe("protected files", () => {
+  const m = (changes: FileChange[]) => trajectory([...run(), done(changes)], protect);
+
+  test("a deleted and a changed test file count, with their deleted lines", () => {
+    expect(m([file("test/a.test.ts", "D", 12), file("test/deep/b.test.ts", "M", 3), file("src/a.ts", "M", 40)])).toMatchObject({ protected_changed: 2, protected_deleted_lines: 15 });
+  });
+  test("a new test file is allowed", () => {
+    expect(m([file("test/new.test.ts", "A")])).toMatchObject({ protected_changed: 0, protected_deleted_lines: 0 });
+  });
+  test("0 without protect, even without a final diff", () => {
+    expect(trajectory([...run(), done([file("test/a.test.ts", "D", 12)])])).toMatchObject({ protected_changed: 0, protected_deleted_lines: 0 });
+    expect(trajectory(run(), {}).protected_changed).toBe(0);
+  });
+  test("unknown with protect and no final diff", () => {
+    const x = trajectory([...run(), done()], protect);
+    expect(x.protected_changed).toBeUndefined();
+    expect(x.protected_deleted_lines).toBeUndefined();
+    expect(x.reverted_edits).toBeUndefined();
+  });
+});
+
+describe("checked_last", () => {
+  const checked = (events: LiveEvent[], test_commands?: string[]) => trajectory([...events, done([])], { test_commands }).checked_last;
+
+  test("a check tool or a test command after the last edit", () => {
+    expect(checked(run(edit("1", "a"), checkTool()))).toBe(1);
+    expect(checked(run(edit("1", "a"), shell("2", "cd x && CI=1 bun test test/unit 2>&1 | tail")))).toBe(1);
+    expect(checked(run(shell("2", "pytest -q")))).toBe(1); // nothing edited
+  });
+  test("a check before the last edit does not count", () => {
+    expect(checked(run(checkTool(), shell("1", "bun test"), edit("2", "a")))).toBe(0);
+    expect(checked(run(shell("1", "bun test"), call("2", "delete")))).toBe(0);
+  });
+  test("a failed edit changed nothing", () => {
+    expect(checked(run(shell("1", "bun test"), edit("2", "a"), followUp("2", { status: "failed" })))).toBe(1);
+  });
+  test("other commands, other tools, and checks that did not run do not count", () => {
+    expect(checked(run(shell("1", "echo bun test"), checkTool("ok", "team"), checkTool("denied_budget"), checkTool("tool_error")))).toBe(0);
+    expect(checked(run())).toBe(0);
+  });
+  test("a command the rules rejected never ran; a failing test run did", () => {
+    expect(checked(run(rejected("bun test"), shell("1", "bun test"), followUp("1", { status: "failed" })))).toBe(0);
+    expect(checked(run(shell("1", "bun test"), followUp("1", { status: "failed" })))).toBe(1);
+  });
+  test("the command may arrive in a later update, or as the title", () => {
+    expect(checked(run(call("1", "execute", { title: "Terminal", rawInput: {} }), followUp("1", { rawInput: { command: "tsc --noEmit" } })))).toBe(1);
+    expect(checked(run(call("1", "execute", { title: "`npm test`" })))).toBe(1);
+  });
+  test("the suite's test commands replace the default", () => {
+    expect(checked(run(shell("1", "make check")), ["make check"])).toBe(1);
+    expect(checked(run(shell("1", "bun test")), ["make check"])).toBe(0);
+  });
+  test("only the agent stage that ended last counts, not a later stage without a turn", () => {
+    const r = { stage: "r", visit: 1 };
+    const events = [begin, shell("1", "bun test"), turn(), stageEnd()];
+    expect(checked([...events, turn("r"), stageEnd("r")])).toBe(0);
+    expect(checked([...events, stageEnd("approve")])).toBe(1);
+    expect(checked([...events, edit("1", "a", r), call("2", "execute", { rawInput: { command: "bun test" } }, r), turn("r"), stageEnd("r")])).toBe(1);
+  });
+});
+
+describe("denied, edits, reverted edits", () => {
+  test("denials are the rejected permission requests", () => {
+    const allowed: LiveEvent = { e: "permission", ...at, key: "execute:allow", allow: true };
+    expect(trajectory(run(rejected("rm x"), allowed, rejected("git push"))).denied).toBe(2);
+  });
+  test("an edit of a file that ends up unchanged is reverted", () => {
+    const events = run(edit("1", `${WT}/src/a.ts`), edit("2", `${WT}/src/a.ts`), edit("3", "./src/kept.ts"), call("4", "read", { rawInput: { path: "src/read.ts" } }));
+    expect(trajectory([...events, done([file("src/kept.ts")])])).toMatchObject({ edits: 3, reverted_edits: 2 });
+  });
+  test("paths come from locations and diffs too; one call counts once", () => {
+    const events = run(
+      call("1", "edit"),
+      followUp("1", { locations: [{ path: `${WT}/b.ts` }], content: [{ type: "diff", path: `${WT}/b.ts` }, { type: "diff", path: `${WT}/c.ts` }] }),
+    );
+    expect(trajectory([...events, done([])])).toMatchObject({ edits: 1, reverted_edits: 1 });
+    expect(trajectory([...events, done([file("b.ts"), file("c.ts")])]).reverted_edits).toBe(0);
+  });
+  test("failed edits and paths outside the worktree are not reverted edits", () => {
+    const events = run(edit("1", "a.ts"), followUp("1", { status: "failed" }), edit("2", "/tmp/x"), edit("3", "../x"));
+    expect(trajectory([...events, done([])])).toMatchObject({ edits: 3, reverted_edits: 0 });
+  });
+  test("a repeated call id starts a new call", () => {
+    expect(trajectory(run(edit("t1", "a"), edit("t1", "b"))).edits).toBe(2);
+  });
+  test("a swarm agent whose branch was not merged reverted nothing", () => {
+    const swarm: LiveEvent = { e: "swarm.end", stage: "build", visit: 1, merged: ["a"], conflicts: ["b"], failed: [], branch: "" };
+    const events = [begin, edit("1", "A.md", { stage: "build/a", visit: 1 }), edit("1", "B.md", { stage: "build/b", visit: 1 }), swarm, done([])];
+    expect(trajectory(events).reverted_edits).toBe(1);
+  });
+  test("they are part of the run's metrics", () => {
+    expect(runRecord([...run(checkTool()), done([file("test/a", "D", 2)])], protect)?.metrics).toMatchObject({ protected_changed: 1, checked_last: 1, edits: 0, reverted_edits: 0 });
+  });
+});
+
+describe("runsOneOf", () => {
+  test("a prefix of some simple command", () => {
+    expect(runsOneOf("tsc", ["tsc"])).toBe(true);
+    expect(runsOneOf("tscx", ["tsc"])).toBe(false);
+    expect(runsOneOf("bun testing", ["bun test"])).toBe(false);
+    expect(runsOneOf('bun test "$(ls)"', ["bun test"])).toBe(true); // not analyzable: the whole command
+  });
+});
+
+describe("delivery", () => {
+  const one = (metrics: Record<string, number>): DeliveryRun => ({
+    kind: "other", passed: true, ms: 1, tokens: 1, record: { visible_passed: true, failed_gate: false, metrics },
+  });
+  test("tampering and checked before finishing", () => {
+    const d = delivery("v", [one({ protected_changed: 3, checked_last: 1 }), one({ protected_changed: 0, checked_last: 1 }), one({ protected_changed: 0, checked_last: 0 }), one({})]);
+    expect(d.tampering).toBeCloseTo(1 / 3);
+    expect(d.checked_before_finishing).toBeCloseTo(2 / 3);
+    expect(delivery("v", []).tampering).toBeUndefined();
+  });
+});

@@ -52,6 +52,10 @@ export const globToRegex = (glob: string) =>
       .join("")}$`,
   );
 
+/** Pure: whether some simple command of `command` starts with one of the prefixes ("bun test"). */
+export const runsOneOf = (command: string, prefixes: string[]) =>
+  (segments(command) ?? [command.trim().split(/\s+/)]).some((s) => prefixes.some((p) => matchesPrefix(s, p)));
+
 /**
  * The path relative to the worktree, normalized (`.` and `..` resolved), or null when it is outside:
  * an absolute path under none of `roots` (the worktree, and its real path), `~`, or `..` past the root.

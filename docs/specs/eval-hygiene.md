@@ -1,6 +1,16 @@
 # Spec: trajectory metrics, pass^k, and dev/holdout splits for `jig bench`
 
-Status: proposed. It builds on `docs/specs/bench.md` and `docs/specs/objectives.md`.
+Status: implemented. It builds on `docs/specs/bench.md` and `docs/specs/objectives.md`.
+
+Where the build differs from the text below, or settles what it leaves open:
+- **The final diff** is new in the live log: `run.end.changes` (start commit → last stage's commit, renames as a delete and an add, so a renamed protected file counts). A log without it has no `reverted_edits`, and no `protected_*` when the suite has `protect`.
+- **`protect` and `test_commands`** are not in the suite hash (they change how runs are read, not the runs). The benchmark's state keeps them as they were at the start, as it keeps the objective.
+- **`checked_last`:** the last agent stage is the agent visit with a turn that ended last (in a swarm, one agent). Without an edit in it, any check in it counts. `delete` and `move` calls count as edits here; failed edits do not. A jig check counts when the proxy logged it with status `ok` (it ran, passing or not). A test command that failed counts; one the rules rejected does not. A command matches when any simple command in it starts with a prefix.
+- **`edits`** counts every edit call, failed ones too. **`reverted_edits`** counts edit calls (not files) naming at least one worktree file that the final diff lacks; failed calls and swarm agents whose branch was not merged are left out. A file git ignores is never in the diff, so its edits count. Changes made through the shell are not edit calls.
+- **pass@k and pass^k:** "a task with fewer valid runs than k" is read as *more* than k: it uses its first k, by plan order. Tasks with no valid run are left out (the table shows how many count). pass^k is missing when k is 1. The pass rate in the property (and beside them in the report) is over the same first k runs of each task: over all runs, uneven repeats could put it outside the two bounds.
+- **Splits:** `--split all` includes holdout tasks, so it also prints the reminder and writes the ledger. The line is written when the benchmark starts (after the dry runs), not on `--plan` or `--resume`. `--tasks` naming a task outside the split is an error. `--validate` defaults to all splits (no agent sees a task there). `--split` is refused with `--resume` and `--report`.
+- `dev` adds nothing to the suite hash, so suites without a holdout keep theirs. A benchmark from before splits reports `all`.
+- The ledger warning counts distinct sets of fingerprints per suite hash: any change of the suite, a new holdout task included, starts the count again.
 
 ## Why
 

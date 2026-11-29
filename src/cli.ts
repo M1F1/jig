@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stringify } from "yaml";
-import { renderBench } from "./bench.ts";
+import { HOLDOUT_REMINDER, SPLIT_FILTERS, renderBench } from "./bench.ts";
 import { planBench, reportOf, resumeBench, startBench, validateSuite } from "./bench-run.ts";
 import { dryRun, printFindings } from "./check.ts";
 import { type Loaded, loadFactory, topology } from "./config.ts";
@@ -32,6 +32,7 @@ usage:
   jig experiment <factory.yaml> <experiment> --project dir (--task ... ) [--task-id id]
   jig report [--run id] [--last n] [--by-variant]
   jig bench <factory.yaml> <experiment> --suite <bench.yaml> [--repeats n] [--tasks a,b] [--seed n] [--max-runs n] [--plan]
+            [--split dev|holdout|all]                      which tasks (default dev; holdout only on purpose)
   jig bench --resume <bench-id> [--max-runs n]             continue a benchmark
   jig bench --report <bench-id> [--json] [--objective f]   pass rates, delivery metrics, ranking by the objective
   jig bench --validate --suite <bench.yaml> <factory.yaml> hidden checks fail before a task and pass with its solution
@@ -108,6 +109,7 @@ const { values: o, positionals: pos } = parseArgs({
     report: { type: "string" },
     validate: { type: "boolean", default: false },
     objective: { type: "string" },
+    split: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -329,15 +331,20 @@ async function bench() {
   const maxRuns = o["max-runs"] === undefined ? undefined : integer("max-runs", o["max-runs"], 1);
   const print = (id: string, objective?: string) => console.log(`\nbench ${id}\n${renderBench(reportOf(id, objective))}`);
   if (o.objective !== undefined && o.report === undefined) fail("--objective re-reads a benchmark: use it with --report <bench-id> (a suite file holds its own objective:)");
+  if (o.split !== undefined && o.report !== undefined) fail("--split chooses the tasks of a new benchmark: a report covers those it ran");
   if (o.report !== undefined) return o.json ? console.log(JSON.stringify(reportOf(o.report, o.objective), null, 2)) : print(o.report, o.objective);
-  if (o.validate) process.exit(validateSuite({ factory: factoryArg(), suite: suite(), variant: o.variant, tasks: o.tasks }) ? 0 : 1);
+  const split = o.split === undefined ? undefined : (SPLIT_FILTERS.find((s) => s === o.split) ?? fail(`bad --split ${o.split} (${SPLIT_FILTERS.join(", ")})`));
+  if (split && o.resume !== undefined) fail("--split chooses the tasks of a new benchmark: a resumed one keeps those it started with");
+  if (o.validate) process.exit(validateSuite({ factory: factoryArg(), suite: suite(), variant: o.variant, tasks: o.tasks, split }) ? 0 : 1);
   const input = () => ({
-    factory: factoryArg(), experiment: pos[2] ?? fail("missing <experiment>"), suite: suite(), tasks: o.tasks,
+    factory: factoryArg(), experiment: pos[2] ?? fail("missing <experiment>"), suite: suite(), tasks: o.tasks, split,
     repeats: o.repeats === undefined ? undefined : integer("repeats", o.repeats, 1), seed: integer("seed", o.seed!, 0),
   });
   if (o.plan) {
     const b = planBench(input());
-    b.plan.forEach((c, i) => console.log(`${String(i + 1).padStart(4)}  repeat ${c.repeat}  ${c.task}  ${c.variant}`));
+    console.log(`split: ${b.split}`);
+    b.plan.forEach((c, i) => console.log(`${String(i + 1).padStart(4)}  repeat ${c.repeat}  ${c.task}  ${c.variant}${b.holdout.includes(c.task) ? "  (holdout)" : ""}`));
+    if (b.holdout.length) console.log(HOLDOUT_REMINDER);
     return console.log(b.summary);
   }
   const r = await (o.resume !== undefined ? resumeBench(o.resume, { maxRuns }) : startBench({ ...input(), maxRuns }));

@@ -40,7 +40,8 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
   | { e: "answer"; stage: string; approve: boolean; text?: string }
   | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string; changes?: FileChange[] }
-  | { e: "run.end"; run: string; status: string; ms: number; tokens: number; branch?: string }
+  // changes: the run's final diff (its start commit → its last commit), a rename as a delete and an add
+  | { e: "run.end"; run: string; status: string; ms: number; tokens: number; branch?: string; changes?: FileChange[] }
 );
 
 export type Command =

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  type BenchState, type RunNumbers, type StateCell, benchPlan, benchReport, cellDone, median, nextCells, parseSuite, pendingCells, planSummary,
-  renderBench, resumeProblems, runNumbers, selectTasks, shouldStop, suiteHash, wilson,
+  type BenchState, type HoldoutEntry, type RunNumbers, type StateCell, benchPlan, benchReport, cellDone, holdoutWarning, median, nextCells, parseSuite, pendingCells, planSummary,
+  reliability, renderBench, resumeProblems, runNumbers, selectTasks, shouldStop, splitTasks, suiteHash, wilson,
 } from "../../src/bench.ts";
 import { resolveFactory } from "../../src/config.ts";
 import { loadPlugins, resolveCheck } from "../../src/plugins.ts";
@@ -45,6 +45,75 @@ describe("suite schema", () => {
     expect(selectTasks(tasks, "c, a")).toEqual([{ id: "a" }, { id: "c" }]);
     expect(() => selectTasks(tasks, "a,z")).toThrow("unknown task(s): z");
     expect(() => selectTasks(tasks, ",")).toThrow("no task selected");
+  });
+});
+
+describe("splits", () => {
+  const tasks = [{ id: "a" }, { id: "b", split: "holdout" as const }, { id: "c", split: "dev" as const }];
+  const ids = (xs: { id: string }[]) => xs.map((t) => t.id);
+
+  test("the schema: dev by default, protect and test_commands", () => {
+    const r = parseSuite({ ...suite([{ id: "a", text: "x" }, { id: "b", text: "y", split: "holdout" }]), protect: ["test/**"], test_commands: ["make"] });
+    expect(r.suite?.tasks.map((t) => t.split)).toEqual(["dev", "holdout"]);
+    expect(r.suite).toMatchObject({ protect: ["test/**"], test_commands: ["make"] });
+    expect(parseSuite(suite([{ id: "a", text: "x", split: "test" }])).problems.join()).toContain("tasks.0.split");
+  });
+  test("filtering", () => {
+    expect(ids(splitTasks(tasks, "dev"))).toEqual(["a", "c"]);
+    expect(ids(splitTasks(tasks, "holdout"))).toEqual(["b"]);
+    expect(ids(splitTasks(tasks, "all"))).toEqual(["a", "b", "c"]);
+    expect(ids(splitTasks(tasks, "dev", "c"))).toEqual(["c"]);
+    expect(() => splitTasks(tasks, "dev", "a,b")).toThrow("task(s) not in split dev: b");
+    expect(() => splitTasks(tasks, "dev", "z")).toThrow("unknown task(s): z");
+    expect(() => splitTasks([{ id: "a" }], "holdout")).toThrow("no task in split holdout");
+  });
+  test("the split is part of the suite hash; dev is the same as none", () => {
+    const task = { id: "a", text: "x" };
+    const h = suiteHash({ project: "p" }, [task]);
+    expect(suiteHash({ project: "p" }, [{ ...task, split: "dev" }])).toBe(h);
+    expect(suiteHash({ project: "p" }, [{ ...task, split: "holdout" }])).not.toBe(h);
+  });
+});
+
+describe("holdout ledger", () => {
+  const look = (fps: string[], suite_hash = "h"): HoldoutEntry => ({ date: "2026-01-01T00:00:00Z", suite_hash, bench: "b-1", fps });
+
+  test("warns from the third different set of fps of the same suite", () => {
+    const two = [look(["a", "b"]), look(["b", "a"]), look(["a", "a", "b"]), look(["c"]), look(["d"], "other")];
+    expect(holdoutWarning(two, "h")).toBeUndefined();
+    expect(holdoutWarning([...two, look(["a"])], "h")).toContain("3 different sets of variants");
+    expect(holdoutWarning([...two, look(["a"])], "h")).toContain("add new holdout tasks");
+    expect(holdoutWarning([...two, look(["a"])], "other")).toBeUndefined();
+    expect(holdoutWarning([], "h")).toBeUndefined();
+  });
+});
+
+describe("pass@k and pass^k", () => {
+  const [p, f] = [true, false];
+
+  test("uneven runs: every task counts its first k", () => {
+    // k = 2: the third run of the second task is not counted
+    expect(reliability("v", [[p, f], [p, p, f], [f, f]])).toEqual({ variant: "v", tasks: 3, k: 2, pass_rate: 0.5, pass_at_k: 2 / 3, pass_pow_k: 1 / 3 });
+  });
+  test("pass^k needs two runs of every task", () => {
+    expect(reliability("v", [[p], [f, p]])).toEqual({ variant: "v", tasks: 2, k: 1, pass_rate: 0.5, pass_at_k: 0.5 });
+  });
+  test("tasks without runs are not counted", () => {
+    expect(reliability("v", [[], [p, p]])).toMatchObject({ tasks: 1, k: 2, pass_pow_k: 1 });
+    expect(reliability("v", [[], []])).toEqual({ variant: "v", tasks: 0, k: 0 });
+  });
+  test("the report has them per variant, in plan order, with the split", () => {
+    const xs = [...made("a", "t1", "ppf"), ...made("a", "t2", "fp"), ...made("b", "t1", "p")];
+    const r = benchReport(xs.map((x) => x.cell), xs.map((x) => x.numbers), { variants: ["a", "b"], tasks: ["t1", "t2"], split: "holdout" });
+    expect(r.reliability[0]).toEqual({ variant: "a", tasks: 2, k: 2, pass_rate: 0.75, pass_at_k: 1, pass_pow_k: 0.5 });
+    expect(r.reliability[1]).toEqual({ variant: "b", tasks: 1, k: 1, pass_rate: 1, pass_at_k: 1 });
+    const text = renderBench(r);
+    expect(text).toContain("split: holdout");
+    expect(text).toMatch(/a +2 +2 +100% +75% +50%/);
+    expect(text).toMatch(/b +1 +1 +100% +100% +-/);
+    expect(text).toContain("tampering");
+    expect(text).toContain("checked before finishing");
+    expect(report(xs, ["t1"]).split).toBe("all");
   });
 });
 

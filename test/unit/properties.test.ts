@@ -2,7 +2,8 @@
 // rather than on hand-picked examples. A failure prints the smallest input that breaks it.
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { benchPlan, wilson } from "../../src/bench.ts";
+import { benchPlan, reliability, wilson } from "../../src/bench.ts";
+import { type Trajectory, trajectory } from "../../src/metrics.ts";
 import { resolveFactory, topology } from "../../src/config.ts";
 import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
 import { fingerprint } from "../../src/run.ts";
@@ -361,6 +362,30 @@ describe("benchPlan", () => {
           const prefix = plan.slice(0, r * size);
           return prefix.every((c) => c.repeat <= r) && tasks.every((t) => variants.every((v) => prefix.filter((c) => c.task === t && c.variant === v).length === r));
         });
+      }),
+    );
+  });
+});
+
+describe("eval hygiene", () => {
+  const byTask = fc.array(fc.array(fc.boolean(), { maxLength: 6 }), { maxLength: 8 });
+
+  test("pass^k ≤ the pass rate ≤ pass@k", () => {
+    fc.assert(
+      fc.property(byTask, (runs) => {
+        const { pass_pow_k: pow, pass_rate: rate, pass_at_k: at } = reliability("v", runs);
+        if (rate === undefined || at === undefined) return runs.every((r) => r.length === 0);
+        return rate <= at && (pow === undefined || pow <= rate);
+      }),
+    );
+  });
+  test("protected_changed is 0 without protect", () => {
+    const change = fc.record({ path: fc.string(), status: fc.constantFrom("A", "M", "D"), added: fc.nat(), deleted: fc.nat() });
+    fc.assert(
+      fc.property(fc.option(fc.array(change), { nil: undefined }), fc.constantFrom<Trajectory>({}, { protect: [] }), (changes, t) => {
+        const end: LiveEvent = { e: "run.end", run: "r", status: "pass", ms: 1, tokens: 1, ...(changes ? { changes } : {}) };
+        const m = trajectory([end], t);
+        return m.protected_changed === 0 && m.protected_deleted_lines === 0;
       }),
     );
   });

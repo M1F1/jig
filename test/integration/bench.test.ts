@@ -5,9 +5,11 @@ import { dirname, join } from "node:path";
 import { stringify } from "yaml";
 import { loadSuite } from "../../src/bench.ts";
 import { loadState, reportOf, resumeBench, startBench, validateSuite } from "../../src/bench-run.ts";
+import { readLive } from "../../src/live.ts";
+import { runRecord } from "../../src/metrics.ts";
 import { TELEMETRY } from "../../src/run.ts";
 import { readEvents } from "../../src/telemetry.ts";
-import { git } from "../../src/util.ts";
+import { JIG_HOME, git } from "../../src/util.ts";
 
 const write = (dir: string, files: Record<string, string>) =>
   Object.entries(files).forEach(([path, text]) => {
@@ -162,6 +164,57 @@ describe("jig bench under an objective", () => {
     expect(cli("--report", id, "--objective", join(f.dir, "objective.yaml")).stdout.toString()).toContain("objective: min verification.acceptance.quality (worst 1) s.t. files ≥ 100");
     write(f.dir, { "bad.yaml": stringify({ objective: { metric: "ms", goal: "min" } }) });
     expect(cli("--report", id, "--objective", join(f.dir, "bad.yaml")).stderr.toString()).toContain("needs worst");
+  }, 60_000);
+});
+
+describe("jig bench: trajectories and splits", () => {
+  test("a run that deletes an existing test file gets protected_changed: 1", async () => {
+    const f = fixture();
+    write(f.project, { "test/old.test.ts": "one\ntwo\n" });
+    git(f.project, ["add", "-A"]);
+    git(f.project, ["commit", "-q", "-m", "a test"]);
+    write(f.dir, {
+      "bench.yaml": stringify({
+        version: 1, project: "project", protect: ["test/**"], objective: { metric: "pass", goal: "max", constraints: { protected_changed: { max: 0 } } },
+        tasks: [{ id: "inv-1", text: "first task DELETE=test/old.test.ts" }],
+      }),
+    });
+    const { id } = await start(f, quiet().say, 1);
+    const run = loadState(id).cells[0].run!;
+    expect(runRecord(readLive(join(JIG_HOME, "runs", run)), loadState(id).trajectory)?.metrics).toMatchObject({
+      protected_changed: 1, protected_deleted_lines: 2, checked_last: 0, denied: 0, edits: 1, reverted_edits: 0,
+    });
+    const r = reportOf(id);
+    expect(r.delivery[0].tampering ?? r.delivery[1].tampering).toBe(1);
+    // it passed, and broke the constraint
+    expect(r.objective.tasks[0].variants.find((v) => v.runs)).toMatchObject({ mean: 0, violation_rate: 1 });
+  }, 60_000);
+
+  test("--split holdout runs only holdout tasks and writes a ledger line; the default writes none", async () => {
+    const f = fixture();
+    write(f.dir, { "bench.yaml": stringify({ version: 1, project: "project", tasks: [{ id: "inv-1", text: "x" }, { id: "inv-2", text: "y", split: "holdout" }] }) });
+    const ledger = join(JIG_HOME, "bench", "holdout.ndjson");
+    const lines = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const before = lines().length;
+    const dev = await start(f, quiet().say, 1);
+    expect(loadState(dev.id).tasks).toEqual(["inv-1"]);
+    expect(lines()).toHaveLength(before);
+
+    const q = quiet();
+    const { id } = await startBench({ factory: f.factory, experiment: "ab", suite: f.suite, split: "holdout", repeats: 1, seed: 1, say: q.say });
+    const s = loadState(id);
+    expect(s.cells.map((c) => c.task)).toEqual(["inv-2", "inv-2"]);
+    expect(q.lines).toContain("holdout: run this when a variant is chosen on dev, not to choose it");
+    expect(lines().slice(before)).toEqual([{ date: expect.any(String), suite_hash: s.suite_hash, bench: id, fps: Object.values(s.fp) }]);
+    expect(reportOf(id).split).toBe("holdout");
+
+    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "bench", ...args], { env: process.env });
+    const plan = cli(f.factory, "ab", "--suite", f.suite, "--split", "all", "--plan").stdout.toString();
+    expect(plan).toContain("split: all");
+    expect(plan).toContain("(holdout)");
+    expect(cli(f.factory, "ab", "--suite", f.suite, "--split", "test", "--plan").stderr.toString()).toContain("bad --split test");
+    expect(cli("--report", id, "--split", "dev").stderr.toString()).toContain("a report covers those it ran");
+    expect(lines()).toHaveLength(before + 1); // a plan is not a look
   }, 60_000);
 });
 

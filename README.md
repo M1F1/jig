@@ -158,11 +158,14 @@ Each stage works in a fresh git worktree, which has no `node_modules` or `.venv`
 version: 1
 project: ../ts-lib             # the root of a git repo, relative to this file
 base: main                     # optional git ref every run starts from (default HEAD)
+protect: ["test/**"]           # optional: existing files a run must leave as they are
+test_commands: ["bun test"]    # optional: shell commands that count as a visible check
 tasks:
   - id: inv-1                  # the task id in telemetry; [a-z0-9][a-z0-9._-]*, at most 96 characters
     file: tasks/inv-1.md       # the task text (or `text:` inline), relative to this file
     solution: solutions/inv-1.patch   # optional, for --validate only; never shown to an agent
     kind: bug                  # optional: feature, bug, refactor or other (default)
+    split: dev                 # optional: dev (default) or holdout
 ```
 
 A suite, and any single task, can also declare an [objective](#objectives).
@@ -185,6 +188,7 @@ The variants come from one of the factory's `experiments`.
 jig bench --validate --suite bench.yaml factory.yaml              # check the instrument, zero tokens
 jig bench factory.yaml models --suite bench.yaml --plan           # the order of the runs, and their count
 jig bench factory.yaml models --suite bench.yaml --repeats 3      # also: --tasks a,b  --seed n  --max-runs n
+jig bench factory.yaml models --suite bench.yaml --split holdout  # confirm a chosen variant (default: --split dev)
 jig bench --resume b-... --max-runs 10                            # continue where it stopped
 jig bench --report b-... [--json] [--objective other.yaml]
 ```
@@ -193,12 +197,23 @@ jig bench --report b-... [--json] [--objective other.yaml]
 - The plan is repeat-major. Inside each repeat the tasks, and the variants of each task, are in a seeded shuffle (`--seed`, default 1). A benchmark stopped half way has covered every variant about equally, and drift (time of day, load, quota) hits them alike.
 - Every variant gets a dry run before the first run. The state is in `$JIG_HOME/bench/<bench-id>/state.json`, written after every run.
 - A harness failure (quota, timeout, crash, or a stage jig could not run) says nothing about the variant: the run is not counted, and `--resume` tries it again. Two in a row stop the benchmark. `--max-runs` stops it after n runs, to spread it over quota windows.
-- `--resume` refuses when the suite (project, base, task ids or texts) or a variant's fingerprint changed, and every run starts from the commit `base` pointed to at the start. The files your hidden checks read are in neither hash: do not edit them during a benchmark.
+- `--resume` refuses when the suite (project, base, task ids, texts or splits) or a variant's fingerprint changed, and every run starts from the commit `base` pointed to at the start. The files your hidden checks read are in neither hash: do not edit them during a benchmark.
+
+### Splits: dev and holdout
+
+Tuning a factory on a suite overfits it to that suite. So keep some tasks aside as `split: holdout`.
+
+**Rule of thumb: tune on dev, confirm on holdout, rarely.**
+
+- `--split dev|holdout|all` chooses the tasks of a benchmark. The default is `dev`, so holdout tasks run only on purpose. `--plan` shows the split, and so does the report. `--validate` checks every split unless you name one.
+- A benchmark with holdout tasks (`holdout` or `all`) prints a reminder and adds a line to `$JIG_HOME/bench/holdout.ndjson`: date, suite hash, bench id and the variants' fingerprints.
+- Once the holdout of a suite has been run for 3 or more different sets of fingerprints, jig warns that it has started to be part of tuning: add new holdout tasks.
 
 ### Reading the report
 
 - **Per variant:** valid runs, harness failures, passes, the pass rate with its 95% Wilson interval, median tokens, time and cost (at API prices, when every session of a run reported one), and mean rounds per run.
 - **Task × variant:** passes / runs. A task `separates` the variants when their pass rates differ. One that is `all pass` or `all fail` says nothing about them (`same`: equal partial rates; `incomplete`: a variant has no run yet).
+- **Reliability over tasks:** **pass@k** is the share of tasks where at least one run passed, **pass^k** the share where every run passed. A factory runs each task once, so pass^k is what counts; pass@k flatters. k is the smallest number of valid runs the variant has on a task (tasks without any are left out), and a task with more counts its first k in plan order. The pass rate beside them is over the same runs, so pass^k ≤ pass rate ≤ pass@k. pass^k needs k of at least 2.
 - **Paired by task**, against the experiment's first variant: on how many tasks the pass rate is higher, lower or equal, and the mean per-task difference.
 - **Notes:** `too few runs to compare` (under 5 valid runs), different topologies, and `intervals overlap: no clear difference`. Runs a person stepped into are not counted; runs with a polluted context are counted and flagged.
 - **Delivery** and the **objective** ranking: see below.
@@ -221,6 +236,19 @@ Every run has a flat map of metrics, built on this machine from its live log.
 | `first_try` | 1 when the run passed with no failed gate in any round |
 | `<group>.<slot>.<name>` | a check's metric, from its last run, for example `verification.acceptance.tests_frac` |
 
+**Trajectory metrics** say how the run got to its result. An agent that edits the tests until they pass, skips running them, or keeps hitting permission walls is a worse process, even when the hidden check passes.
+
+| metric | meaning |
+|---|---|
+| `protected_changed` | files that exist at base, match the suite's `protect` globs, and were changed or deleted (or renamed) by the run; new files there are allowed; 0 without `protect` |
+| `protected_deleted_lines` | lines deleted in those files |
+| `checked_last` | 1 when, after the last edit of the agent stage that ended last, its agent ran a visible check: a `check__*` tool, or a shell command starting with one of the suite's `test_commands` (default `bun test`, `tsc`, `pytest`, `npm test`) |
+| `denied` | permission requests the rules rejected |
+| `edits` | edit tool calls |
+| `reverted_edits` | edit calls on a file that is unchanged in the run's final diff |
+
+They work in objectives, for example as `constraints: {protected_changed: {max: 0}}`. They see the agents' tool calls, so a file changed by a shell command is not an edit (`protected_changed` reads the diff and still sees it).
+
 *Visible* gates are all gates except the hidden ones. Checks report their metrics in two ways:
 - Plugins with a JUnit report (`bun-test`, `pytest`) give `tests_total`, `tests_passed` and `tests_frac` (0 without tests).
 - Any check can print `JIG_METRIC <name> <number>` on stdout, one per line (`<name>`: `[a-z][a-z0-9_]*`; the number finite). Such lines are not findings. A `command` check can report a benchmark time or a bundle size this way. Code the check runs can print them too, so measure with a check the agent cannot change.
@@ -230,6 +258,7 @@ Every run has a flat map of metrics, built on this machine from its live log.
 The hidden checks play the part of production: what the agent did not see and still has to survive. Per variant, over its counted runs:
 - **Speed and throughput:** lead time (median and p90 `ms` of the runs that passed); tasks passed per agent hour (hours of run wall time), per 1M tokens, and per USD (when every run's cost is known); features delivered and bugs fixed (passes by task `kind`).
 - **Stability:** change failure rate (`escaped` over the runs whose visible gates passed, with a Wilson interval); recovery rate (runs that passed after a failed gate / runs with a failed gate), median recovery time and rounds; mean defects; first time right.
+- **Process:** tampering (the share of runs with `protected_changed > 0`) and checked before finishing (the mean of `checked_last`).
 
 ### Objectives
 
