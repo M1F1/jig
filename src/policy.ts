@@ -281,7 +281,12 @@ export function recommend(policy: Policy, task: { zone?: string; kind: TaskKind 
     return { row, standing: s, lacks };
   });
   const eligible = judged.filter((j) => !j.lacks.length);
-  const ranked = rank(zone.objective, eligible.filter((j) => j.row.runs).map((j) => j.standing)).map((s) => ({ ...judged[Number(s.variant)].row, rank: s.rank! }));
+  // setups of one rank (tied: their intervals overlap) are ordered by their mean score, so the one
+  // recommended is the better estimate; `not_separable` still says the difference is not shown
+  const better = (a: Row, b: Row) => (a.score === undefined || b.score === undefined ? 0 : zone.objective.goal === "max" ? b.score - a.score : a.score - b.score);
+  const ranked = rank(zone.objective, eligible.filter((j) => j.row.runs).map((j) => j.standing))
+    .map((s) => ({ ...judged[Number(s.variant)].row, rank: s.rank! }))
+    .sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || better(a, b));
   const [top, second] = ranked;
   const tasks = new Set(ranked.map((r) => r.tasks.join(" ")));
   return {

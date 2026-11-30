@@ -225,6 +225,15 @@ describe("recommend", () => {
     expect(recommend(POLICY, { zone: "core", kind: "feature" }, [dear, cheap], 1).recommended?.variant).toBe("e/dear");
   });
 
+  test("of setups tied by overlapping intervals, the better mean is recommended, and they are flagged", () => {
+    // pass rates 2/3 and 1/3: the intervals overlap, the means differ
+    const worse = candidate("e/worse", [run("core"), run("core", { pass: 0 }), run("core", { pass: 0 })]);
+    const better = candidate("e/better", [run("core"), run("core"), run("core", { pass: 0 })]);
+    const r = recommend(POLICY, { zone: "core", kind: "feature" }, [worse, better], 1);
+    expect(r.ranked.map((x) => x.variant)).toEqual(["e/better", "e/worse"]);
+    expect(r).toMatchObject({ recommended: { variant: "e/better" }, not_separable: true });
+  });
+
   test("flags intervals that overlap, and too little evidence", () => {
     const one = candidate("e/one", [run("core")]);
     const r = recommend(POLICY, { zone: "core", kind: "feature" }, [one, candidate("e/two", [run("core", { cost_usd: 2 })])], 1);
