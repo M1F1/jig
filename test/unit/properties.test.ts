@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { benchPlan, reliability, wilson } from "../../src/bench.ts";
 import { type Trajectory, trajectory } from "../../src/metrics.ts";
-import { holdoutIds, taskId } from "../../src/mine.ts";
+import { holdoutIds, interfaceNames, renderInterface, taskId } from "../../src/mine.ts";
 import { resolveFactory, topology } from "../../src/config.ts";
 import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
 import { fingerprint } from "../../src/run.ts";
@@ -162,6 +162,32 @@ describe("mined tasks", () => {
   });
   test("any subject gives a valid task id of at most 48 characters", () => {
     fc.assert(fc.property(fc.stringMatching(/^[0-9a-f]{40}$/), fc.string({ unit: "binary", maxLength: 100 }), (sha, subject) => /^[0-9a-f]{7}(-[a-z0-9]+)*$/.test(taskId(sha, subject)) && taskId(sha, subject).length <= 48));
+  });
+});
+
+describe("the interface section", () => {
+  const name = fc.stringMatching(/^[a-z]{4,12}$/).map((n) => `n_${n}`);
+  const value = fc.stringMatching(/^[a-z0-9 ]{0,40}$/);
+  const declarations = fc.uniqueArray(fc.record({ name, value }), { minLength: 1, maxLength: 5, selector: (d) => d.name });
+  test("it never holds a line of the hidden test files longer than 20 characters", () => {
+    fc.assert(
+      fc.property(declarations, fc.array(fc.string({ maxLength: 60 })), fc.nat(), (ds, noise, copy) => {
+        const source = ds.map((d) => `export const ${d.name} = "${d.value}";`);
+        // assertions, free lines, and one declaration copied into the test
+        const text = [
+          `import { ${ds.map((d) => d.name).join(", ")} } from "../src/a.ts";`,
+          ...ds.map((d) => `test("${d.name} works", () => expect(${d.name}).toBe("${d.value}"));`),
+          ...noise,
+          source[copy % source.length].slice(0, -1),
+        ].join("\n");
+        const hidden = [{ path: "test/a.test.ts", text }];
+        const names = interfaceNames(hidden, () => undefined, (p) => (p === "src/a.ts" ? source.join("\n") : undefined));
+        const section = renderInterface(names, hidden)!;
+        const code = section.split("```ts\n")[1];
+        expect(names).toHaveLength(ds.length);
+        text.split("\n").map((l) => l.trim()).filter((l) => l.length > 20).forEach((l) => expect(code).not.toContain(l));
+      }),
+    );
   });
 });
 

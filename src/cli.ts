@@ -5,10 +5,10 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stringify } from "yaml";
 import { HOLDOUT_REMINDER, SPLIT_FILTERS, renderBench } from "./bench.ts";
-import { mineSuite } from "./bench-mine.ts";
+import { mineSuite, refreshInterfaces } from "./bench-mine.ts";
 import { calibrate, planBench, reportOf, resumeBench, startBench, validateSuite } from "./bench-run.ts";
 import { JUDGE, JUDGE_PARAM_TYPES, renderCalibration } from "./judge.ts";
-import { TASK_SOURCES, splitCommand } from "./mine.ts";
+import { INTERFACE_MODES, TASK_SOURCES, splitCommand } from "./mine.ts";
 import { dryRun, printFindings } from "./check.ts";
 import { type Loaded, loadFactory, topology } from "./config.ts";
 import { type Op, apply, check as checkGraph, describe, format, mermaid, value } from "./graph.ts";
@@ -43,7 +43,8 @@ usage:
   jig bench --validate --suite <bench.yaml> <factory.yaml> hidden checks fail before a task and pass with its solution
   jig bench mine <repo> --out <dir> [--range a..b] [--max n] [--src-globs g1,g2] [--test-globs g1,g2]
             [--test-cmd "..."] [--task-from auto|message|spec|run] [--split-holdout 0.3] [--seed n]
-                                                           a suite of tasks from the repo's git history
+            [--interface auto|none]                        a suite of tasks from the repo's git history
+  jig bench mine --refresh-interface <suite.yaml>          rewrite the interface section of its task texts
   jig push [--url u] [--token t] [--dry-run]               opt-in upload of telemetry to a jig-telemetry server
                                                            (env: JIG_TELEMETRY_URL, JIG_TELEMETRY_TOKEN)
   jig init <factory.yaml> [--preset python|typescript]     a minimal factory to start from
@@ -129,6 +130,8 @@ const { values: o, positionals: pos } = parseArgs({
     "test-cmd": { type: "string" },
     "task-from": { type: "string" },
     "split-holdout": { type: "string" },
+    interface: { type: "string" },
+    "refresh-interface": { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -351,6 +354,12 @@ async function experiment(path: string, name: string) {
 const integer = (name: string, v: string, min: number) => (/^\d+$/.test(v) && Number(v) >= min ? Number(v) : fail(`bad --${name} ${v} (a whole number, at least ${min})`));
 
 function mine() {
+  const refresh = o["refresh-interface"];
+  if (refresh !== undefined) {
+    if (pos[2] !== undefined || o.out !== undefined) fail("--refresh-interface rewrites an existing suite: it takes no <repo> and no --out");
+    return refreshInterfaces({ suite: refresh });
+  }
+  const mode = o.interface ?? "auto";
   const list = (name: "src-globs" | "test-globs") => {
     const globs = o[name]?.split(",").map((g) => g.trim()).filter(Boolean);
     return globs && !globs.length ? fail(`empty --${name}`) : globs;
@@ -364,6 +373,7 @@ function mine() {
     repo: pos[2] ?? fail("missing <repo>"), out: o.out ?? fail("missing --out <dir>"), range: o.range,
     max: o.max === undefined ? undefined : integer("max", o.max, 1), srcGlobs: list("src-globs"), testGlobs: list("test-globs"), testCmd: cmd,
     taskFrom: TASK_SOURCES.find((s) => s === from) ?? fail(`bad --task-from ${from} (${TASK_SOURCES.join(", ")})`),
+    interface: INTERFACE_MODES.find((m) => m === mode) ?? fail(`bad --interface ${mode} (${INTERFACE_MODES.join(", ")})`),
     splitHoldout: share, seed: integer("seed", o.seed!, 0),
   });
   process.exit(r.tasks.length ? 0 : 1);

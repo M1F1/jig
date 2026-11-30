@@ -1,6 +1,8 @@
 # Mined from jig's own git history by jig bench mine (2026-11-29), then reviewed by hand: kept the five
 # tasks whose text names what their tests check; dropped four whose text was a short summary of a large
 # feature (stats, env.json, the Cursor adapter) or whose test needs Docker. A run is jig-sized: ~10 min.
+# Each task text ends with an interface section: the new or changed names its tests import (written by
+# `jig bench mine --refresh-interface`; docs/specs/mine-interface.md).
 version: 1
 project: ../..
 snapshot: true

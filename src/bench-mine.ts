@@ -1,24 +1,28 @@
 // The kernel side of `jig bench mine`: read the history with git, write each candidate's hidden
 // tests and solution, and keep the ones that validate on a snapshot of their parent. The decisions
-// are in mine.ts.
+// are in mine.ts. Also the interface sections of a suite's task texts (docs/specs/mine-interface.md).
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { parse } from "yaml";
+import { listFiles } from "../plugins/overlay-test/overlay.ts";
+import { loadSuite, parseSuite } from "./bench.ts";
 import { type Loaded, loadFactory } from "./config.ts";
 import { readLive } from "./live.ts";
 import {
-  type Commit, DEFAULT_MAX_TASKS, DEFAULT_SRC_GLOBS, DEFAULT_TEST_CMD, DEFAULT_TEST_GLOBS, LOG_ARGS, type MinedTask, type Row, type Source, type TaskSource,
-  chooseText, factoryText, holdoutIds, mergesOf, messageText, noRunnableTest, parseLog, renderMined, runOf, selectCommit, specPaths, suiteText, taskId,
+  type Commit, DEFAULT_MAX_TASKS, DEFAULT_SRC_GLOBS, DEFAULT_TEST_CMD, DEFAULT_TEST_GLOBS, type InterfaceMode, LOG_ARGS, type MinedTask, type Read, type Row, type Source,
+  type TaskSource, chooseText, factoryText, holdoutIds, interfaceNames, mergesOf, messageText, noRunnableTest, parseLog, renderInterface, renderMined, runOf, selectCommit,
+  specPaths, suiteText, taskId, withInterface,
 } from "./mine.ts";
 import { type CheckResult, loadPlugins, runCheck } from "./plugins.ts";
 import { stageChecks } from "./session.ts";
-import { snapshotRepo } from "./snapshot.ts";
+import { buildSnapshot, snapshotRepo } from "./snapshot.ts";
 import { JIG_HOME, JIG_ROOT, binDirs, git } from "./util.ts";
 
 export type MineInput = {
   repo: string; out: string; range?: string; max?: number; testGlobs?: string[]; srcGlobs?: string[]; testCmd?: string[];
-  taskFrom?: TaskSource; splitHoldout?: number; seed?: number; say?: (line: string) => void;
+  taskFrom?: TaskSource; interface?: InterfaceMode; splitHoldout?: number; seed?: number; say?: (line: string) => void;
 };
 
 /** Edge: git's output as bytes: file contents and patches must not be decoded or trimmed. */
@@ -68,6 +72,21 @@ function writeHidden(repo: string, commit: string, paths: string[], dir: string)
 
 const patchOf = (repo: string, parent: string, commit: string, paths: string[]) =>
   gitBytes(repo, ["diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", parent, commit, "--", ...paths.map((p) => `:(literal)${p}`)]);
+
+/** Edge: the files of a repo at a revision; "" is the index. */
+const blobs = (repo: string, rev: string): Read => (path) => {
+  const r = spawnSync("git", ["cat-file", "blob", `${rev}:${path}`], { cwd: repo, maxBuffer: 1 << 29 });
+  return r.status === 0 ? r.stdout.toString("utf8") : undefined;
+};
+
+/** Edge: the names a task's interface section lists, and the section, from its hidden directory. */
+function interfaceOf(hidden: string, base: Read, solution: Read) {
+  const files = listFiles(hidden)
+    .filter((path) => lstatSync(join(hidden, path)).isFile())
+    .map((path) => ({ path, text: readFileSync(join(hidden, path), "utf8") }));
+  const names = interfaceNames(files, base, solution);
+  return { names, section: renderInterface(names, files) };
+}
 
 const why = (r: CheckResult) => r.output.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 200) ?? "no output";
 
@@ -126,7 +145,8 @@ function mineCommit(x: Context, c: Commit): { task: Taken } | { skipped: string 
   const problem = validate(x.l, x.repo, id, parent, solution);
   if (problem) return drop(problem);
   mkdirSync(join(x.out, "tasks"), { recursive: true });
-  writeFileSync(join(x.out, "tasks", `${id}.md`), `${text.text}\n`);
+  const section = () => interfaceOf(hidden, blobs(x.repo, parent), blobs(x.repo, c.sha)).section;
+  writeFileSync(join(x.out, "tasks", `${id}.md`), x.input.interface === "none" ? `${text.text}\n` : withInterface(text.text, section()));
   return { task: { id, base: parent, source: text.source } };
 }
 
@@ -170,4 +190,48 @@ export function mineSuite(input: MineInput): Mined {
     say(`\nsuite: ${join(input.out, "suite.yaml")}\nnext: read the tasks, edit factory.yaml, then jig bench --validate --suite ${join(input.out, "suite.yaml")} ${join(input.out, "factory.yaml")}`);
   }
   return { tasks, rows };
+}
+
+/** Edge: a task's interface at its base and with its solution applied, in a temporary snapshot. */
+function suiteInterface(project: string, base: string, hidden: string, solution: string) {
+  const tmp = mkdtempSync(join(tmpdir(), "jig-interface-"));
+  try {
+    const commit = git(project, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]);
+    const repo = buildSnapshot(project, commit, tmp);
+    git(repo, ["apply", "--index", "--whitespace=nowarn", solution]);
+    return interfaceOf(hidden, blobs(repo, "HEAD"), blobs(repo, ""));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Edge: write the interface section into the task files of an existing suite: of every task that has
+ * a base, and hidden tests and a solution next to the suite. Nothing is written when one of them fails.
+ */
+export function refreshInterfaces(input: { suite: string; say?: (line: string) => void }): void {
+  const say = input.say ?? console.log;
+  const { project, path } = loadSuite(input.suite);
+  const suite = parseSuite(parse(readFileSync(path, "utf8"))).suite!;
+  const at = (p: string) => resolve(dirname(path), p);
+  const results = suite.tasks.map((t) => {
+    const hidden = at(join("hidden", t.id));
+    const solution = at(join("solutions", `${t.id}.patch`));
+    const base = t.base ?? suite.base;
+    if (!t.file || !base || !existsSync(hidden) || !existsSync(solution)) {
+      return { line: `${t.id}: skipped (needs a task file, a base, hidden/${t.id}/ and solutions/${t.id}.patch)` };
+    }
+    try {
+      const { names, section } = suiteInterface(project, base, hidden, solution);
+      const found = names.map((n) => `${n.name} (${n.module}${n.shown === undefined ? ", declaration not found" : ""})`);
+      const file = at(t.file);
+      return { line: `${t.id}: ${found.join(", ") || "no interface"}`, file, text: withInterface(readFileSync(file, "utf8"), section) };
+    } catch (e) {
+      throw new Error(`task ${t.id}: ${(e as Error).message}`);
+    }
+  });
+  results.forEach((r) => {
+    if (r.file !== undefined) writeFileSync(r.file, r.text);
+    say(r.line);
+  });
 }

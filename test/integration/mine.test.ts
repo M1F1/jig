@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse, stringify } from "yaml";
 import { loadSuite } from "../../src/bench.ts";
-import { mineSuite } from "../../src/bench-mine.ts";
+import { mineSuite, refreshInterfaces } from "../../src/bench-mine.ts";
 import { loadState, startBench, validateSuite } from "../../src/bench-run.ts";
 import { loadFactory } from "../../src/config.ts";
 import { readLive } from "../../src/live.ts";
@@ -55,7 +55,9 @@ describe("jig bench mine", () => {
     const task = tasks[0].id;
     expect(readdirSync(join(h.out, "hidden"))).toEqual([task]);
     expect(readdirSync(join(h.out, "solutions"))).toEqual([`${task}.patch`]);
-    expect(readFileSync(join(h.out, "tasks", `${task}.md`), "utf8")).toBe("Add two(), the function that returns the number two\n");
+    const text = readFileSync(join(h.out, "tasks", `${task}.md`), "utf8");
+    expect(text).toStartWith("Add two(), the function that returns the number two\n\n## Interface\n");
+    expect(text).toEndWith("```ts\n// src/two.ts\nexport const two = () => 2\n```\n");
     const patch = readFileSync(join(h.out, "solutions", `${task}.patch`), "utf8");
     expect(patch).toContain("src/two.ts");
     expect(patch).toContain("two.test.ts"); // the whole commit, tests included
@@ -67,6 +69,19 @@ describe("jig bench mine", () => {
     const validated: string[] = [];
     expect(validateSuite({ factory, suite, say: (l) => void validated.push(l) })).toBe(true);
     expect(validated).toEqual([`${task}: ok`]);
+
+    // from a text without the section, twice: the same file as mining wrote, and the repo untouched
+    const file = join(h.out, "tasks", `${task}.md`);
+    writeFileSync(file, "Add two(), the function that returns the number two\n");
+    const head = git(h.repo, ["rev-parse", "HEAD"]);
+    const refreshed: string[] = [];
+    const refresh = () => {
+      refreshInterfaces({ suite, say: (l) => void refreshed.push(l) });
+      return readFileSync(file, "utf8");
+    };
+    expect([refresh(), refresh()]).toEqual([text, text]);
+    expect(refreshed).toEqual(Array(2).fill(`${task}: two (src/two.ts)`));
+    expect([git(h.repo, ["rev-parse", "HEAD"]), git(h.repo, ["status", "--porcelain"])]).toEqual([head, ""]);
 
     // the same factory with the scripted agent: it does nothing useful, so the hidden test fails
     const cfg = parse(readFileSync(factory, "utf8"));
@@ -100,7 +115,7 @@ describe("jig bench mine", () => {
     git(h.repo, ["checkout", "-q", "main"]);
     git(h.repo, ["merge", "-q", "--no-ff", "--no-commit", "feature"]);
     commit(h.repo, "Merge feature", { "docs/specs/four.md": "# Spec: four\n\nStatus: implemented.\n\nA function four() that returns the number four.\n" });
-    const { tasks, rows } = mineSuite({ repo: h.repo, out: h.out, range: "HEAD~1..HEAD", max: 1, say: () => {} });
+    const { tasks, rows } = mineSuite({ repo: h.repo, out: h.out, range: "HEAD~1..HEAD", max: 1, interface: "none", say: () => {} });
     expect(tasks).toMatchObject([{ id: `${four.slice(0, 7)}-four`, source: "spec" }]);
     expect(rows.map((r) => ("skipped" in r ? r.skipped : "taken"))).toEqual(["a merge commit", "taken"]);
     expect(readFileSync(join(h.out, "tasks", `${four.slice(0, 7)}-four.md`), "utf8")).toBe("# Spec: four\n\nA function four() that returns the number four.\n");
@@ -115,8 +130,14 @@ describe("jig bench mine", () => {
     expect(readdirSync(h.out)).toEqual([]);
     expect(cli("--out", h.out, "--split-holdout", "2").stderr.toString()).toContain("bad --split-holdout 2");
     const testCmd = "bun test --reporter=junit --reporter-outfile={out}/junit.xml {files}";
-    const one = cli("--out", h.out, "--split-holdout", "1", "--task-from", "message", "--test-cmd", testCmd);
+    expect(cli("--out", h.out, "--interface", "all").stderr.toString()).toContain("bad --interface all");
+    const one = cli("--out", h.out, "--split-holdout", "1", "--task-from", "message", "--interface", "none", "--test-cmd", testCmd);
     expect(one.exitCode).toBe(0);
+    const [mined] = readdirSync(join(h.out, "tasks"));
+    expect(readFileSync(join(h.out, "tasks", mined), "utf8")).not.toContain("## Interface");
+    const refreshed = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "bench", "mine", "--refresh-interface", join(h.out, "suite.yaml")], { env: process.env });
+    expect(refreshed.stdout.toString()).toContain(": two (src/two.ts)");
+    expect(readFileSync(join(h.out, "tasks", mined), "utf8")).toContain("## Interface");
     const suite = loadSuite(join(h.out, "suite.yaml"));
     expect(suite.tasks.map((t) => t.split)).toEqual(["holdout"]);
     expect(realpathSync(suite.project)).toBe(realpathSync(h.repo));

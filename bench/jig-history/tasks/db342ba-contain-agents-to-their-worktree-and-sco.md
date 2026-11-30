@@ -23,3 +23,30 @@ absolute path, and both writes were allowed:
 Shell commands can still write anywhere; a container runner will
 close that. Also: the mutant-specific assertion the agent added is gone,
 and the PRD logs each dogfooding run (section 16).
+
+## Interface
+
+The tests use these names. They are new, or their signature changed; the bodies are yours to write.
+
+```ts
+// src/permissions.ts
+export function decide(perms: Permissions, allowKinds: ToolKind[], kind: string, subject: string | undefined, cwd: string | string[]): Decision
+
+// src/plugins.ts
+export type Check = {
+  slot: string;
+  plugin: string;
+  role: "block" | "warn" | "shadow";
+  visibility: "agent" | "gate" | "hidden";
+  renderer: "raw" | "top_n" | "summary";
+  cmd: string[];
+  env: Record<string, string>;
+  output: Manifest["output"];
+  timeout_ms: number;
+  pluginDir: string;
+  pluginHash?: string;
+  params: Record<string, unknown>;
+  requires: Manifest["requires"];
+};
+export const pluginHash = (dir: string) =>
+```

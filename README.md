@@ -370,9 +370,11 @@ It writes `suite.yaml`, `tasks/<id>.md`, `hidden/<id>/` (the commit's versions o
 | `--test-cmd "..."` | `bun test --reporter=junit --reporter-outfile={out}/junit.xml {files}` | no shell; `{out}/junit.xml` is where the JUnit report must go, `{files}` the commit's test files |
 | `--task-from` | `auto` | `message`; `spec` (a file under `docs/specs/` the commit, or the merge that brought it in, adds or changes); `run` (the task of the jig run named in `jig: implement (<run>)`, from this machine's live log); `auto` takes run, else spec, else message |
 | `--split-holdout p`, `--seed n` | 0, 1 | a seeded share of the tasks gets `split: holdout` |
+| `--interface auto\|none` | `auto` | end each task text with the interface its tests use (below) |
 
 - **A commit is taken** when it has one parent, changes source and tests, has at most 600 changed lines (300 in tests), has a task text of at least 40 characters, and **validates**: on a snapshot of its parent the tests, laid over the project, fail; with the commit's other changes applied they pass (300 s per run).
 - **Task texts** lose diff lines and trailers; a spec also loses its `Status:` line and the "Where the build differs" part. An implementer may have edited other lines of a spec too, so read the tasks before you use them.
+- **The interface.** Hidden tests import names the task text may never give, and a test file that imports a missing name does not load. So a task text ends with an `## Interface` section: every name the tests import from the project that is new, or whose signature the commit changes, with its declaration from the commit (a function's header; a variable's annotation, else the first line of its value, which for a one-line arrow function includes its body; a type or interface up to 15 lines). TypeScript and JavaScript only. For an existing suite, `jig bench mine --refresh-interface <suite.yaml>` writes or replaces the section in every task that has a base, `hidden/<id>/` and `solutions/<id>.patch`; it changes the suite hash. Read the sections with the tasks.
 - **Python:** for example `--test-cmd "pytest --junitxml={out}/junit.xml {files}"`.
 - **Cost:** every candidate runs your tests twice, from your history, on this machine.
 

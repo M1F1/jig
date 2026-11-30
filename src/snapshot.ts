@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { JIG_HOME, git, linkWorkspace, sha } from "./util.ts";
 
 /** Edge: make the one-commit repo of `commit`'s tree in `dir`. */
-function build(project: string, commit: string, dir: string) {
+export function buildSnapshot(project: string, commit: string, dir: string) {
   const repo = join(dir, "repo");
   const tar = join(dir, "tree.tar");
   mkdirSync(repo);
@@ -28,7 +28,7 @@ export function snapshotOf(project: string, commit: string): string {
   const tmp = mkdtempSync(`${dest}.tmp-`);
   try {
     // renamed into place when complete; another process may have been faster
-    const repo = build(project, commit, tmp);
+    const repo = buildSnapshot(project, commit, tmp);
     try {
       renameSync(repo, dest);
     } catch (e) {
