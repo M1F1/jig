@@ -51,6 +51,13 @@ workflow:
     max_rounds: 3
     timeout_s: 1800
 experiments:
+  # what agents learn from earlier runs (docs/specs/lessons.md): one topology, three bindings
+  lessons:
+    repeats: 1
+    variants:
+      off: {}
+      tools: {workflow.implement.lessons: tools}
+      prompt: {workflow.implement.lessons: prompt}
   baseline:
     repeats: 1
     variants:

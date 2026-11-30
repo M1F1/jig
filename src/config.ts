@@ -140,6 +140,8 @@ export const Stage = z
     verdict: z.boolean().optional(), // the agent gives a verdict (review__verdict): pass or fail_review
     handoff: z.boolean().optional(), // the agent may leave the next stage a note (handoff__note)
     session: z.enum(["fresh", "resume"]).optional(), // later visits: a new session (default), or the previous one
+    // docs/specs/lessons.md: what the agent learns from earlier runs (default off). Part of fp, not of topo
+    lessons: z.enum(["off", "tools", "prompt"]).optional(),
     timeout_s: z.number().int().min(1).default(600),
     swarm: Swarm.optional(), // a fan-out node: see Swarm
     runner: Runner.optional(), // default: the factory's runner
@@ -147,6 +149,8 @@ export const Stage = z
   })
   .strict();
 export type Stage = z.infer<typeof Stage>;
+/** Pure: what a stage's `lessons` field turns on (docs/specs/lessons.md); nothing for `off` and without it. */
+export const lessonsMode = (st: Pick<Stage, "lessons">) => (st.lessons === "off" ? undefined : st.lessons);
 export const isSwarmStage = (st: Stage): st is Stage & { swarm: Swarm } => st.swarm !== undefined;
 
 export const Factory = z
@@ -329,7 +333,7 @@ function overlayProblems(slot: string, { params: { files, from_base: globs } }: 
 const slotProblems = (slot: string, ref: SlotRef) =>
   ref.plugin === JUDGE ? judgeSlotProblems(slot, ref) : ref.plugin === OVERLAY ? overlayProblems(slot, ref) : [];
 
-/** Pure: `verdict`, `handoff` and `session: resume` need an agent session of the stage's own. */
+/** Pure: `verdict`, `handoff`, `session: resume` and `lessons` need an agent session of the stage's own. */
 function connectProblems(id: string, st: Stage): string[] {
   const kind = st.swarm ? "swarm" : isHumanStage(st) ? "human" : isIdentityStage(st) ? "identity" : undefined;
   if (!kind) return [];
@@ -338,6 +342,8 @@ function connectProblems(id: string, st: Stage): string[] {
     // a swarm's agents may each leave a note; a person and an empty node call no tool
     ...(st.handoff && kind !== "swarm" ? [`stage ${id}: ${kind} stages cannot leave a handoff note`] : []),
     ...(st.session === "resume" && kind !== "identity" ? [`stage ${id}: ${kind} stages cannot resume a session`] : []),
+    // a swarm's agents each get them; a person and an empty node have no prompt and no tools
+    ...(lessonsMode(st) && kind !== "swarm" ? [`stage ${id}: ${kind} stages cannot get lessons`] : []),
   ];
 }
 

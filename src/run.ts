@@ -5,10 +5,13 @@
 //
 // Style: decisions are pure functions of data (permission, gate verdict, turn summary);
 // IO (agent, git, telemetry) stays at the edges.
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
+import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, lessonsMode, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
 import { runJudge } from "./judge-run.ts";
+import { type PoolContext, type PoolEntry, lessonsSection } from "./lessons.ts";
+import { committedAt, lessonPool, saveDiff } from "./lessons-run.ts";
 import { type FileChange, type FileDiff, type Live, type LiveEvent, type SessionStart, createLive, lineCounts, liveFile } from "./live.ts";
 import { type Verdict, handoffText, noteBytes, resumePrompt, sections } from "./review.ts";
 import type { RpcHandlers } from "./rpc.ts";
@@ -126,12 +129,15 @@ const visitOf = (e: { run: string; stage?: string; visit?: number; agent?: numbe
 
 /**
  * Earlier first-turn starting context sizes for the same fingerprint, stage and harness. A resumed
- * visit starts with what its session already holds, so it says nothing about the config.
+ * visit starts with what its session already holds, and one shown lessons with what earlier runs
+ * happened to teach, so neither says anything about the config.
  */
 export const contextHistory = (ev: TelemetryEvent[], key: { fp: string; stage: string; harness: string }, exceptRun: string) => {
-  const resumed = new Set(ev.flatMap((e) => (e.span === "stage.start" && e.session === "resumed" ? [visitOf(e)] : [])));
+  const apart = new Set(
+    ev.flatMap((e) => ((e.span === "stage.start" && e.session === "resumed") || (e.span === "lessons" && e.shown > 0) ? [visitOf(e)] : [])),
+  );
   return ev.flatMap((e) =>
-    e.span === "turn" && e.round === 1 && e.run !== exceptRun && e.fp === key.fp && e.stage === key.stage && e.harness === key.harness && e.context_start !== undefined && !resumed.has(visitOf(e))
+    e.span === "turn" && e.round === 1 && e.run !== exceptRun && e.fp === key.fp && e.stage === key.stage && e.harness === key.harness && e.context_start !== undefined && !apart.has(visitOf(e))
       ? [e.context_start]
       : [],
   );
@@ -244,6 +250,7 @@ type StageInput = {
   start: string; // the commit the run started from (`base` is this stage's): `{base}` in checks
   handoff?: string; // from the previous stage, added to the first prompt
   kept: Map<string, Kept>; // the run's open sessions, by stage id
+  pool: PoolEntry[]; // the earlier runs stages with `lessons` learn from, chosen when the run started
   /** A swarm agent: telemetry names the swarm stage with an index and role; the live view uses `id` (swarm/subtask). */
   agent?: { swarm: string; index: number; role: string; name: string; notes: string[]; control: (c: Controller | undefined) => void; team?: ProxyTeam };
 };
@@ -288,6 +295,18 @@ export function fileChanges(repo: string, from: string, to: string, renames = tr
     const path = raw.includes(" => ") ? raw.replace(/\{[^}]* => ([^}]*)\}/, "$1").replace(/^.* => /, "").replace("//", "/") : raw;
     return { path, status: status.get(path) ?? "M", added: a === "-" ? 0 : Number(a), deleted: d === "-" ? 0 : Number(d) };
   });
+}
+
+/**
+ * Edge: the tree of the worktree as it is now, made with an index of its own, so that the agent's
+ * index stays untouched. Nothing when git cannot (the turn's changes are then not recorded).
+ */
+function treeOf(wt: string, index: string, linked: string[]): string | undefined {
+  const run = (args: string[]) => spawnSync("git", args, { cwd: wt, env: { ...process.env, GIT_INDEX_FILE: index }, encoding: "utf8" });
+  const done = [["read-tree", "HEAD"], addArgs(linked)].every((args) => run(args).status === 0);
+  const tree = done ? run(["write-tree"]) : undefined;
+  rmSync(index, { force: true });
+  return tree?.status === 0 ? tree.stdout.trim() : undefined;
 }
 
 /** Where a stage's checks run. */
@@ -396,6 +415,10 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const files = stageFiles(stageDir);
   [files.verdict, files.note].forEach((f) => rmSync(f, { force: true }));
   if (stage.session === "resume") writeFileSync(files.visit, String(p.visit));
+  const mode = lessonsMode(stage);
+  if (mode) writeFileSync(files.lessons, JSON.stringify(p.pool));
+  // a resumed session has been shown them
+  const lessons = mode === "prompt" && !resumed ? lessonsSection(p.task, p.pool) : { text: undefined, shown: [] };
 
   const dirs = binDirs(wt, p.project, JIG_ROOT);
   const own = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
@@ -452,6 +475,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     announced = true;
     sink.emit(ctx, { span: "stage.start", billing: billingFor(l.cfg, stage), session: how, ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
     live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, billing: billingFor(l.cfg, stage), session: how, ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
+    if (mode) live.emit({ e: "lessons", ...at, mode, pool: p.pool.length, shown: lessons.shown });
     if (heldPrompt) live.emit(heldPrompt);
   };
   if (!resumed) announce();
@@ -539,6 +563,8 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     const start = log.length;
     const tt = Date.now();
     if (stage.verdict) rmSync(files.verdict, { force: true }); // only the last round's verdict counts
+    const index = join(stageDir, "round.index");
+    const before = treeOf(wt, index, linked);
     turnActive = true;
     const r = await s.conn
       .request("session/prompt", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, stage.timeout_s * 1000)
@@ -553,6 +579,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     const reply = events.flatMap((e) => (e.t === "reply" ? [e.text] : [])).join("");
     const stop = s.adapter.replyStatus?.(reply) ?? r.stop;
     const t = summarizeTurn(events);
+    const after = treeOf(wt, index, linked);
     if (round === 1) contextStart = t.start;
     sink.emit(ctx, {
       span: "turn", round, ms: Date.now() - tt, stop_reason: stop, tool_calls_by_kind: t.kinds, tool_calls_final: t.final, permissions: t.permissions,
@@ -564,6 +591,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
       e: "turn", ...at, round, ms: Date.now() - tt, stop,
       ...num("tokens_in", r.usage.inputTokens), ...num("tokens_out", r.usage.outputTokens), ...num("tokens_total", r.usage.totalTokens),
       ...num("tokens_cached", r.usage.cachedReadTokens), ...num("context_used", t.used), ...num("context_size", t.size), ...(typeof t.cost === "number" ? { cost: t.cost / 1e6 } : {}), // live: USD; telemetry: micro-USD
+      ...(before && after ? { changes: fileChanges(wt, before, after) } : {}),
     });
     return { stop, tokens: r.usage.totalTokens ?? 0 };
   };
@@ -609,7 +637,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   // a resumed session has the stage's rules and the task: it is told only what is new
   const first = resumed
     ? resumePrompt({ changed: git(wt, ["-c", "core.quotePath=false", "diff", "--name-only", resumed.head, p.base]).split("\n").filter(Boolean), handoff: p.handoff, notes })
-    : `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
+    : `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${lessons.text ? `\n\n${lessons.text}` : ""}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
   const g = await rounds(1, first, "task", false, 0, 0).finally(() => {
     setControl(undefined);
     if (!p.agent) human.notes.push(...queued.splice(0)); // a late note goes to the next stage
@@ -640,6 +668,10 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   // what the agent left for the next stage: content for the live log, numbers for telemetry
   const note = stage.handoff && !skipChecks ? readJson<{ text: string }>(files.note)?.text : undefined;
   const verdict = stage.verdict && !skipChecks ? readJson<Verdict>(files.verdict) : undefined;
+  if (mode) {
+    const calls = ev.filter((e) => e.span === "tool" && e.server === "history" && e.run === ctx.run && e.stage === ctx.stage && (e.visit ?? 1) === p.visit && e.agent === ctx.agent);
+    sink.emit(ctx, { span: "lessons", mode, pool: p.pool.length, shown: lessons.shown.length, history_calls: calls.length });
+  }
   if (note !== undefined) {
     sink.emit(ctx, { span: "handoff", bytes: noteBytes(note) });
     live.emit({ e: "handoff", ...at, text: note });
@@ -650,7 +682,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   }
   const status = g.status === "stopped" ? "stopped" : finalStatus(g.status, hidden, stage.require, usedTools, stage.verdict ? (verdict ?? null) : undefined);
   const guard = l.cfg.context_guard;
-  const context = guard.enabled && !resumed
+  const context = guard.enabled && !resumed && !lessons.shown.length
     ? contextVerdict(contextHistory(ev, { fp: ctx.fp, stage: ctx.stage!, harness }, ctx.run), contextStart, guard.tolerance, guard.min_samples)
     : "unknown";
   const next = p.agent || isHarnessFailure(status) || status === "stopped" ? "end" : nextStage(l.cfg, id, status);
@@ -857,7 +889,18 @@ export type RunInput = {
   policy?: RunPolicy | null;
   /** A benchmark's run: the policy is recorded and refuses nothing. */
   benchmark?: boolean;
+  /** `project` is a snapshot: the repo and the commit it was made from. */
+  origin?: { project: string; commit: string };
+  /** The benchmark the run belongs to, as the lesson pool needs it: its id, start and the suite's holdout tasks. */
+  bench?: PoolContext["bench"];
 };
+
+/** Edge: the lesson pool of a run; empty, and nothing read, when no stage of the factory asks for lessons. */
+function poolFor(p: RunInput, run: { run: string; taskId: string; task: string }, project: string): PoolEntry[] {
+  if (!Object.values(p.l.cfg.workflow).some(lessonsMode)) return [];
+  const before = p.origin ? committedAt(p.origin.project, p.origin.commit) : undefined;
+  return lessonPool(join(JIG_HOME, "runs"), run, { project: realpathSync(project), ...(before === undefined ? {} : { before }), ...(p.bench ? { bench: p.bench } : {}) });
+}
 
 export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const project = git(resolve(p.project), ["rev-parse", "--show-toplevel"]);
@@ -872,6 +915,9 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const topo = topology(p.l.cfg);
   const ctx: Ctx = { run, variant: p.l.variant.replace("/", "."), fp, topo, task: p.taskId ?? `t-${sha(p.task).slice(0, 8)}` };
   const sink = createSink(TELEMETRY, "kernel");
+  const origin = p.origin ? realpathSync(p.origin.project) : undefined;
+  // chosen once, at the start: every stage sees the same pool
+  const lessonRuns = poolFor(p, { run, taskId: ctx.task, task: p.task }, origin ?? project);
   const say = (s: string) => p.quiet || process.stdout.write(s);
   const t0 = Date.now();
   const cfg = p.l.cfg;
@@ -908,7 +954,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const env = captureEnv(cfg, plugins, binDirs(project, JIG_ROOT));
   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env), ...policy?.telemetry });
-  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, ...policy?.live });
+  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit
@@ -925,7 +971,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
     }
     say(`  ${visitName(id, visit)} (${stage.harness}) ... `);
     try {
-      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff, kept });
+      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff, kept, pool: lessonRuns });
       say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}\n`);
       return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r], r.handoff);
     } catch (e) {
@@ -942,7 +988,9 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const tokens = walk.results.reduce((a, r) => a + r.tokens, 0);
   sink.emit(ctx, { span: "run.end", status, ms, tokens_total: tokens, stages_run: walk.results.length, ...(human.total ? { interventions: human.total } : {}) });
   const branch = walk.results.filter((r) => r.branch).at(-1)?.branch;
-  const changes = fileChanges(project, head, walk.results.at(-1)?.sha ?? head, false);
+  const last = walk.results.at(-1)?.sha ?? head;
+  const changes = fileChanges(project, head, last, false);
+  saveDiff(runDir, project, head, last); // before run.end: a run that can be in a pool has its diff
   live.emit({ e: "run.end", run, status, ms, tokens, ...(branch ? { branch } : {}), changes });
   live.close();
   const result = { run, status, fp, topo, stages: walk.results, ms };

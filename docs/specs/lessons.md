@@ -1,6 +1,23 @@
 # Spec: agents learn from earlier runs (`lessons`)
 
-Status: draft. It builds on `docs/specs/topologies.md`, `docs/specs/eval-hygiene.md` and `docs/specs/mine.md`.
+Status: implemented. It builds on `docs/specs/topologies.md`, `docs/specs/eval-hygiene.md` and `docs/specs/mine.md`. The experiment in `bench/` has not been run.
+
+Where the build differs from the text below, or settles what it leaves open:
+- **Code:** the rules, the lesson, similarity, rendering and the tools' answers are in `src/lessons.ts` (pure); reading the runs is in `src/lessons-run.ts`.
+- **Additive records,** besides `origin`: `run.start` gets `bench` (the benchmark's id), `turn` gets `changes` (the files that turn changed, from the worktree, so shell edits count), the benchmark's state gets `started`, and a run writes its final diff to `diff.patch` next to its live log.
+- **Older runs** have no `turn.changes`, so their lessons name no files after a failure. Their diff is read from their repo (down to the first commit the run did not make), if it is still there. Snapshot runs from before this change have no `origin`, so they are in no pool.
+- **When the pool is chosen:** once, as the run starts. The pool (lessons and cut diffs) is written into each stage's directory, so the proxy reads nothing else, also in a container.
+- **Rule 3** also excludes a run that started in the base commit's second or later. It trusts the committer date: after a rebase that gives the base a later date, the run that wrote the task's commit can pass it. It applies to snapshots only: a suite without `snapshot` has only rules 1, 2, 4 and 5.
+- **Rule 4:** a holdout task is matched by its id or its text. A run that had not ended when the benchmark started is left out too, or it would join the pool between two cells. A benchmark from before `started` has an empty pool.
+- **The status of a lesson** is the last visible block gate or review that failed and did not pass later; else `did not pass: <status>` for `stopped`, harness failures, `error`, `fail_require`, `fail_human`, `fail_agent` and `fail_merge`; else `passed`. So a run that only a hidden check or a judge failed reads as passed.
+- **Also left out of a lesson:** shadow checks (their feedback never reaches an agent). Gate failures are those with status `fail`.
+- **Similarity:** both overlaps are Jaccard. A path in a task text needs a `/`. The three most similar runs are shown even when their score is 0.
+- **Search** matches whole words of the task text and parts of changed paths; runs with more matched words come first, then newer ones. A `limit` above 20 is refused.
+- **The prompt section** follows the task (before the handoff and a person's notes). Each task is cut to 20 lines there (`history__run` has all of it), and the 12 KB are shared, so a long lesson does not push the others out. An empty pool adds no section.
+- **Visits:** every new session's first prompt gets the section; a resumed visit does not (its `lessons` event shows no runs). Swarm agents get what their swarm stage says, chosen by the run's task. `jig check` refuses `lessons` on human and identity stages.
+- **Context guard:** a visit that was shown runs gets no verdict and is no sample, as its starting context depends on the pool.
+- **Telemetry** has one `lessons` span per visit: `mode`, `pool`, `shown`, `history_calls`.
+- **Metrics:** `lessons_pool` is the pool's size, `lessons_shown` the distinct runs shown in the run, `history_calls` every `history__*` call, refused ones too. All are 0 with lessons off.
 
 ## Why
 

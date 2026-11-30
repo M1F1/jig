@@ -8,6 +8,7 @@ import { holdoutIds, interfaceNames, renderInterface, taskId } from "../../src/m
 import { resolveFactory, topology } from "../../src/config.ts";
 import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
 import { finalStatus, fingerprint } from "../../src/run.ts";
+import { poolFilter } from "../../src/lessons.ts";
 import { type LiveEvent, parseInput } from "../../src/live.ts";
 import { bootstrap, mean } from "../../src/numbers.ts";
 import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/objective.ts";
@@ -82,6 +83,34 @@ describe("the status rule", () => {
   test("with one, only an approval after passing gates can pass", () => {
     const verdict = fc.option(fc.record({ approve: fc.boolean() }), { nil: null });
     fc.assert(fc.property(status, hidden, verdict, (s, h, v) => finalStatus(s, h as never, [], new Set(), v) !== "pass" || (s === "pass" && v?.approve === true)));
+  });
+});
+
+describe("the lesson pool", () => {
+  // small sets of values, so that the rules meet often
+  const id = fc.constantFrom("t1", "t2", "t3");
+  const text = fc.constantFrom("one", "two", "three");
+  const time = fc.integer({ min: 0, max: 20 });
+  const run = fc.record({ run: fc.constantFrom("r1", "r2"), taskId: id, task: text });
+  const candidate = fc.record(
+    { run: fc.constantFrom("r1", "r2", "r3"), taskId: id, task: text, project: fc.constantFrom("/p", "/q"), bench: fc.constantFrom("b1", "b2"), started: time, ended: time },
+    { requiredKeys: ["run", "taskId", "task", "project", "started"] },
+  );
+  const context = fc.record(
+    { project: fc.constant("/p"), before: time, bench: fc.record({ id: fc.constantFrom("b1", "b2"), started: time, holdout: fc.array(fc.record({ id, text }), { maxLength: 2 }) }) },
+    { requiredKeys: ["project"] },
+  );
+
+  test("nothing that passes has the run's task, started after a snapshot's base date, or belongs to a holdout task", () => {
+    fc.assert(
+      fc.property(run, fc.array(candidate, { maxLength: 8 }), context, (r, pool, c) =>
+        pool.filter((x) => poolFilter(r, x, c)).every((x) =>
+          x.taskId !== r.taskId && x.task !== r.task && x.run !== r.run &&
+          (c.before === undefined || x.started < c.before) &&
+          !(c.bench?.holdout ?? []).some((t) => t.id === x.taskId || t.text === x.task) &&
+          (!c.bench || (x.bench !== c.bench.id && x.started < c.bench.started)),
+        )),
+    );
   });
 });
 

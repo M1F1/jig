@@ -124,13 +124,13 @@ async function checkVariants(factory: string, variants: string[], project: strin
 const commitOf = (project: string, ref: string) => git(project, ["rev-parse", "--verify", `${ref}^{commit}`]);
 
 /** Edge: where a cell runs: the project at the task's commit, or a fresh snapshot of that commit. */
-function placeOf(s: BenchState, project: string, task: string, link: string[]): { project: string; base: string } {
+function placeOf(s: BenchState, project: string, task: string, link: string[]): { project: string; base: string; origin?: { project: string; commit: string } } {
   const base = s.bases?.[task] ?? s.base;
   if (!s.snapshot) return { project, base };
   const repos = join(JIG_HOME, "bench", s.id, "repos");
   mkdirSync(repos, { recursive: true });
   // the run's branches and worktrees live in this repo, so it stays
-  return { project: snapshotRepo(project, base, join(mkdtempSync(join(repos, "run-")), "repo"), link), base: "HEAD" };
+  return { project: snapshotRepo(project, base, join(mkdtempSync(join(repos, "run-")), "repo"), link), base: "HEAD", origin: { project, commit: base } };
 }
 
 /** Edge: run the cells that are not done, saving the state after every run. */
@@ -163,7 +163,10 @@ async function runCells(initial: BenchState, suite: Suite, o: Options): Promise<
     say(`\n[${index + 1}/${s.cells.length}] ${cell.task} × ${cell.variant} (repeat ${cell.repeat})`);
     const at = placeOf(s, suite.project, cell.task, l.cfg.workspace.link);
     // a benchmark gathers evidence: a policy is recorded with its runs and refuses none of them
-    const r = await runWorkflow({ l, ...at, task: suite.tasks.find((t) => t.id === cell.task)!.text, taskId: cell.task, benchmark: true });
+    // the lesson pool leaves out holdout tasks and everything from the start on; a benchmark without a
+    // start time (an older one) learns from nothing
+    const bench = { id: s.id, started: s.started ?? 0, holdout: suite.tasks.filter((t) => t.split === "holdout").map(({ id, text }) => ({ id, text })) };
+    const r = await runWorkflow({ l, ...at, task: suite.tasks.find((t) => t.id === cell.task)!.text, taskId: cell.task, benchmark: true, bench });
     say(`${r.status}  run=${r.run}`);
     // "error": jig could not run a stage (the harness did not start, ...): it says nothing about the variant either
     const harnessFailure = isHarnessFailure(r.status) || r.status === "error";
@@ -190,6 +193,7 @@ export async function startBench(p: BenchInput & Options): Promise<BenchOutcome>
     base,
     bases,
     ...(b.suite.snapshot ? { snapshot: true } : {}),
+    started: Date.now(),
     seed: p.seed,
     repeats: b.repeats,
     tasks: b.tasks,

@@ -51,6 +51,8 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       session: z.enum(["fresh", "resumed", "fresh_fallback"]).optional(), // agent stages: whether the visit continued a session
     })
     .strict(),
+  // a visit with lessons: how many runs the pool held, how many its prompt showed, and the history__* calls
+  z.object({ ...base, span: z.literal("lessons"), mode: z.enum(["tools", "prompt"]), pool: N, shown: N, history_calls: N }).strict(),
   // a review's verdict and a handoff note: whether it approved and how much was said, never what
   z.object({ ...base, span: z.literal("verdict"), approve: z.boolean(), comments: N }).strict(),
   z.object({ ...base, span: z.literal("handoff"), bytes: N }).strict(),

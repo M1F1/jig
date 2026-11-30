@@ -12,7 +12,8 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SCORE_RETRIES, SCORE_TOOL, scoreSchema, validateScores } from "./judge.ts";
-import { LIVE_VERSION, type MessageKind, readLiveFile } from "./live.ts";
+import { HISTORY_TOOLS, type PoolEntry, answerHistory } from "./lessons.ts";
+import { LIVE_VERSION,type MessageKind, readLiveFile } from "./live.ts";
 import { type Check, render, runCheck } from "./plugins.ts";
 import { type Rpc, type RpcMessage, lineReader, parseMessage, spawnRpc } from "./rpc.ts";
 import { NOTE_TOOL, VERDICT_TOOL, noteSchema, validateNote, validateVerdict, verdictSchema } from "./review.ts";
@@ -37,6 +38,7 @@ export type ProxyConfig = {
   verdict?: string; // a stage with `verdict`: exposes review__verdict, which writes the last valid call here
   note?: string; // a stage with `handoff`: exposes handoff__note, which writes the last note here
   visitFile?: string; // a session that may serve several visits: the kernel writes the current one's number here
+  history?: string; // a stage with `lessons`: exposes the history__* tools over the pool in this file
 };
 
 /** The team__* tools: arguments are checked in the call, so a harness that ignores the schema gets an error, not a crash. */
@@ -56,7 +58,7 @@ export const argsSummary = (args: unknown) => {
 };
 
 type Tool = { name: string; description?: string; inputSchema: unknown };
-type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check } | { kind: "team"; tool: string } | { kind: "judge" } | { kind: "review" } | { kind: "note" };
+type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check } | { kind: "team"; tool: string } | { kind: "judge" } | { kind: "review" } | { kind: "note" } | { kind: "history"; tool: string };
 type UpstreamReport = { server: string; ok: boolean; missing: string[]; error?: string };
 type Composed = { tools: Tool[]; routes: [string, Route][]; report: UpstreamReport; event: EventBody; rpc?: Rpc };
 
@@ -175,8 +177,9 @@ export function startProxy(cfg: ProxyConfig) {
     const note: Tool[] = cfg.note
       ? [{ name: NOTE_TOOL, description: "Leave a note for the next stage (it is not a file and is not committed). The last call counts.", inputSchema: noteSchema }]
       : [];
+    const history: Tool[] = cfg.history ? HISTORY_TOOLS : [];
     return {
-      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team, ...judge, ...review, ...note],
+      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team, ...judge, ...review, ...note, ...history],
       routes: new Map<string, Route>([
         ...checks.map(([, r]) => r),
         ...ups.flatMap((u) => u.routes),
@@ -184,6 +187,7 @@ export function startProxy(cfg: ProxyConfig) {
         ...judge.map((t): [string, Route] => [t.name, { kind: "judge" }]),
         ...review.map((t): [string, Route] => [t.name, { kind: "review" }]),
         ...note.map((t): [string, Route] => [t.name, { kind: "note" }]),
+        ...history.map((t): [string, Route] => [t.name, { kind: "history", tool: t.name.slice("history__".length) }]),
       ]),
       rpcs: ups.flatMap((u) => (u.rpc ? [u.rpc] : [])),
     };
@@ -346,6 +350,15 @@ export function startProxy(cfg: ProxyConfig) {
     return keep("handoff", "note", cfg.note!, r.text === undefined ? undefined : { text: r.text }, r.problems, "note recorded for the next stage");
   };
 
+  // ----- history: the kernel chose the pool; this only serves what its file holds -----
+  const callHistory = (tool: string, args: unknown) => {
+    const t0 = Date.now();
+    const pool = existsSync(cfg.history!) ? (JSON.parse(readFileSync(cfg.history!, "utf8")) as PoolEntry[]) : [];
+    const r = answerHistory(pool, tool, args);
+    record({ span: "tool", server: "history", tool, status: r.ok ? "ok" : "tool_error", ms: Date.now() - t0, bytes: r.text.length }, { args: argsSummary(args) });
+    return textResult(r.text, !r.ok);
+  };
+
   const callTool = async (name: string, args: unknown) => {
     const { server, tool } = splitName(name);
     const route = (await composed)?.routes.get(name);
@@ -363,6 +376,7 @@ export function startProxy(cfg: ProxyConfig) {
     if (route.kind === "judge") return callScore(args);
     if (route.kind === "review") return callVerdict(args);
     if (route.kind === "note") return callNote(args);
+    if (route.kind === "history") return callHistory(route.tool, args);
     return route.kind === "check" ? callCheck(route.check, server, tool) : callUpstream(route, args, server, tool);
   };
 

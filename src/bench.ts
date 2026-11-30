@@ -213,6 +213,7 @@ export type BenchState = {
   base: string; // the suite's base commit, resolved when the benchmark started
   bases?: Record<string, string>; // the commit each task's runs start from (absent in older benchmarks: `base`)
   snapshot?: boolean; // the runs are on snapshots of those commits
+  started?: number; // when it started, in ms: its lesson pool is frozen then (absent in older benchmarks)
   seed: number;
   repeats: number;
   tasks: string[]; // in suite order

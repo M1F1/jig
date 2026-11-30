@@ -13,6 +13,7 @@ export const BUILT_IN_METRICS = [
   "escaped", "recovery_ms", "recovery_rounds", "defects", "first_try",
   "protected_changed", "protected_deleted_lines", "protected_broken", "checked_last", "denied", "edits", "reverted_edits",
   "review_rejections", "review_comments", "resumed_visits",
+  "lessons_pool", "lessons_shown", "history_calls",
 ] as const;
 
 export const DEFAULT_TEST_COMMANDS = ["bun test", "tsc", "pytest", "npm test"];
@@ -225,6 +226,7 @@ export function runRecord(events: LiveEvent[], t: Trajectory = {}): RunRecord | 
       first_try: pass && !failedGate ? 1 : 0,
       ...trajectory(events, t),
       ...reviewMetrics(events),
+      ...lessonMetrics(events),
     },
   };
 }
@@ -240,6 +242,18 @@ export const reviewMetrics = (events: LiveEvent[]): Metrics => ({
   review_comments: total(verdictsOf(events).map((v) => v.comments.length)),
   resumed_visits: events.filter((e) => e.e === "stage.start" && e.session === "resumed").length,
 });
+
+// ---------- lessons ----------
+
+/** Pure: what the run's agents had of earlier runs (docs/specs/lessons.md): all 0 with lessons off. */
+export function lessonMetrics(events: LiveEvent[]): Metrics {
+  const visits = events.filter((e): e is Extract<LiveEvent, { e: "lessons" }> => e.e === "lessons");
+  return {
+    lessons_pool: Math.max(0, ...visits.map((v) => v.pool)),
+    lessons_shown: new Set(visits.flatMap((v) => v.shown)).size,
+    history_calls: events.filter((e) => e.e === "tool" && e.server === "history").length,
+  };
+}
 
 // ---------- delivery ----------
 

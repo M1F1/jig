@@ -26,10 +26,11 @@ export const LIVE_VERSION = 1;
 
 /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
 export type LiveEvent = { ts?: number; v?: number } & (
+  // origin: a run on a snapshot, the real path of the repo it came from. bench: the benchmark the run belongs to.
   // from `policy` on: a run under a company policy (docs/specs/recommend.md). `override` is a person's reason: local only
-  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string; policy?: string; zone?: string; kind?: string; recommended?: { factory: string; variant: string }; followed?: boolean; override?: string }
+  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string; origin?: string; bench?: string; policy?: string; zone?: string; kind?: string; recommended?: { factory: string; variant: string }; followed?: boolean; override?: string }
   | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string; session?: SessionStart } // session: agent stages only; billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
-  | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
+  | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number; changes?: FileChange[] } // changes: the files this turn changed in the worktree
   // written by the jig MCP proxy (another process): every call the agent made through it
   | { e: "tool"; src: "proxy"; stage: string; visit: number; server: string; tool: string; status: string; ms: number; bytes: number; findings?: number; calls: number; budget?: number; args?: string; summary?: string }
   // written by the jig MCP proxy: a message between the agents of a swarm (`stage` is the sender). The text is content: local only
@@ -45,7 +46,9 @@ export type LiveEvent = { ts?: number; v?: number } & (
   // a review stage's verdict, and the note a stage leaves the next one. The texts are content: local only
   | { e: "verdict"; stage: string; visit: number; approve: boolean; summary?: string; comments: ReviewComment[] }
   | { e: "handoff"; stage: string; visit: number; text: string }
-  | { e: "permission"; stage: string; visit: number; key: string; allow: boolean; subject?: string }
+  // a stage visit with lessons on (docs/specs/lessons.md): the pool's size and the runs shown in the prompt
+  | { e: "lessons"; stage: string; visit: number; mode: "tools" | "prompt"; pool: number; shown: string[] }
+  | { e: "permission";stage: string; visit: number; key: string; allow: boolean; subject?: string }
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
   | { e: "answer"; stage: string; approve: boolean; text?: string }

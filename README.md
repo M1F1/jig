@@ -133,6 +133,21 @@ workflow:
 
 The metrics `review_rejections`, `review_comments` and `resumed_visits` count what happened, and the report's delivery section has `approved at first review`. Telemetry gets only whether a verdict approved, the number of comments and a note's length in bytes. `bench/jig-history` has an experiment, `topology`, that compares one stage with this flow, fresh and resumed.
 
+## Lessons from earlier runs
+
+A stage may learn from the earlier runs of its project on this machine: `lessons: off | tools | prompt` (default `off`). It changes the fingerprint, not the topology id: whether it helps is a question for an experiment (`bench/jig-history`, experiment `lessons`).
+
+| value | what the agent gets |
+|---|---|
+| `tools` | `history__search({query, limit?})` (at most 20 results, default 5), `history__run({run})` (one run's lesson) and `history__diff({run})` (its final diff, cut at 50 KB) |
+| `prompt` | the tools, and in the stage's first prompt `## Lessons from earlier runs`: the 3 most similar runs (shared words of the task, and paths), cut at 12 KB |
+
+A **lesson** holds what the agents of that run could see: its task, how it ended, visible gate failures with their feedback and the files changed next, review verdicts, a person's messages, handoff notes and the files it changed. Hidden checks and judges never appear.
+
+A past run can hold the answer, so the **pool** leaves out: the run itself; runs of the same task id or text; runs without an end; on a snapshot, runs that started after the base commit was made (the run that wrote a mined commit included); in a benchmark, runs of holdout tasks, of the benchmark itself, and any that had not ended when it started. A suite without `snapshot` has no date rule: mine its tasks with snapshots when you test lessons.
+
+Telemetry gets the mode, the pool's size, how many runs were shown and the number of `history__*` calls, never which runs or any text.
+
 ## Billing
 
 `billing: subscription | api` says how an agent is paid for. Set it on the factory (the default for every stage) or on one stage. The default is `subscription`: the agent uses the login you made in its own tool (for Claude Code, `CLAUDE_CODE_OAUTH_TOKEN` stays), and jig passes it no API key, even if your shell has `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the like. With `billing: api` the agent gets its own harness's keys (Claude Code: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`; Codex: `OPENAI_API_KEY`, `CODEX_API_KEY`; Antigravity: `GEMINI_API_KEY`, `GOOGLE_API_KEY`; OpenCode keeps its own auth) and you pay API prices. `jig check` prints `billing <mode>` per stage and fails if `api` is set and no key is in your environment. Billing changes the fingerprint, not the topology. The cost in `jig stats` is "at API prices": an estimate from the harness, not a bill.
@@ -284,6 +299,7 @@ Every run has a flat map of metrics, built on this machine from its live log.
 | `first_try` | 1 when the run passed with no failed gate in any round |
 | `review_rejections`, `review_comments` | visits that ended in `fail_review`; comments over all verdicts |
 | `resumed_visits` | visits that continued a session |
+| `lessons_pool`, `lessons_shown`, `history_calls` | earlier runs the agents could learn from; distinct ones shown in prompts; `history__*` calls (see [Lessons](#lessons-from-earlier-runs)) |
 | `<group>.<slot>.<name>` | a check's metric, from its last run, for example `verification.acceptance.tests_frac` |
 
 **Trajectory metrics** say how the run got to its result. An agent that edits the tests until they pass, skips running them, or keeps hitting permission walls is a worse process, even when the hidden check passes.
@@ -652,6 +668,7 @@ jig is also changed with jig: `factory/factory.yaml` runs an agent on this repo 
 - `~/.jig/telemetry.jsonl`: numbers and identifiers only (`JIG_HOME` changes the directory).
 - `~/.jig/runs/<run>/<stage>/wt`: the stage worktree, kept after the run, on branch `jig/<run>/<stage>`.
 - `~/.jig/runs/<run>/live.ndjson`: the live log the adapters read (agent text, tool calls, diffs, your messages), and `inbox.ndjson`, the commands. Both are local only and never go to telemetry or `jig push`.
+- `~/.jig/runs/<run>/diff.patch`: the run's final diff, local only. Stages with `lessons` read it, and the live logs of earlier runs.
 - `~/.jig/runs/<run>/factory.json`: the resolved config the run used (variant applied), with its `fp` and `topo`.
 - `~/.jig/runs/<run>/env.json`: the environment the run ran in. It has the OS and its release, the architecture, CPU and memory size, any container, the jig and Bun versions, and the versions of git, of the check binaries the config uses and of each harness. Telemetry gets only `os`, `arch`, `container`, `jig_version` and `env`, a hash of this record, so a comparison shows when its runs did not share an environment. Host name, user name, paths and environment variables are never recorded.
 - `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry. Neither does `permissions.log`, which `JIG_DEBUG=permissions` writes next to each stage.

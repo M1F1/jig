@@ -4,9 +4,10 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type Billing, type Factory, type Runner, Stage, parseHarness } from "./config.ts";
+import { type Billing, type Factory, type Runner, Stage, lessonsMode, parseHarness } from "./config.ts";
 import { type JudgeParams, SCORE_TOOL } from "./judge.ts";
-import { type ConfigOption, type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
+import { historyToolNames } from "./lessons.ts";
+import { type ConfigOption,type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
 import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
 import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
 import { NOTE_TOOL, VERDICT_TOOL } from "./review.ts";
@@ -49,13 +50,14 @@ export const envRefs = (ups: Upstream[]) =>
   ups.flatMap((u) => Object.values(u.env).filter((v) => v.startsWith("ref:env:")).map((v) => v.slice(8)));
 
 /** Tool names the proxy will expose for this stage. */
-export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"], stage?: Pick<Stage, "verdict" | "handoff">) => [
+export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"], stage?: Pick<Stage, "verdict" | "handoff" | "lessons">) => [
   ...checks.agentTools.map(checkToolName),
   ...upstreams.flatMap((u) => u.allow.map((t) => `${u.name}__${t}`)),
   ...(team ? teamToolNames() : []),
   ...(judge ? [SCORE_TOOL] : []),
   ...(stage?.verdict ? [VERDICT_TOOL] : []),
   ...(stage?.handoff ? [NOTE_TOOL] : []),
+  ...(stage && lessonsMode(stage) ? historyToolNames() : []),
 ];
 
 /** Pure: the files in a stage's directory through which the kernel and a session's proxy talk. */
@@ -63,6 +65,7 @@ export const stageFiles = (stageDir: string) => ({
   verdict: join(stageDir, "verdict.json"),
   note: join(stageDir, "note.json"),
   visit: join(stageDir, "visit"),
+  lessons: join(stageDir, "lessons.json"), // the pool the history__* tools serve
 });
 
 export type OpenedSession = {
@@ -173,6 +176,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     verdict: p.stage.verdict ? files.verdict : undefined,
     note: p.stage.handoff ? files.note : undefined,
     visitFile: p.stage.session === "resume" ? files.visit : undefined,
+    history: lessonsMode(p.stage) ? files.lessons : undefined,
     base: p.base,
   };
   const proxyPath = join(p.stageDir, "proxy.json");

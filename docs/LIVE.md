@@ -37,6 +37,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
 - Additive v1 change: the event `judge` (a sample of a judge check), and `gate` gained the optional `role` (`block`, `warn` or `shadow`). Readers must ignore them if they do not know them.
 - Additive v1 change: the events `verdict` and `handoff`, `stage.start` gained the optional `session`, and there is a new stage status, `fail_review`. Readers must ignore the events and the field if they do not know them.
 - Additive v1 change: `run.start` gained the optional `policy`, `zone`, `kind`, `recommended`, `followed` and `override`, for a run in a project with a company policy. Readers must ignore them if they do not know them.
+- Additive v1 change: the event `lessons`, `run.start` gained the optional `origin` and `bench`, and `turn` gained the optional `changes`. Readers must ignore the event and the fields if they do not know them.
 
 ## Events
 
@@ -50,16 +51,17 @@ Common fields:
 
 | `e` | fields | when |
 |---|---|---|
-| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project`, `policy?` (the hash of the project's policy), `zone?`, `kind?`, `recommended?` (`{factory, variant}`), `followed?` (the run's fingerprint is the recommended setup's; absent without a recommendation), `override?` (a person's reason for overriding an enforced requirement; content: local only) | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
+| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project`, `origin?` (a run on a snapshot: the real path of the repo it came from), `bench?` (the benchmark the run belongs to), `policy?` (the hash of the project's policy), `zone?`, `kind?`, `recommended?` (`{factory, variant}`), `followed?` (the run's fingerprint is the recommended setup's; absent without a recommendation), `override?` (a person's reason for overriding an enforced requirement; content: local only) | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
 | `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text), `billing?` (`subscription` or `api`), `session?` (agent stages: `fresh`, `resumed`, or `fresh_fallback` when the stage should have resumed its session and could not) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages. A resumed visit's line is written once its session has taken the prompt |
 | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
 | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
-| `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it) | an agent turn ended |
+| `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it), `changes?: [{path, status, added, deleted}]` (what the turn changed in the worktree) | an agent turn ended |
 | `tool` | `src: "proxy"`, `stage`, `visit`, `server`, `tool`, `status`, `ms`, `bytes`, `findings?`, `calls`, `budget?`, `args?`, `summary?` | the agent called a tool through jig's MCP proxy. `server: "check"` means a check exposed as a tool |
 | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
 | `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `role?`, `status`, `findings`, `text?` (the feedback, on failure), `metrics?` (name to number) | a check ran |
 | `judge` | `stage`, `visit`, `slot`, `sample` (from 1), `scores` (criterion to 1..5), `reasons` (criterion to text) | a sample of a judge check succeeded; it comes before the check's `gate` event. The reasons are content: local only, never telemetry |
 | `verdict` | `stage`, `visit`, `approve`, `summary?`, `comments: [{file?, line?, text}]` | a stage with `verdict` ended with a valid `review__verdict` call in its last round; it comes before `stage.end`. The texts are content: local only |
+| `lessons` | `stage`, `visit`, `mode` (`tools` or `prompt`), `pool` (how many earlier runs it can learn from), `shown` (the ids of the runs its prompt shows) | a visit of a stage with `lessons` started; it follows `stage.start` |
 | `handoff` | `stage`, `visit`, `text` | a stage with `handoff` ended and its agent had left a note (`handoff__note`); it comes before `stage.end`. The text is content: local only |
 | `permission` | `stage`, `visit`, `key`, `allow`, `subject?` (command or path) | the stage's rules decided a permission request |
 | `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer`, `from?` | a message reached the run: a person's, or with `from` a team message delivered from that agent (the `message` event is the one to count) |
