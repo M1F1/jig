@@ -1,6 +1,6 @@
 // The interface section of a mined task (docs/specs/mine-interface.md): pure work on file contents.
 import { describe, expect, test } from "bun:test";
-import { type Read, exportOf, importsOf, interfaceNames, mask, renderInterface, resolveModule, withInterface } from "../../src/mine.ts";
+import { type Read, arrowHead, exportOf, importsOf, interfaceNames, mask, renderInterface, resolveModule, withInterface } from "../../src/mine.ts";
 
 const repo = (files: Record<string, string>): Read => (path) => files[path];
 const shown = (source: string, name: string) => exportOf(repo({ "src/a.ts": source }), "src/a.ts", name)?.shown;
@@ -67,7 +67,13 @@ describe("signatures", () => {
     expect(shown("export let n: number;\nexport const other = 1;", "n")).toBe("export let n: number");
   });
   test("a const without one: the first line of its initializer, cut at 80 characters", () => {
-    expect(shown("export const two = () => 2; // two", "two")).toBe("export const two = () => 2");
+    expect(shown("export const n = 2; // two", "n")).toBe("export const n = 2");
+  });
+
+  test("an arrow function: its head up to the top-level =>, never its body", () => {
+    expect(shown("export const two = () => 2; // two", "two")).toBe("export const two = () => …");
+    expect(shown("export const f = (g: (x: number) => string, o: { a: 1 }): string => g(1);", "f")).toBe("export const f = (g: (x: number) => string, o: { a: 1 }): string => …");
+    expect(arrowHead("[1, 2].map((x) => x)")).toBe("[1, 2].map((x) => x)");
     expect(shown("export const keys = [\n  1,\n];", "keys")).toBe("export const keys = [");
     expect(shown("export const next =\n  other + 1;", "next")).toBe("export const next = other + 1");
     expect(shown(`export const long = "${"x".repeat(100)}";`, "long")).toBe(`export const long = "${"x".repeat(79)}`);

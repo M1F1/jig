@@ -389,13 +389,27 @@ function typeSignature(m: Masked, kind: string, start: number, after: number): F
   return { kind, text: oneLine(lines.join("\n")), shown: shown.join("\n"), body: false };
 }
 
-/** Pure: a variable's annotation, or without one the first line of its initializer. */
+/**
+ * Pure: an arrow function's head, up to its top-level `=>`, so the body is not shown (a one-line
+ * arrow function is its whole implementation); any other initializer as it is.
+ */
+export function arrowHead(line: string): string {
+  const at = [...line].reduce<{ depth: number; at?: number }>((acc, c, i) => {
+    if (acc.at !== undefined) return acc;
+    if ("([{".includes(c)) return { depth: acc.depth + 1 };
+    if (")]}".includes(c)) return { depth: acc.depth - 1 };
+    return acc.depth === 0 && c === "=" && line[i + 1] === ">" ? { ...acc, at: i } : acc;
+  }, { depth: 0 }).at;
+  return at === undefined ? line : `${line.slice(0, at + 2)} …`;
+}
+
+/** Pure: a variable's annotation, or without one the first line of its initializer (an arrow function's head only). */
 function variableSignature(m: Masked, head: string, after: number): Found {
   const next = scan(m.code, after, (i) => !/[\s!]/.test(m.code[i]));
   const typed = m.code[next] === ":";
   const from = typed ? next + 1 : next;
   const end = scan(m.code, from, (i) => (m.code[i] === "=" && m.code[i + 1] !== ">") || m.code[i] === ";" || endsLine(m.code, from, i));
-  const initializer = () => firstLine(m.bare.slice(end + 1).trimStart()).slice(0, MAX_INITIALIZER);
+  const initializer = () => arrowHead(firstLine(m.bare.slice(end + 1).trimStart())).slice(0, MAX_INITIALIZER);
   const text = typed ? `${head}: ${oneLine(m.bare.slice(from, end))}` : m.code[end] === "=" ? `${head} = ${initializer()}` : head;
   return { kind: "variable", text, shown: text, body: false };
 }

@@ -8,7 +8,7 @@ Where the build differs from the text below, or settles what it leaves open:
 - **Which names:** signatures are compared in full (a type beyond its 15 shown lines too), without comments, layout or a leading `export`. A name that is exported on both sides without a findable declaration is left out.
 - **Signatures:** comments are dropped. A value and a type of one name are both shown; of overloads, the ones without a body. A name exported under another one gets `// exported as <name>`. `export * from` is followed like other re-exports. Names are grouped under the module the test imports, also when the declaration is elsewhere, and sorted.
 - **Not found:** the scanner is not a parser. It does not find destructured exports or the second name of `const a = 1, b = 2`; those are listed as "declaration not found" even when unchanged.
-- **The first line of an initializer can show the body:** a one-line arrow function is its whole implementation (`billingFor` in `31d1a94-…`, cut at 80 characters). This follows the rule below; a person should read the sections.
+- **An arrow function's initializer is cut after its top-level `=>`** (`export const two = () => …`), fixed by hand after review: the first line of a one-line arrow function is its whole implementation (`billingFor` in `31d1a94-…` showed its body). Other initializers keep the first-line rule.
 - **No test code, by construction:** a line of the section that holds a line of a hidden file longer than 20 characters becomes `// …`. None did in `bench/jig-history`.
 - **The section jig replaces** is the one that starts with its heading and first sentence and runs to the end of the text. An author's own `## Interface` section stays.
 - **`--refresh-interface`** uses the task's `file`, and the task's or the suite's `base`; other tasks are reported as skipped. It builds its snapshot in a temporary directory, not in the snapshot cache. When a task fails (a patch that does not apply), no file is written. It takes no `<repo>` and no `--out`.
@@ -74,5 +74,5 @@ Run `jig bench mine --refresh-interface bench/jig-history/suite.yaml`, and commi
   - selection: new name in; same signature at base out; changed signature in;
   - rendering the section, and replacing an existing one.
 - **Property:** the section never contains a line of the hidden test files longer than 20 characters (it does not leak test code).
-- **Integration:** in the small repo of `test/integration/mine.test.ts`, the taken task's text ends with an interface that lists `two` with `export const two = () => 2` as its declaration. `--refresh-interface` on that suite is idempotent (run twice, same file).
+- **Integration:** in the small repo of `test/integration/mine.test.ts`, the taken task's text ends with an interface that lists `two` with `export const two = () => …` as its declaration. `--refresh-interface` on that suite is idempotent (run twice, same file).
 - Keep `bun run verify` green.

@@ -57,7 +57,7 @@ describe("jig bench mine", () => {
     expect(readdirSync(join(h.out, "solutions"))).toEqual([`${task}.patch`]);
     const text = readFileSync(join(h.out, "tasks", `${task}.md`), "utf8");
     expect(text).toStartWith("Add two(), the function that returns the number two\n\n## Interface\n");
-    expect(text).toEndWith("```ts\n// src/two.ts\nexport const two = () => 2\n```\n");
+    expect(text).toEndWith("```ts\n// src/two.ts\nexport const two = () => …\n```\n");
     const patch = readFileSync(join(h.out, "solutions", `${task}.patch`), "utf8");
     expect(patch).toContain("src/two.ts");
     expect(patch).toContain("two.test.ts"); // the whole commit, tests included

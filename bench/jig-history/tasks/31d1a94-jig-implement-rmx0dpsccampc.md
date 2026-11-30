@@ -9,7 +9,7 @@ The tests use these names. They are new, or their signature changed; the bodies 
 export function billingFindings(f: (item: string, ok: boolean, detail?: string) => Finding, billing: Billing, apiKeys: string[], host: Record<string, string | undefined>): Finding[]
 
 // src/config.ts
-export const billingFor = (cfg: { billing?: Billing }, stage: { billing?: Billing }): Billing => stage.bil
+export const billingFor = (cfg: { billing?: Billing }, stage: { billing?: Billing }): Billing => …
 
 // src/harness.ts
 export const ALL_API_KEYS: string[]

@@ -48,5 +48,5 @@ export type Check = {
   params: Record<string, unknown>;
   requires: Manifest["requires"];
 };
-export const pluginHash = (dir: string) =>
+export const pluginHash = (dir: string) => …
 ```
