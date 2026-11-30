@@ -89,7 +89,7 @@ experiments:
           allow_kinds: [read, search]
           permissions:
             execute:
-              allow: [bun test, bun run test:unit]
+              allow: [bun test, bun run test:unit, git log, git diff, git show, git status]
           gate: [tests.unit, verification.acceptance]
           next: {pass: end, fail_review: implement}
           max_visits: 2 # it reviews the second implementation too
