@@ -26,7 +26,8 @@ export const LIVE_VERSION = 1;
 
 /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
 export type LiveEvent = { ts?: number; v?: number } & (
-  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
+  // from `policy` on: a run under a company policy (docs/specs/recommend.md). `override` is a person's reason: local only
+  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string; policy?: string; zone?: string; kind?: string; recommended?: { factory: string; variant: string }; followed?: boolean; override?: string }
   | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string; session?: SessionStart } // session: agent stages only; billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
   // written by the jig MCP proxy (another process): every call the agent made through it

@@ -1,6 +1,22 @@
 # Spec: a company policy and evidence-based setup recommendations (`jig recommend`)
 
-Status: draft. It builds on `docs/specs/bench.md`, `docs/specs/objectives.md` and `docs/specs/topologies.md`.
+Status: implemented. It builds on `docs/specs/bench.md`, `docs/specs/objectives.md` and `docs/specs/topologies.md`.
+
+Where the build differs from the text below, or settles what it leaves open:
+- The rules are in `src/policy.ts`, the reading of the policy and the benchmarks in `src/policy-run.ts`. `fingerprint` moved to `src/fingerprint.ts` (`run.ts` still exports it).
+- **The example in section 1 does not validate as written.** Objectives follow `docs/specs/objectives.md`: the `default` zone's `min` goal needs `worst`, and `tiebreak` is a list of `{metric, goal}`, not of names. The README has a valid example.
+- A zone's defaults: the objective `max pass`, no `require`, `enforce: false`, `min_runs: 5`. A zone name has at most 64 characters. A fallback that is not last is rejected. The hash covers the parsed policy: formatting, comments and key order do not change it, the order of zones does.
+- `require` counts only stages the graph can reach from the start (a variant may declare stages it never enters). A slot bound to `identity` is lacking. A median cost nobody knows does not meet `max_cost_usd`. In `jig recommend` a setup without any evidence is listed as unproven, not as refused for its unknown cost; at `jig run`, in an enforced zone with `max_cost_usd`, it is refused.
+- A path token must contain `/` or `.` and be a tracked file or directory of the project. `--paths` replaces the paths of the task and the plan. A bug word counts before a refactoring word; "without a change of behaviour" is not checked.
+- Evidence leaves out harness failures and runs a person stepped into, and keeps holdout and polluted runs. A task's zone is read from the suite as it is now while its hash is unchanged (so `paths` and `zone` can be added to old suites), else from what the benchmark state recorded at its start (new field `zoning`). A task with neither paths nor a solution has no zone: its runs count only at the "everything" level. Evidence from every project on this machine is zoned under the current policy's globs.
+- Setups are pooled over whatever tasks they ran; the report notes when the ranked setups' evidence covers different tasks.
+- **A run's recommendation** is over every factory with evidence on this machine and the factory given to the run. `jig recommend --factories` narrows only its own table, so the two can differ. `jig run` has no `--factories` or `--plan`; the ready command passes a plan's paths as `--paths`.
+- `jig run --recommend` still takes a factory; without `--variant` it runs the recommended setup, which may be another factory's, and fails when there is none. `jig experiment --recommend` has no setup to choose: it prints the recommendation, and each variant is compared with it.
+- `jig run` takes `--zone`, `--kind` and `--paths` too. Requirements are judged in the profile's zone and also in the zone a path in the task text names, so hints cannot lift an enforced zone.
+- Enforcement covers `jig run`, `jig experiment` (all variants before any runs) and `jig acp` (which has no override). **`jig bench` records the policy and refuses nothing**: it makes the evidence. An unreadable policy stops a run, and only warns in a benchmark.
+- `followed` is absent when there was no recommendation. `overridden` and the reason are recorded only when something was enforced and lacking.
+- `jig report --by-zone` leaves out the runs of this machine's benchmarks, harness failures, steered and polluted runs. Runs without a recommendation are a third group, outside the followed share.
+- The new `run.start` telemetry fields need the same change in jig-telemetry, which shares the contract.
 
 ## Why
 

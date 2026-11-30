@@ -36,6 +36,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
 - Additive v1 change: `gate` gained the optional `metrics` (a map of name to number): what the check measured, from its `JIG_METRIC` lines and, with a JUnit report, `tests_total`, `tests_passed` and `tests_frac`. Absent when the check measured nothing.
 - Additive v1 change: the event `judge` (a sample of a judge check), and `gate` gained the optional `role` (`block`, `warn` or `shadow`). Readers must ignore them if they do not know them.
 - Additive v1 change: the events `verdict` and `handoff`, `stage.start` gained the optional `session`, and there is a new stage status, `fail_review`. Readers must ignore the events and the field if they do not know them.
+- Additive v1 change: `run.start` gained the optional `policy`, `zone`, `kind`, `recommended`, `followed` and `override`, for a run in a project with a company policy. Readers must ignore them if they do not know them.
 
 ## Events
 
@@ -49,7 +50,7 @@ Common fields:
 
 | `e` | fields | when |
 |---|---|---|
-| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project` | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
+| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project`, `policy?` (the hash of the project's policy), `zone?`, `kind?`, `recommended?` (`{factory, variant}`), `followed?` (the run's fingerprint is the recommended setup's; absent without a recommendation), `override?` (a person's reason for overriding an enforced requirement; content: local only) | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
 | `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text), `billing?` (`subscription` or `api`), `session?` (agent stages: `fresh`, `resumed`, or `fresh_fallback` when the stage should have resumed its session and could not) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages. A resumed visit's line is written once its session has taken the prompt |
 | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
 | `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |

@@ -13,6 +13,7 @@ import { bootstrap, mean } from "../../src/numbers.ts";
 import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/objective.ts";
 import { decide, globToRegex, segments } from "../../src/permissions.ts";
 import { junitFailures } from "../../src/plugins.ts";
+import { type Candidate, configLacks, parsePolicy, recommend } from "../../src/policy.ts";
 import { containerMounts, dockerArgs } from "../../src/runner.ts";
 import { statsOf, totals } from "../../src/stats.ts";
 import { parseSubtasks, pool, swarmStatus } from "../../src/swarm.ts";
@@ -22,6 +23,42 @@ import { canonical, satisfies } from "../../src/util.ts";
 const word = fc.stringMatching(/^[a-z][a-z0-9]{0,5}$/);
 const reversedKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(reversedKeys) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reversedKeys(x)])) : v;
+
+describe("recommendations under a policy", () => {
+  const evidence = fc.array(fc.record({ pass: fc.constantFrom(0, 1), cost_usd: fc.double({ min: 0, max: 10, noNaN: true }) }), { maxLength: 6 });
+  const setups = fc.array(fc.record({ gated: fc.boolean(), verdict: fc.boolean(), human: fc.boolean(), runs: evidence }), { maxLength: 6 });
+  const require = fc.record(
+    { slots: fc.constantFrom([], ["v.security"]), verdict: fc.constant(true), human: fc.constant(true), max_cost_usd: fc.double({ min: 0.1, max: 10, noNaN: true }) },
+    { requiredKeys: [] },
+  );
+
+  test("a setup that breaks require is never the recommendation", () => {
+    fc.assert(
+      fc.property(require, setups, (needs, list) => {
+        const policy = parsePolicy({ version: 1, zones: { all: { require: needs, min_runs: 3 } } }).policy!;
+        const candidates = list.map((s, i): Candidate => ({
+          factory: "/f.yaml", variant: `e/${i}`, fp: `${i}`, topo: "t", stale: 0,
+          cfg: resolveFactory({
+            version: 1, slots: { v: { security: { plugin: "command" } } },
+            workflow: {
+              implement: { harness: "fake", prompt: "{task}", gate: s.gated ? ["v.security"] : [], verdict: s.verdict },
+              ...(s.human ? { approve: { harness: "human", prompt: "ok?" } } : {}),
+            },
+          }).cfg!,
+          runs: s.runs.map((metrics) => ({ zone: "all", kind: "bug", task: "t", metrics })),
+        }));
+        const r = recommend(policy, { zone: "all", kind: "bug" }, candidates, 1);
+        const top = r.recommended;
+        if (!top) return r.ranked.length === 0;
+        const chosen = candidates.find((c) => c.variant === top.variant)!;
+        const cost = top.median_cost_usd;
+        const limit = needs.max_cost_usd;
+        return configLacks(chosen.cfg, policy.zones[0].require).length === 0 && (limit === undefined || (cost !== undefined && cost <= limit));
+      }),
+      { numRuns: 60 },
+    );
+  });
+});
 
 describe("canonical JSON (config hashes)", () => {
   test("key order does not matter", () => {

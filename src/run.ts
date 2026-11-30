@@ -8,47 +8,29 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
-import { JUDGE } from "./judge.ts";
 import { runJudge } from "./judge-run.ts";
 import { type FileChange, type FileDiff, type Live, type LiveEvent, type SessionStart, createLive, lineCounts, liveFile } from "./live.ts";
 import { type Verdict, handoffText, noteBytes, resumePrompt, sections } from "./review.ts";
 import type { RpcHandlers } from "./rpc.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
-import { type Check, type CheckResult, type Plugin, loadPlugins, render, resolveCheck, runCheck } from "./plugins.ts";
+import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
 import { runnerFor } from "./runner.ts";
 import { type OpenedSession, openSession, proxyToolNames, stageChecks, stageFiles, upstreamsFor } from "./session.ts";
-import { type Ctx, Id, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
-import { JIG_HOME, JIG_ROOT, addArgs, binDirs, canonical, git, linkWorkspace, sha } from "./util.ts";
+import { type Ctx, Id, type Sink, TELEMETRY, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
+import { fingerprint } from "./fingerprint.ts";
+import type { RunPolicy } from "./policy.ts";
+import { policyRunFor } from "./policy-run.ts";
+import { JIG_HOME, JIG_ROOT, addArgs, binDirs, git, linkWorkspace, sha } from "./util.ts";
 import { captureEnv, envId } from "./env.ts";
 import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
 import { type ProxyTeam, deliveryText, expiryText, firstLineOf } from "./team.ts";
 
-export const TELEMETRY = join(JIG_HOME, "telemetry.jsonl");
+export { TELEMETRY, fingerprint };
 /** A resumed session rejected its prompt: the visit starts again with a new session. Never recorded. */
 const REFUSED = "resume_refused";
 const DEBUG_PERMISSIONS = (process.env.JIG_DEBUG ?? "").split(",").includes("permissions");
-const VERSION = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;
 
 // ---------- pure core ----------
-
-export function fingerprint(l: Loaded, plugins: Map<string, Plugin>): string {
-  const { experiments: _e, ...cfg } = l.cfg;
-  const used = [...new Set(Object.values(cfg.slots).flatMap((g) => Object.values(g).map((r) => r.plugin)))].sort();
-  const pl = used.map((id) => (id === "identity" || id === JUDGE ? id : `${id}@${plugins.get(id)?.manifest.version}#${plugins.get(id)?.hash}`));
-  // prose is part of the config: hash its content, not its path
-  const prose = Object.fromEntries(
-    Object.entries(cfg.workflow).map(([id, s]) => [id, s.prose ? sha(readFileSync(resolve(l.dir, s.prose), "utf8")).slice(0, 12) : null]),
-  );
-  // so is a judge's rubric (nothing is added without a judge: other fingerprints stay as they were)
-  const rubrics = Object.entries(cfg.slots).flatMap(([g, slots]) =>
-    Object.entries(slots).flatMap(([n, ref]): [string, string | null][] => {
-      if (ref.plugin !== JUDGE) return [];
-      const file = resolveCheck(l.cfg, plugins, `${g}.${n}`, l.dir).judge!.rubric;
-      return [[`${g}.${n}`, existsSync(file) ? sha(readFileSync(file, "utf8")).slice(0, 12) : null]]; // `jig check` reports a missing one
-    }),
-  );
-  return sha(canonical({ jig: VERSION, cfg, plugins: pl, prose, ...(rubrics.length ? { rubrics: Object.fromEntries(rubrics) } : {}) })).slice(0, 12);
-}
 
 /** What the agent did, as an append-only log. Turn statistics are reductions over it. */
 export type AgentEvent =
@@ -871,12 +853,19 @@ export type RunInput = {
   l: Loaded; project: string; task: string; taskId?: string; base?: string; quiet?: boolean;
   /** Called with the run's live bus before the first stage starts: adapters subscribe and send commands here. */
   attach?: (live: Live, run: string) => void;
+  /** The run as an adapter already judged it by the project's policy (null: no policy). Absent: judged here. */
+  policy?: RunPolicy | null;
+  /** A benchmark's run: the policy is recorded and refuses nothing. */
+  benchmark?: boolean;
 };
 
 export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const project = git(resolve(p.project), ["rev-parse", "--show-toplevel"]);
   const plugins = loadPlugins(p.l.cfg, p.l.dir);
   const fp = fingerprint(p.l, plugins);
+  // before anything is written: a run an enforced policy refuses never starts
+  const policy = p.policy === undefined ? policyRunFor({ l: p.l, project, task: p.task, benchmark: p.benchmark }) : p.policy;
+  if (policy?.refusal && !p.benchmark) throw new Error(policy.refusal);
   const run = `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const runDir = join(JIG_HOME, "runs", run);
   mkdirSync(runDir, { recursive: true });
@@ -918,8 +907,8 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   say(`  run ${run}  (watch: jig watch ${run})\n`);
   const env = captureEnv(cfg, plugins, binDirs(project, JIG_ROOT));
   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
-  sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env) });
-  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project });
+  sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env), ...policy?.telemetry });
+  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, ...policy?.live });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit

@@ -210,6 +210,8 @@ tasks:
     kind: bug                  # optional: feature, bug, refactor or other (default)
     split: dev                 # optional: dev (default) or holdout
     base: 1a2b3c4              # optional: this task's own start commit, instead of the suite's
+    paths: [src/auth/login.ts] # optional: where the task lies, for a policy (default: the solution's paths)
+    zone: core                 # optional: its policy zone, whatever the paths say
 ```
 
 With `snapshot: true` every task runs on a repo that holds only the tree of its base (see [Tasks from history](#tasks-from-history)).
@@ -432,6 +434,68 @@ Instead of `files` it takes `from_base`, a list of globs (read as `protect` is):
 verification:
   acceptance: {plugin: overlay-test, visibility: hidden, params: {files: "{factory_dir}/hidden/{task_id}"}}
 ```
+
+## Policy and recommendations
+
+Benchmarks produce evidence. A company policy brings it to the person who runs the next task: which setup to use here, with the numbers behind it ([spec](docs/specs/recommend.md)). The operator stays free to choose another one, and the company sees whether they do.
+
+### The policy: `jig.policy.yaml`
+
+It lives in the project root and is reviewed like code (`--policy <file>` overrides the path):
+
+```yaml
+version: 1
+zones:                       # in order: a task belongs to the first zone that matches it
+  core:
+    paths: ["src/billing/**", "src/auth/**"]
+    objective:               # an objective, as in a suite (see Objectives)
+      metric: pass
+      goal: max
+      constraints: {escaped: {max: 0}}
+      tiebreak: [{metric: cost_usd, goal: min}]
+    require:                 # what a setup for this zone must have
+      slots: [verification.security]   # in a stage's gate, bound to a check
+      verdict: true          # a stage with a review verdict
+    enforce: false           # true: a run with a setup that lacks this is refused
+    min_runs: 10             # fewer runs than this is too little evidence (default 5)
+  default:                   # no `paths`: the fallback, only as the last zone
+    objective: {metric: cost_usd, goal: min, worst: 100, constraints: {pass: {min: 1}}}
+    min_runs: 6
+```
+
+`require` may also name `human: true` (a human stage) and `max_cost_usd` (the median cost of the setup's evidence). Only stages the graph can reach count.
+
+```sh
+jig policy check --project .        # validate it; the files each zone covers
+```
+
+### Ask for a recommendation
+
+```sh
+jig recommend --task-file task.md --project . [--plan plan.md] [--factories a.yaml,b.yaml] [--zone z] [--kind k] [--paths a,b] [--json]
+```
+
+- **The task's profile** is its paths (`--paths`, else the project's paths named in the task and the plan), its zone and its kind (`bug`, `refactor` or `feature`, from its words). The command says why, and `--zone` and `--kind` correct it.
+- **Candidates** are every variant of every experiment of the factories (default: every factory with benchmarks on this machine). Those that lack what the zone requires are listed apart and never recommended.
+- **Evidence** is the benchmark runs of the setup's current fingerprint: those of the same zone and kind if there are `min_runs`, else of the same zone, else all. A run's zone comes from its suite task's `zone` or `paths`, else from the paths its solution patch changes.
+- **Ranking** is by the zone's objective, with the objective report's intervals, next to the pass rate, median tokens, cost and time. The top setup comes with a ready `jig run` command. When its interval overlaps the second's, the two are not separable yet. With too little evidence, the `jig bench` command that would gather more is printed.
+
+### Run under a policy
+
+```sh
+jig run factory.yaml --project . --task-file task.md --recommend            # runs the recommended setup
+jig run factory.yaml --variant exp/name --project . --task-file task.md     # your choice, compared with it
+```
+
+Every run in a project with a policy records the policy's hash, the zone, the kind, the recommended setup and whether it was followed. A setup that lacks what the zone requires gets a warning. In a zone with `enforce: true`, `jig run`, `jig experiment` and `jig acp` refuse it, unless `--override-policy "<reason>"` is given (not in an editor). The reason stays in the local live log; telemetry gets only that the policy was overridden. `--zone` and `--paths` cannot lift what the zone named by the task text enforces. `jig bench` records the policy and refuses nothing: it is how the evidence is made.
+
+### What the company sees
+
+```sh
+jig report --by-zone
+```
+
+Per zone and policy version: the runs, the share that followed the recommendation, and pass rate, cost and time for followed and not followed apart. Benchmark runs are left out. This is observational data, not a measured effect: operators choose when to deviate.
 
 ## Swarms: an orchestrator and agents in parallel
 

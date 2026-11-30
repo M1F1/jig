@@ -144,10 +144,10 @@ export function objectiveLine(o: Objective): string {
 
 export type Scored = { task: string; variant: string; metrics: Metrics };
 
-const known = (runs: Scored[], name: string) => runs.flatMap((r) => (r.metrics[name] === undefined ? [] : [r.metrics[name]]));
+const known = (runs: Pick<Scored, "metrics">[], name: string) => runs.flatMap((r) => (r.metrics[name] === undefined ? [] : [r.metrics[name]]));
 
-/** Pure: one variant on one task. Pass rates get a Wilson interval, other scores a seeded bootstrap. */
-function standing(o: Objective, variant: string, runs: Scored[], seed: number): Omit<Standing, "tied" | "rank"> {
+/** Pure: one variant over some runs. Pass rates get a Wilson interval, other scores a seeded bootstrap. */
+export function standing(o: Objective, variant: string, runs: Pick<Scored, "metrics">[], seed: number): Omit<Standing, "tied" | "rank"> {
   const scores = runs.map((r) => scoreOf(o, r.metrics));
   const tiebreak = Object.fromEntries(
     o.tiebreak.flatMap((t) => {

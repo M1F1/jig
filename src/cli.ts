@@ -14,7 +14,10 @@ import { type Loaded, loadFactory, topology } from "./config.ts";
 import { type Op, apply, check as checkGraph, describe, format, mermaid, value } from "./graph.ts";
 import { loadPlugins } from "./plugins.ts";
 import { push } from "./push.ts";
-import { reportRuns, reportVariants } from "./report.ts";
+import { TASK_KINDS } from "./metrics.ts";
+import { POLICY_FILE, type RunPolicy, coverage, renderPolicy, renderRecommendation, setupName } from "./policy.ts";
+import { type Advice, type PolicyContext, advise, loadPolicy, policyContext, policyPath, projectFiles, runCommand } from "./policy-run.ts";
+import { reportRuns, reportVariants, reportZones } from "./report.ts";
 import { TELEMETRY, fingerprint, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
 import { startUi } from "./ui.ts";
@@ -34,6 +37,15 @@ usage:
   jig run   <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check] [--watch]
   jig experiment <factory.yaml> <experiment> --project dir (--task ... ) [--task-id id]
   jig report [--run id] [--last n] [--by-variant]
+  jig report --by-zone                                     under a policy: followed recommendations, pass rate, cost, time
+
+a company policy (jig.policy.yaml in the project) and recommendations from benchmark evidence:
+  jig policy check [--policy f] [--project dir]            validate it; with --project, the files each zone covers
+  jig recommend (--task text | --task-file f) [--plan f] [--policy f] [--project dir]
+            [--factories f1,f2 | --factory f] [--zone z] [--kind k] [--paths a,b] [--json]
+  jig run | experiment ... [--recommend] [--policy f] [--zone z] [--kind k] [--paths a,b] [--override-policy "reason"]
+            --recommend: jig run without --variant runs the recommended setup
+
   jig bench <factory.yaml> <experiment> --suite <bench.yaml> [--repeats n] [--tasks a,b] [--seed n] [--max-runs n] [--plan]
             [--split dev|holdout|all]                      which tasks (default dev; holdout only on purpose)
   jig bench --resume <bench-id> [--max-runs n]             continue a benchmark
@@ -78,11 +90,24 @@ ids: topo = the graph's shape (stages, edges, slots), fp = the full config. Same
 
 telemetry: ${TELEMETRY} (numbers and identifiers only)`;
 
+const argv = Bun.argv.slice(2);
 const { values: o, positionals: pos } = parseArgs({
+  // `--plan` is a switch of `jig bench` and a file of `jig recommend`
+  args: argv[0] === "recommend" ? argv.map((a) => a.replace(/^--plan(?==|$)/, "--plan-file")) : argv,
   allowPositionals: true,
   options: {
-    variant: { type: "string", default: "base" },
-    project: { type: "string", default: "." },
+    variant: { type: "string" },
+    project: { type: "string" },
+    "plan-file": { type: "string" },
+    policy: { type: "string" },
+    factory: { type: "string" },
+    factories: { type: "string" },
+    zone: { type: "string" },
+    kind: { type: "string" },
+    paths: { type: "string" },
+    recommend: { type: "boolean", default: false },
+    "override-policy": { type: "string" },
+    "by-zone": { type: "boolean", default: false },
     task: { type: "string" },
     "task-file": { type: "string" },
     "task-id": { type: "string" },
@@ -141,6 +166,8 @@ const fail = (msg: string): never => {
   process.exit(2);
 };
 const factoryArg = () => pos[1] ?? fail("missing <factory.yaml>");
+const variant = o.variant ?? "base";
+const project = o.project ?? ".";
 const taskText = () => o.task ?? (o["task-file"] ? readFileSync(o["task-file"], "utf8") : fail("missing --task or --task-file"));
 
 function plan(l: Loaded) {
@@ -184,7 +211,7 @@ function graph(args: string[]) {
       else console.log(r.problems.length ? r.problems.map((p) => `✗ ${p}`).join("\n") : `✓ valid  topo=${topology(r.cfg!)}`);
       process.exit(r.problems.length ? 1 : 0);
     }
-    const l = loadFactory(file, o.variant);
+    const l = loadFactory(file, variant);
     if (o.mermaid) return console.log(mermaid(l.cfg));
     const d = describe(l.cfg);
     if (o.json) return console.log(JSON.stringify(d, null, 2));
@@ -309,12 +336,99 @@ workflow:
 `;
 
 async function check(l: Loaded, live: boolean) {
-  const f = await dryRun(l, o.project!, { live });
+  const f = await dryRun(l, project, { live });
   printFindings(f);
   return f.every((x) => x.ok);
 }
 
-async function run(l: Loaded) {
+const commaList = (value: string) => value.split(",").map((x) => x.trim()).filter(Boolean);
+
+/** Edge: the task under a policy, with the hints a person gave about it. */
+const taskInput = (policy: string) => ({
+  policy: loadPolicy(policy), project, task: taskText(),
+  ...(o["plan-file"] === undefined ? {} : { plan: readFileSync(o["plan-file"], "utf8") }),
+  ...(o.paths === undefined ? {} : { paths: commaList(o.paths) }),
+  ...(o.zone === undefined ? {} : { zone: o.zone }),
+  ...(o.kind === undefined ? {} : { kind: TASK_KINDS.find((k) => k === o.kind) ?? fail(`bad --kind ${o.kind} (${TASK_KINDS.join(", ")})`) }),
+});
+
+/** The arguments of the `jig run` a recommendation suggests: the same project, task, policy and hints. */
+function sameTask(paths: string[]): string[] {
+  const given = (["project", "task", "task-file", "policy", "zone", "kind"] as const).flatMap((k) => {
+    const value = o[k];
+    return value === undefined ? [] : [`--${k}`, value];
+  });
+  // a run reads no plan: the paths the plan added are passed on instead
+  const from = o.paths ?? (o["plan-file"] !== undefined && paths.length ? paths.join(",") : undefined);
+  return [...given, ...(from === undefined ? [] : ["--paths", from])];
+}
+
+const readyCommand = (a: Advice) => (a.recommendation.recommended ? runCommand(a.recommendation.recommended, sameTask(a.profile.paths)) : undefined);
+
+const printAdvice = (a: Advice) => console.log(renderRecommendation(a.profile, a.recommendation, { run: readyCommand(a), bench: a.bench }, a.problems));
+
+const policyFile = () => policyPath(project, o.policy) ?? fail(`no ${POLICY_FILE} in the project (or --policy <file>)`);
+
+function recommendCommand() {
+  if (o.factory !== undefined && o.factories !== undefined) fail("give --factory or --factories, not both");
+  const path = policyFile();
+  const factories = o.factories === undefined ? (o.factory === undefined ? undefined : [o.factory]) : commaList(o.factories);
+  const missing = factories?.find((f) => !existsSync(f));
+  if (missing !== undefined) fail(`${missing} not found`);
+  const a = advise({ ...taskInput(path), ...(factories ? { factories } : {}) });
+  if (!o.json) return printAdvice(a);
+  console.log(JSON.stringify({ ...a, run: readyCommand(a) }, null, 2));
+}
+
+function policyCommand() {
+  if (pos[1] !== "check") fail(`unknown policy command ${pos[1] ?? ""}\n\n${HELP}`);
+  const path = policyFile();
+  const policy = loadPolicy(path);
+  console.log(`✓ ${path}\n${renderPolicy(policy, o.project === undefined ? undefined : coverage(policy, projectFiles(o.project)))}`);
+}
+
+function attempt(command: () => void) {
+  try {
+    command();
+  } catch (e) {
+    fail((e as Error).message);
+  }
+}
+
+/** Edge: the policy in effect for the runs of this command, if there is one. */
+function policyOf(factory: string): PolicyContext | undefined {
+  if (o["override-policy"] !== undefined && !o["override-policy"].trim()) fail("--override-policy needs a reason");
+  const path = policyPath(project, o.policy);
+  if (path) return policyContext({ ...taskInput(path), factory });
+  const needs = (["recommend", "zone", "kind", "paths", "override-policy"] as const).find((k) => o[k]);
+  return needs ? fail(`--${needs} needs a policy: no ${POLICY_FILE} in the project (or --policy <file>)`) : undefined;
+}
+
+/** Edge: say what the policy makes of a setup, before it runs. */
+function judged(context: PolicyContext, l: Loaded): RunPolicy {
+  const r = context.judge(l, o["override-policy"]);
+  const { policy, zone, kind, recommended, followed, override } = r.live;
+  const advice = recommended ? `recommended ${setupName(recommended)}${followed ? " (this setup)" : ""}` : "no recommendation";
+  console.log(`policy ${policy}  ${l.variant}: zone ${zone ?? "-"}, kind ${kind}, ${advice}`);
+  r.lacks.forEach((x) => console.log(`  warning: ${x}`));
+  if (override) console.log("  the policy is overridden; the reason stays in the live log");
+  return r;
+}
+
+/** Edge: the setup to run: with --recommend and no --variant, the recommended one (maybe another factory's). */
+function chosenSetup(given: string, context: PolicyContext | undefined): Loaded {
+  if (!o.recommend || o.variant !== undefined || !context) return loadFactory(given, variant);
+  const top = context.advice.recommendation.recommended ?? fail("no recommendation to run: choose a --variant, or run without --recommend");
+  return loadFactory(top.factory, top.variant);
+}
+
+async function run() {
+  const given = factoryArg();
+  const context = policyOf(given);
+  if (context && o.recommend) printAdvice(context.advice);
+  const l = chosenSetup(given, context);
+  const policy = context ? judged(context, l) : null;
+  if (policy?.refusal) fail(policy.refusal);
   if (!o["skip-check"]) {
     console.log(`dry run (${l.variant})`);
     if (!(await check(l, true))) fail("dry run failed; not starting the run (use --skip-check to override)");
@@ -325,7 +439,7 @@ async function run(l: Loaded) {
   const attach = o.watch
     ? (live: Live, run: string) => (watching = watch({ runDir: runDir(run), subscribe: live.subscribe, send: live.send, input: !!process.stdin.isTTY, color: !!process.stdout.isTTY }))
     : undefined;
-  const r = await runWorkflow({ l, project: o.project!, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach });
+  const r = await runWorkflow({ l, project, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach, policy });
   await watching;
   console.log(`\n${r.status}  run=${r.run} topo=${r.topo} fp=${r.fp} ${(r.ms / 1000).toFixed(1)}s`);
   r.stages.filter((s) => s.branch).forEach((s) => console.log(`  ${s.visit > 1 ? `${s.id}.${s.visit}` : s.id}: branch ${s.branch}  worktree ${s.worktree}`));
@@ -336,15 +450,21 @@ async function experiment(path: string, name: string) {
   const base = loadFactory(path);
   const e = base.cfg.experiments[name] ?? fail(`unknown experiment ${name}`);
   const variants = Object.keys(e.variants).flatMap((v) => Array.from({ length: e.repeats }, () => `${name}/${v}`));
+  const context = policyOf(path);
+  if (context && o.recommend) printAdvice(context.advice);
+  // an enforced policy refuses the experiment before any variant runs
+  const policies = new Map([...new Set(variants)].map((v) => [v, context ? judged(context, loadFactory(path, v)) : null]));
+  const refused = [...policies].flatMap(([v, p]) => (p?.refusal ? [`${v}: ${p.refusal}`] : []));
+  if (refused.length) fail(refused.join("\n"));
   // dry run every variant first: a run must not start on a config that cannot work here
-  for (const v of [...new Set(variants)]) {
+  for (const v of policies.keys()) {
     console.log(`dry run ${v}`);
     if (!(await check(loadFactory(path, v), true))) fail(`dry run failed for ${v}`);
   }
   const runs = await variants.reduce<Promise<string[]>>(async (acc, v) => {
     const done = await acc;
     console.log(`\n${v}`);
-    const r = await runWorkflow({ l: loadFactory(path, v), project: o.project!, task: taskText(), taskId: o["task-id"] });
+    const r = await runWorkflow({ l: loadFactory(path, v), project, task: taskText(), taskId: o["task-id"], policy: policies.get(v) });
     return [...done, r.run];
   }, Promise.resolve([]));
   console.log("");
@@ -393,7 +513,7 @@ async function bench() {
   }
   const split = o.split === undefined ? undefined : (SPLIT_FILTERS.find((s) => s === o.split) ?? fail(`bad --split ${o.split} (${SPLIT_FILTERS.join(", ")})`));
   if (split && o.resume !== undefined) fail("--split chooses the tasks of a new benchmark: a resumed one keeps those it started with");
-  if (o.validate) process.exit(validateSuite({ factory: factoryArg(), suite: suite(), variant: o.variant, tasks: o.tasks, split }) ? 0 : 1);
+  if (o.validate) process.exit(validateSuite({ factory: factoryArg(), suite: suite(), variant, tasks: o.tasks, split }) ? 0 : 1);
   const input = () => ({
     factory: factoryArg(), experiment: pos[2] ?? fail("missing <experiment>"), suite: suite(), tasks: o.tasks, split,
     repeats: o.repeats === undefined ? undefined : integer("repeats", o.repeats, 1), seed: integer("seed", o.seed!, 0),
@@ -433,6 +553,7 @@ function steer(run: string, line: string) {
 
 function report() {
   const ev = readEvents(TELEMETRY);
+  if (o["by-zone"]) return reportZones(ev);
   if (o["by-variant"]) return reportVariants(ev);
   const all = [...new Set(ev.filter((e) => e.span === "run.start").map((e) => e.run))];
   reportRuns(ev, o.run?.length ? o.run : all.slice(-Number(o.last)));
@@ -440,10 +561,12 @@ function report() {
 
 const cmd = pos[0];
 if (o.help || !cmd) console.log(HELP);
-else if (cmd === "plan") plan(loadFactory(factoryArg(), o.variant));
-else if (cmd === "check") process.exit((await check(loadFactory(factoryArg(), o.variant), !o.static)) ? 0 : 1);
-else if (cmd === "run") process.exit((await run(loadFactory(factoryArg(), o.variant))).status === "pass" ? 0 : 1);
-else if (cmd === "experiment") await experiment(factoryArg(), pos[2] ?? fail("missing <experiment>"));
+else if (cmd === "plan") plan(loadFactory(factoryArg(), variant));
+else if (cmd === "check") process.exit((await check(loadFactory(factoryArg(), variant), !o.static)) ? 0 : 1);
+else if (cmd === "run") process.exit((await run().catch((e: Error) => fail(e.message))).status === "pass" ? 0 : 1);
+else if (cmd === "experiment") await experiment(factoryArg(), pos[2] ?? fail("missing <experiment>")).catch((e: Error) => fail(e.message));
+else if (cmd === "recommend") attempt(recommendCommand);
+else if (cmd === "policy") attempt(policyCommand);
 else if (cmd === "report") report();
 else if (cmd === "bench") await bench().catch((e: Error) => fail(e.message));
 else if (cmd === "graph") graph(pos.slice(1));
@@ -472,8 +595,8 @@ else if (cmd === "watch") {
 else if (cmd === "acp") {
   const version = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;
   const file = resolve(factoryArg());
-  loadFactory(file, o.variant); // fail early, before the editor connects
-  await serveAcp({ factory: file, variant: o.variant!, version });
+  loadFactory(file, variant); // fail early, before the editor connects
+  await serveAcp({ factory: file, variant, version });
 }
 else if (cmd === "init") init(pos[1] ?? fail("missing <factory.yaml>"));
 else fail(`unknown command ${cmd}\n\n${HELP}`);

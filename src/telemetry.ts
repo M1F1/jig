@@ -2,8 +2,12 @@
 // accept only short identifiers (no spaces, no slashes), so code, paths, prompts and tool
 // output cannot be recorded. Invalid records are dropped and counted, never written.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
+import { JIG_HOME } from "./util.ts";
+
+/** This machine's telemetry file. */
+export const TELEMETRY = join(JIG_HOME, "telemetry.jsonl");
 
 export const Id = z.string().regex(/^[A-Za-z0-9_.:@+\-[\]]{1,96}$/, "not an identifier");
 const N = z.number().int().nonnegative();
@@ -32,6 +36,10 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       ...base, span: z.literal("run.start"), stages_total: N,
       // the environment, as identifiers: env is a hash of the local env.json (tools, versions, system)
       os: Id.optional(), arch: Id.optional(), container: Id.optional(), jig_version: Id.optional(), env: Id.optional(),
+      // a run under a company policy: its hash, the zone's name, the task's kind, whether the run used the
+      // recommended setup, and whether someone overrode an enforced requirement (the reason stays local)
+      policy: Id.optional(), zone: Id.optional(), kind: z.enum(["feature", "bug", "refactor", "other"]).optional(),
+      followed: z.boolean().optional(), overridden: z.boolean().optional(),
     })
     .strict(),
   z
