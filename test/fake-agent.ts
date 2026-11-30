@@ -13,6 +13,13 @@
 // writes the result to its notes (ANSWER: ...); a message with an ask id is answered with
 // team__answer ("answer to #<id>"), unless DEAF. LONG works for 20 s (until cancelled).
 // These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
+// NOTE=<text, URI-encoded> calls handoff__note with it (several markers: several calls);
+// VERDICT=<arguments, URI-encoded JSON> calls review__verdict with them (several markers: several
+// calls); with VERDICT=<a>|<b> and VERDICT_COUNT=<path>, the n-th turn that sees it uses the n-th set
+// (the last one repeats). The answers go to the notes (TOOL ...).
+// These stay in force for the session once seen, as an agent remembers its task: WHOAMI=<path>
+// appends {pid, session, prompts, text} to it on every prompt; NOTE_ALWAYS=<text> leaves the note on
+// every turn; REFUSE_RESUME rejects every prompt after the first. DIE ends the process after the reply.
 // As a judge (jig's judge prompt), only the rubric is read: JUDGE_SCORES=<name>:<n>,... calls
 // judge__score with them (without it the judge never calls); JUDGE_BAD_FIRST makes two invalid calls
 // before, JUDGE_NEVER_VALID four; JUDGE_EDIT tries to edit; JUDGE_HANG works for 20 s (until
@@ -143,6 +150,26 @@ async function judge(prompt: string) {
   }
 }
 
+// what the session remembers
+let prompts = 0;
+let whoami: string | undefined;
+let everyNote: string | undefined;
+let refuseResume = false;
+
+/** The review and handoff markers of a prompt, and those the session remembers. */
+async function connectTools(text: string) {
+  const call = async (name: string, args: Record<string, unknown>) => appendFileSync(notes, `TOOL ${name}: ${await callProxyTool(name, args)}\n`);
+  everyNote = /NOTE_ALWAYS=(\S+)/.exec(text)?.[1] ?? everyNote;
+  const once = [...text.matchAll(/NOTE=(\S+)/g)].map((m) => m[1]);
+  for (const n of [...once, ...(everyNote ? [everyNote] : [])]) await call("handoff__note", { text: decodeURIComponent(n) });
+  const verdicts = [...text.matchAll(/VERDICT=(\S+)/g)].map((m) => m[1].split("|"));
+  if (!verdicts.length) return;
+  const count = /VERDICT_COUNT=(\S+)/.exec(text)?.[1];
+  if (count) appendFileSync(count, "x");
+  const turn = count ? readFileSync(count, "utf8").length - 1 : 0;
+  for (const sets of verdicts) await call("review__verdict", JSON.parse(decodeURIComponent(sets[Math.min(turn, sets.length - 1)])));
+}
+
 let model = "fake-small";
 const modelOptions = () => [
   { id: "model", name: "Model", type: "select", currentValue: model, options: [{ value: "fake-small", name: "Fake Small" }, { value: "fake-large", name: "Fake Large" }] },
@@ -181,6 +208,11 @@ const peer = createPeer((l) => process.stdout.write(l), {
         peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 2, cost: { amount: 0.5, currency: "USD" } } });
         return { stopReason: cancelled ? "cancelled" : "end_turn", usage: { inputTokens: 600, outputTokens: 100, totalTokens: 700 } };
       }
+      prompts++;
+      if (refuseResume && prompts > 1) throw new Error("this session cannot continue");
+      refuseResume ||= text.includes("REFUSE_RESUME");
+      whoami = /WHOAMI=(\S+)/.exec(text)?.[1] ?? whoami;
+      if (whoami) appendFileSync(whoami, `${JSON.stringify({ pid: process.pid, session: params.sessionId, cwd: process.cwd(), prompts, text })}\n`);
       const broken = /AGENT_ERROR=(\S+)/.exec(text)?.[1];
       if (broken && existsSync(broken)) throw new Error("the agent crashed");
       const file = /FILE=(\S+)/.exec(text)?.[1];
@@ -216,6 +248,8 @@ const peer = createPeer((l) => process.stdout.write(l), {
       for (const [, to, what] of own.matchAll(/TELL=([^:\s]+):(\S+)/g)) appendFileSync(notes, `TELL ${to}: ${await callProxyTool("team__tell", { to, text: what })}\n`);
       for (const [, to, what] of own.matchAll(/ASK=([^:\s]+):(\S+)/g)) appendFileSync(notes, `ANSWER: ${await callProxyTool("team__ask", { to, question: what })}\n`);
       await reactTo(text);
+      await connectTools(own);
+      if (text.includes("DIE")) setTimeout(() => process.exit(0), 20); // after the reply below is written
       const work = own.includes("LONG") ? 400 : text.includes("SLOW") ? 200 : text.includes("BRIEF") ? 30 : 0; // × 50 ms, until cancelled
       for (let i = 0; i < work && !cancelled; i++) await Bun.sleep(50);
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: cancelled ? "Stopped." : "Done." } });

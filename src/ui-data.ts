@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { Factory } from "./config.ts";
 import { describe } from "./graph.ts";
 import type { LiveEvent } from "./live.ts";
-import { artifacts, statsOf, totals } from "./stats.ts";
+import { artifacts, sessionEnds, statsOf, totals } from "./stats.ts";
 
 /** What `factory.json` next to a run holds (the resolved config the run used). */
 export type FactoryJson = { fp?: string; topo?: string; variant?: string; factory?: string; config?: Factory };
@@ -56,7 +56,7 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
       ...(x.model ? { model: x.model } : {}), ...(billing.get(x.key) ? { billing: billing.get(x.key) } : {}),
     })),
     tokens: t.tokens,
-    cost: stats.stages.some((x) => x.cost !== undefined) ? sum((x) => x.cost ?? 0) : undefined,
+    cost: stats.stages.some((x) => x.cost !== undefined) ? sessionEnds(stats.stages).reduce((a, x) => a + (x.cost ?? 0), 0) : undefined,
     ms: stats.ms ?? t.ms,
     rounds: t.rounds,
     files: files.length,

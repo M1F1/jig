@@ -34,6 +34,7 @@ export const JUDGE_PARAM_TYPES: Record<keyof JudgeParams, { type: string; defaul
 export function judgeSlotProblems(slot: string, ref: { params: Record<string, unknown>; visibility?: string }): string[] {
   const parsed = JudgeParams.safeParse(ref.params);
   return [
+    ...(ref.params.session === "resume" ? [`slot ${slot}: a judge cannot resume a session: each sample is a new one`] : []),
     ...(ref.visibility === "agent" ? [`slot ${slot}: a judge cannot be visible to the agent (visibility: hidden or gate)`] : []),
     ...(parsed.success ? [] : parsed.error.issues.map((i) => `slot ${slot}: params.${i.path.join(".") || "(root)"}: ${i.message}`)),
   ];

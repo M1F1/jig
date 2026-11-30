@@ -43,6 +43,7 @@ describe("the metrics of a run", () => {
         pass: 1, tokens: 70, cost_usd: 0.75, ms: 900, rounds: 3, files: 2, lines: 11, tool_calls: 2, steers: 1,
         escaped: 0, first_try: 1, "v.tests.size": 4, "v.acceptance.quality": 0.75,
         protected_changed: 0, protected_deleted_lines: 0, checked_last: 0, denied: 0, edits: 1, // no final diff: reverted_edits unknown
+        review_rejections: 0, review_comments: 0, resumed_visits: 0,
       },
     });
   });
@@ -146,7 +147,7 @@ describe("the delivery section", () => {
     expect(delivery("a", [run({ cost: undefined }), run({})]).passed_per_usd).toBeUndefined();
     expect(delivery("a", [])).toEqual({
       variant: "a", runs: 0, passed: 0, passed_by_kind: { feature: 0, bug: 0, refactor: 0, other: 0 }, visible_passed: 0, escaped: 0, failed_gate_runs: 0, recovered: 0,
-      tampered_runs: 0, protect_checked_runs: 0,
+      tampered_runs: 0, protect_checked_runs: 0, reviewed_runs: 0, first_approvals: 0,
     });
   });
 });

@@ -7,7 +7,7 @@ import { type Trajectory, trajectory } from "../../src/metrics.ts";
 import { holdoutIds, interfaceNames, renderInterface, taskId } from "../../src/mine.ts";
 import { resolveFactory, topology } from "../../src/config.ts";
 import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
-import { fingerprint } from "../../src/run.ts";
+import { finalStatus, fingerprint } from "../../src/run.ts";
 import { type LiveEvent, parseInput } from "../../src/live.ts";
 import { bootstrap, mean } from "../../src/numbers.ts";
 import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/objective.ts";
@@ -29,6 +29,22 @@ describe("canonical JSON (config hashes)", () => {
   });
   test("it is valid JSON that reads back to the same canonical form", () => {
     fc.assert(fc.property(fc.jsonValue(), (v) => canonical(JSON.parse(canonical(v))) === canonical(v)));
+  });
+});
+
+describe("the status rule", () => {
+  const status = fc.constantFrom("pass", "fail_gate", "gate_error", "timeout", "agent_error", "refusal");
+  const hidden = fc.array(
+    fc.record({ c: fc.record({ role: fc.constantFrom("block", "warn", "shadow") }), r: fc.record({ status: fc.constantFrom("pass", "fail", "error", "identity") }) }),
+    { maxLength: 4 },
+  );
+  const names = fc.array(word, { maxLength: 3 });
+  test("a stage without a verdict never ends in fail_review", () => {
+    fc.assert(fc.property(status, hidden, names, names, (s, h, require, used) => finalStatus(s, h as never, require, new Set(used)) !== "fail_review"));
+  });
+  test("with one, only an approval after passing gates can pass", () => {
+    const verdict = fc.option(fc.record({ approve: fc.boolean() }), { nil: null });
+    fc.assert(fc.property(status, hidden, verdict, (s, h, v) => finalStatus(s, h as never, [], new Set(), v) !== "pass" || (s === "pass" && v?.approve === true)));
   });
 });
 

@@ -136,6 +136,10 @@ export const Stage = z
     max_rounds: z.number().int().min(1).default(1),
     next: Next.optional(), // default: the next stage in declaration order on pass, end otherwise
     max_visits: z.number().int().min(1).default(1), // how many times edges may enter this stage
+    // topologies (docs/specs/topologies.md); no defaults, so that other configs keep their fingerprint
+    verdict: z.boolean().optional(), // the agent gives a verdict (review__verdict): pass or fail_review
+    handoff: z.boolean().optional(), // the agent may leave the next stage a note (handoff__note)
+    session: z.enum(["fresh", "resume"]).optional(), // later visits: a new session (default), or the previous one
     timeout_s: z.number().int().min(1).default(600),
     swarm: Swarm.optional(), // a fan-out node: see Swarm
     runner: Runner.optional(), // default: the factory's runner
@@ -255,7 +259,9 @@ export function topology(cfg: Factory): string {
         // channels are shape; the timeout and the message limit are bindings (fp only)
         ...(st.swarm.team ? { team: { channels: channelPairs(st.swarm.team) } } : {}),
       };
-      return { id, edges, max_visits: st.max_visits, gate: [...st.gate].sort(), require: [...st.require].sort(), ...(swarm ? { swarm } : {}) };
+      // how stages connect is shape; absent and default values add nothing, so older ids stay the same
+      const connects = { ...(st.verdict ? { verdict: true } : {}), ...(st.handoff ? { handoff: true } : {}), ...(st.session === "resume" ? { session: st.session } : {}) };
+      return { id, edges, max_visits: st.max_visits, gate: [...st.gate].sort(), require: [...st.require].sort(), ...(swarm ? { swarm } : {}), ...connects };
     }),
     slots: Object.entries(cfg.slots).flatMap(([g, s]) => Object.keys(s).map((n) => `${g}.${n}`)).sort(),
   };
@@ -278,7 +284,7 @@ const withToolsets = (cfg: Factory): Factory => ({
   ),
 });
 
-export const STAGE_STATUSES = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail_human", "fail_agent", "fail_merge", "fail"] as const;
+export const STAGE_STATUSES = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail_human", "fail_agent", "fail_merge", "fail_review", "fail"] as const;
 // statuses every topology id was computed with; later ones count only where routed explicitly
 const CORE_STATUSES: readonly string[] = ["pass", "fail_gate", "fail_hidden", "fail_require", "gate_error", "fail"];
 
@@ -298,6 +304,7 @@ export function validate(cfg: Factory): string[] {
         : []),
       ...st.tools.filter((t) => !cfg.toolsets[t]).map((t) => `stage ${id}: toolset ${t} is not defined in toolsets:`),
       ...(st.swarm ? swarmProblems(cfg, id, st, st.swarm) : []),
+      ...connectProblems(id, st),
       ...Object.keys(st.mcp).filter((m) => !cfg.mcp[m]).map((m) => `stage ${id}: mcp server ${m} is not defined in mcp:`),
       ...(typeof st.next === "string" ? target(id, st.next) : Object.entries(st.next ?? {}).flatMap(([k, to]) => [
         ...((STAGE_STATUSES as readonly string[]).includes(k) || k === "default" ? [] : [`stage ${id}: next has unknown status ${k}`]),
@@ -322,7 +329,19 @@ function overlayProblems(slot: string, { params: { files, from_base: globs } }: 
 const slotProblems = (slot: string, ref: SlotRef) =>
   ref.plugin === JUDGE ? judgeSlotProblems(slot, ref) : ref.plugin === OVERLAY ? overlayProblems(slot, ref) : [];
 
-const swarmProblems =(cfg: Factory, id: string, st: Stage, sw: Swarm): string[] => [
+/** Pure: `verdict`, `handoff` and `session: resume` need an agent session of the stage's own. */
+function connectProblems(id: string, st: Stage): string[] {
+  const kind = st.swarm ? "swarm" : isHumanStage(st) ? "human" : isIdentityStage(st) ? "identity" : undefined;
+  if (!kind) return [];
+  return [
+    ...(st.verdict ? [`stage ${id}: ${kind} stages cannot give a verdict`] : []),
+    // a swarm's agents may each leave a note; a person and an empty node call no tool
+    ...(st.handoff && kind !== "swarm" ? [`stage ${id}: ${kind} stages cannot leave a handoff note`] : []),
+    ...(st.session === "resume" && kind !== "identity" ? [`stage ${id}: ${kind} stages cannot resume a session`] : []),
+  ];
+}
+
+const swarmProblems = (cfg: Factory, id: string, st: Stage, sw: Swarm): string[] => [
   ...(!cfg.workflow[sw.from] ? [`stage ${id}: swarm.from ${sw.from} is not a stage`] : []),
   ...(sw.from === id ? [`stage ${id}: a swarm cannot be its own orchestrator`] : []),
   ...(cfg.workflow[sw.from]?.swarm ? [`stage ${id}: swarm.from ${sw.from} is a swarm itself`] : []),

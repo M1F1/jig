@@ -3,7 +3,7 @@
 import type { LiveEvent } from "./live.ts";
 import { type Interval, mean, median, optional, quantile, total, wilson } from "./numbers.ts";
 import { globToRegex, relativePath, runsOneOf, subjectOf } from "./permissions.ts";
-import { artifacts, statsOf, totals } from "./stats.ts";
+import { artifacts, sessionEnds, statsOf, totals } from "./stats.ts";
 
 export type Metrics = Record<string, number>;
 
@@ -12,6 +12,7 @@ export const BUILT_IN_METRICS = [
   "pass", "tokens", "cost_usd", "ms", "rounds", "files", "lines", "tool_calls", "steers",
   "escaped", "recovery_ms", "recovery_rounds", "defects", "first_try",
   "protected_changed", "protected_deleted_lines", "protected_broken", "checked_last", "denied", "edits", "reverted_edits",
+  "review_rejections", "review_comments", "resumed_visits",
 ] as const;
 
 export const DEFAULT_TEST_COMMANDS = ["bun test", "tsc", "pytest", "npm test"];
@@ -28,6 +29,7 @@ export type RunRecord = {
   metrics: Metrics;
   visible_passed: boolean; // gates ran, and every visible one passed the last time it ran
   failed_gate: boolean; // some gate failed in some round
+  first_review_approved?: boolean; // of the run's first verdict; absent without one
 };
 
 type Gate = Extract<LiveEvent, { e: "gate" }>;
@@ -48,7 +50,7 @@ const measuresOnly = (e: LiveEvent, protectCheck?: string) => e.e === "gate" && 
 
 /** Pure: USD at API prices; unknown unless every stage whose agent took a turn reported a cost. */
 function costOf(events: LiveEvent[]): number | undefined {
-  const agents = statsOf(events).stages.filter((s) => s.turns > 0);
+  const agents = sessionEnds(statsOf(events).stages);
   return agents.length && agents.every((s) => s.cost !== undefined) ? total(agents.map((s) => s.cost!)) : undefined;
 }
 
@@ -201,9 +203,11 @@ export function runRecord(events: LiveEvent[], t: Trajectory = {}): RunRecord | 
     return g.visibility === "hidden" && all !== undefined && ok !== undefined ? [Math.max(0, all - ok)] : [];
   });
   const checks = lastRuns.flatMap((g) => Object.entries(g.metrics ?? {}).map(([name, v]) => [`${g.slot}.${name}`, v] as const));
+  const review = verdictsOf(events)[0];
   return {
     visible_passed: visiblePassed,
     failed_gate: failedGate,
+    ...(review ? { first_review_approved: review.approve } : {}),
     metrics: {
       ...Object.fromEntries(checks),
       pass: pass ? 1 : 0,
@@ -220,9 +224,22 @@ export function runRecord(events: LiveEvent[], t: Trajectory = {}): RunRecord | 
       ...optional("defects", defects.length ? total(defects) : undefined),
       first_try: pass && !failedGate ? 1 : 0,
       ...trajectory(events, t),
+      ...reviewMetrics(events),
     },
   };
 }
+
+// ---------- topologies ----------
+
+type Reviewed = Extract<LiveEvent, { e: "verdict" }>;
+const verdictsOf = (events: LiveEvent[]) => events.filter((e): e is Reviewed => e.e === "verdict");
+
+/** Pure: what the reviews said and how many visits went on with their session (docs/specs/topologies.md). */
+export const reviewMetrics = (events: LiveEvent[]): Metrics => ({
+  review_rejections: endsOf(events).filter((e) => e.status === "fail_review").length,
+  review_comments: total(verdictsOf(events).map((v) => v.comments.length)),
+  resumed_visits: events.filter((e) => e.e === "stage.start" && e.session === "resumed").length,
+});
 
 // ---------- delivery ----------
 
@@ -258,6 +275,9 @@ export type Delivery = {
   protect_checked_runs: number; // the runs that have a protected_broken
   protected_edited?: number; // the share of runs that changed a protected file
   checked_before_finishing?: number; // the mean of checked_last
+  reviewed_runs: number; // the runs with a verdict
+  first_approvals: number; // of those, the ones whose first verdict approved
+  approved_first_review?: number; // first_approvals / reviewed_runs
 };
 
 const per = (n: number, d: number) => (d > 0 ? n / d : undefined);
@@ -274,6 +294,8 @@ export function delivery(variant: string, runs: DeliveryRun[]): Delivery {
   const failed = records.filter((r) => r.failed_gate);
   const recovered = failed.filter((r) => r.metrics.pass === 1).length;
   const broken = values("protected_broken");
+  const reviews = records.flatMap((r) => (r.first_review_approved === undefined ? [] : [r.first_review_approved]));
+  const approvals = reviews.filter(Boolean).length;
   return {
     variant,
     runs: runs.length,
@@ -299,5 +321,8 @@ export function delivery(variant: string, runs: DeliveryRun[]): Delivery {
     protect_checked_runs: broken.length,
     ...optional("protected_edited", mean(values("protected_changed").map((n) => (n > 0 ? 1 : 0)))),
     ...optional("checked_before_finishing", mean(values("checked_last"))),
+    reviewed_runs: reviews.length,
+    first_approvals: approvals,
+    ...optional("approved_first_review", per(approvals, reviews.length)),
   };
 }

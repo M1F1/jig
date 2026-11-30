@@ -37,7 +37,15 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
   z
     .object({ ...base, span: z.literal("run.end"), status: Status, ms: N, tokens_total: N, stages_run: N.optional(), interventions: N.optional() })
     .strict(),
-  z.object({ ...base, span: z.literal("stage.start"), agent_version: Id.optional(), model: Id.optional(), billing: Id.optional() }).strict(),
+  z
+    .object({
+      ...base, span: z.literal("stage.start"), agent_version: Id.optional(), model: Id.optional(), billing: Id.optional(),
+      session: z.enum(["fresh", "resumed", "fresh_fallback"]).optional(), // agent stages: whether the visit continued a session
+    })
+    .strict(),
+  // a review's verdict and a handoff note: whether it approved and how much was said, never what
+  z.object({ ...base, span: z.literal("verdict"), approve: z.boolean(), comments: N }).strict(),
+  z.object({ ...base, span: z.literal("handoff"), bytes: N }).strict(),
   z
     .object({
       ...base,

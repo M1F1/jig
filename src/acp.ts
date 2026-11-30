@@ -9,7 +9,7 @@
 //   /approve, /reject, ... → the same commands as `jig watch` (announced as slash commands)
 import { join } from "node:path";
 import { loadFactory } from "./config.ts";
-import { COMMANDS, type Live, type LiveEvent, type LiveState, parseInput, reduceState, statusLine } from "./live.ts";
+import { COMMANDS, type Live, type LiveEvent, type LiveState, handoffLine, parseInput, reduceState, statusLine, verdictLine } from "./live.ts";
 import { createPeer, lineReader } from "./rpc.ts";
 import { runWorkflow } from "./run.ts";
 import { type RunStats, emptyStats, reduceStats, statsMarkdown, toolsLine } from "./stats.ts";
@@ -104,6 +104,10 @@ export function toUpdates(m0: MapState, e: LiveEvent): [MapState, unknown[]] {
     }
     case "steer":
       return [m, [text(`\n> ✉ ${e.via === "injected" ? "delivered to the agent now" : e.via === "queued" ? "the agent gets it after this turn" : "continuing with your message"}\n\n`)]];
+    case "verdict":
+      return [m, [text(`\n${verdictLine(e)}${e.summary ? `\n\n${e.summary}` : ""}${e.comments.map((c) => `\n- ${c.file ? `\`${c.file}${c.line ? `:${c.line}` : ""}\`: ` : ""}${c.text}`).join("")}\n`)]];
+    case "handoff":
+      return [m, [text(`\n✎ ${handoffLine(e)}\n`)]];
     case "answer":
       return [m, [text(`\n${e.approve ? "✓ approved" : "↩ changes requested"}${e.text ? `: ${e.text}` : ""}\n`)]];
     case "stage.end": {

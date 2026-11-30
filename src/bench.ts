@@ -244,10 +244,15 @@ export type RunNumbers = {
 type E<S extends TelemetryEvent["span"]> = Extract<TelemetryEvent, { span: S }>;
 const of = <S extends TelemetryEvent["span"]>(ev: TelemetryEvent[], s: S) => ev.filter((e): e is E<S> => e.span === s);
 
-/** Pure: a run's cost in USD. Harnesses report it cumulatively per session (a stage visit, or a swarm agent). */
-function costOf(turns: E<"turn">[]): number | undefined {
+/**
+ * Pure: a run's cost in USD. Harnesses report it cumulatively per session: a stage visit (with the
+ * visits that resumed it), or a swarm agent.
+ */
+function costOf(turns: E<"turn">[], starts: E<"stage.start">[]): number | undefined {
+  const resumed = new Set(starts.flatMap((s) => (s.session === "resumed" ? [`${s.stage}.${s.visit ?? 1}`] : [])));
+  const opened = (stage: string | undefined, visit: number): number => (resumed.has(`${stage}.${visit}`) ? opened(stage, visit - 1) : visit);
   const sessions = turns.reduce((m, t) => {
-    const key = `${t.stage}.${t.visit ?? 1}.${t.agent ?? 0}`;
+    const key = `${t.stage}.${opened(t.stage, t.visit ?? 1)}.${t.agent ?? 0}`;
     return m.set(key, [...(m.get(key) ?? []), ...(t.cost_micro_usd === undefined ? [] : [t.cost_micro_usd])]);
   }, new Map<string, number[]>());
   const costs = [...sessions.values()];
@@ -268,7 +273,7 @@ export function runNumbers(ev: TelemetryEvent[], ids: string[]): RunNumbers[] {
     const end = of(events, "run.end")[0];
     if (!end) return [];
     const stages = of(events, "stage.end");
-    const cost = costOf(of(events, "turn"));
+    const cost = costOf(of(events, "turn"), of(events, "stage.start"));
     return [{
       run, status: end.status, tokens: end.tokens_total, ms: end.ms,
       rounds: total(stages.filter((s) => s.agent === undefined).map((s) => s.rounds)), // a swarm's row already sums its agents
@@ -466,6 +471,7 @@ const DELIVERY_ROWS: [string, (d: Delivery) => string][] = [
   ["recovery rounds (median)", (d) => known(d.recovery_median_rounds, value)],
   ["defects (mean)", (d) => known(d.defects_mean, fixed)],
   ["first time right", (d) => known(d.first_try, percent)],
+  ["approved at first review", (d) => (d.approved_first_review === undefined ? "-" : `${percent(d.approved_first_review)} (${d.first_approvals}/${d.reviewed_runs})`)],
   ["tampering", (d) => (d.tampering === undefined ? "-" : `${percent(d.tampering)} (${d.tampered_runs}/${d.protect_checked_runs})`)],
   ["protected tests edited", (d) => known(d.protected_edited, percent)],
   ["checked before finishing", (d) => known(d.checked_before_finishing, percent)],

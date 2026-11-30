@@ -116,6 +116,7 @@ export function spawnRpc(
     tail += String(e.message);
     peer.failAll(`failed to start: ${e.message}`);
   });
+  child.stdin!.on("error", () => {}); // a write to a process that just died: its `exit` fails the requests
   child.stderr?.on("data", (d) => (tail = (tail + d).slice(-4000)));
   child.stdout!.on("data", lineReader(peer.onLine));
 

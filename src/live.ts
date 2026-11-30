@@ -7,6 +7,10 @@
 // interventions. Commands from other processes arrive through an append-only inbox file.
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ReviewComment } from "./review.ts";
+
+/** How an agent stage's visit got its session. */
+export type SessionStart = "fresh" | "resumed" | "fresh_fallback";
 
 export type FileDiff = { path: string; oldText: string | null; newText: string | null; added: number; deleted: number };
 export type MessageKind = "tell" | "ask" | "answer";
@@ -23,7 +27,7 @@ export const LIVE_VERSION = 1;
 /** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
 export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string }
-  | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string } // billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
+  | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string; session?: SessionStart } // session: agent stages only; billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number }
   // written by the jig MCP proxy (another process): every call the agent made through it
   | { e: "tool"; src: "proxy"; stage: string; visit: number; server: string; tool: string; status: string; ms: number; bytes: number; findings?: number; calls: number; budget?: number; args?: string; summary?: string }
@@ -37,6 +41,9 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; role?: string; status: string; findings: number; text?: string; metrics?: Record<string, number> }
   // one sample of a judge check: its scores (1..5) and reasons. The reasons are content: local only
   | { e: "judge"; stage: string; visit: number; slot: string; sample: number; scores: Record<string, number>; reasons: Record<string, string> }
+  // a review stage's verdict, and the note a stage leaves the next one. The texts are content: local only
+  | { e: "verdict"; stage: string; visit: number; approve: boolean; summary?: string; comments: ReviewComment[] }
+  | { e: "handoff"; stage: string; visit: number; text: string }
   | { e: "permission"; stage: string; visit: number; key: string; allow: boolean; subject?: string }
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
@@ -106,6 +113,13 @@ export const messageLine = (e: Extract<LiveEvent, { e: "message" }>) =>
 /** Pure: one line for a judge's sample: `judge verification.review #1: scope 4 · tests 2`. */
 export const judgeLine = (e: Extract<LiveEvent, { e: "judge" }>) =>
   `judge ${e.slot} #${e.sample}: ${Object.entries(e.scores).map(([name, s]) => `${name} ${s}`).join(" · ")}`;
+
+/** Pure: one line for a review's verdict: `✗ review: changes requested · 2 comment(s)`. */
+export const verdictLine = (e: Extract<LiveEvent, { e: "verdict" }>) =>
+  `${e.approve ? "✓" : "✗"} ${e.stage}: ${e.approve ? "approved" : "changes requested"} · ${e.comments.length} comment(s)`;
+
+/** Pure: one line for a handoff note: its first line. */
+export const handoffLine = (e: Extract<LiveEvent, { e: "handoff" }>) => `note from ${e.stage}: ${firstLine(e.text, 100)}`;
 
 /** Pure: a run's state, reduced from its events (for /status and the adapters). */
 export type LiveState = { run?: string; stage?: string; visit?: number; waiting?: Waiting; ended?: string; stages: Record<string, string> };
