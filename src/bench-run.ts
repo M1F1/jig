@@ -18,6 +18,7 @@ import { type Check, loadPlugins, runCheck } from "./plugins.ts";
 import { TELEMETRY, fingerprint, isHarnessFailure, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
 import { taskZoning } from "./policy-run.ts";
+import { behaviourFingerprint } from "./fingerprint.ts";
 import { snapshotRepo } from "./snapshot.ts";
 import { readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, binDirs, git, linkWorkspace } from "./util.ts";
@@ -84,6 +85,7 @@ export function calibrate(id: string, labelsPath: string, slot: string): Criteri
 }
 
 const fingerprintOf = (l: Loaded) => fingerprint(l, loadPlugins(l.cfg, l.dir));
+const behaviourOf = (l: Loaded) => behaviourFingerprint(l, loadPlugins(l.cfg, l.dir));
 
 export type BenchInput = { factory: string; experiment: string; suite: string; repeats?: number; tasks?: string; split?: SplitFilter; seed: number };
 
@@ -199,6 +201,7 @@ export async function startBench(p: BenchInput & Options): Promise<BenchOutcome>
     tasks: b.tasks,
     variants: b.variants,
     fp: Object.fromEntries(b.variants.map((v) => [v, fingerprintOf(loadFactory(b.factory, v))])),
+    bfp: Object.fromEntries(b.variants.map((v) => [v, behaviourOf(loadFactory(b.factory, v))])),
     split: b.split,
     trajectory: b.suite.trajectory,
     kinds: b.kinds,

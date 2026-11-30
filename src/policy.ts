@@ -172,7 +172,25 @@ export function evidenceZone(policy: Policy, z: Zoning | undefined): string | un
 }
 
 /** One counted benchmark run of a setup. */
-export type EvidenceRun = { zone?: string; kind: TaskKind; task: string; metrics: Metrics };
+export type EvidenceRun = {
+  zone?: string; kind: TaskKind; task: string; metrics: Metrics;
+  other_shadow?: true; // measured with other shadow checks than the setup has now
+};
+
+/** A setup's two hashes: `fp`, the full config, and `bfp`, its behaviour without the shadow checks. */
+export type Hashes = { fp: string; bfp: string };
+
+/**
+ * Pure: how a benchmark's runs of a variant relate to the setup as it is now. They count when the
+ * behaviour is the same; a state from before `bfp` was recorded counts only with the same `fp`.
+ */
+export function measured(state: { fp: Record<string, string>; bfp?: Record<string, string> }, variant: string, now: Hashes): "same" | "other_shadow" | "stale" {
+  const behaviour = state.bfp?.[variant];
+  const same = state.fp[variant] === now.fp;
+  if (behaviour === undefined) return same ? "same" : "stale";
+  if (behaviour !== now.bfp) return "stale";
+  return same ? "same" : "other_shadow";
+}
 
 export const LEVELS = ["zone+kind", "zone", "all"] as const;
 export type Level = (typeof LEVELS)[number];
@@ -228,11 +246,11 @@ export const lacksOf = (zone: NamedZone, kind: TaskKind, cfg: Factory, runs: Evi
 
 // ---------- ranking ----------
 
-export type Setup = { factory: string; variant: string; fp: string; topo: string };
+export type Setup = Hashes & { factory: string; variant: string; topo: string };
 export type Candidate = Setup & {
   cfg: Factory;
-  runs: EvidenceRun[]; // of the setup as it is now (its fingerprint)
-  stale: number; // runs of an earlier fingerprint: they measured another config
+  runs: EvidenceRun[]; // of the setup's behaviour as it is now (see `measured`)
+  stale: number; // runs that do not count: they measured another config
 };
 
 export type Row = Setup & {
@@ -256,7 +274,7 @@ export type Recommendation = {
   notes: string[];
 };
 
-const setupOf = ({ factory, variant, fp, topo }: Setup): Setup => ({ factory, variant, fp, topo });
+const setupOf = ({ factory, variant, fp, bfp, topo }: Setup): Setup => ({ factory, variant, fp, bfp, topo });
 
 /** Pure: the candidates ranked by the zone's objective over their evidence. `seed` seeds the bootstrap. */
 export function recommend(policy: Policy, task: { zone?: string; kind: TaskKind }, candidates: Candidate[], seed: number): Recommendation {
@@ -278,7 +296,7 @@ export function recommend(policy: Policy, task: { zone?: string; kind: TaskKind 
     };
     // a setup without evidence is not refused for its unknown cost: it has no evidence
     const lacks = [...configLacks(c.cfg, zone.require), ...(n ? costLacks(zone.require, evidence.runs) : [])];
-    return { row, standing: s, lacks };
+    return { row, standing: s, lacks, otherShadow: evidence.runs.filter((r) => r.other_shadow).length };
   });
   const eligible = judged.filter((j) => !j.lacks.length);
   // setups of one rank (tied: their intervals overlap) are ordered by their mean score, so the one
@@ -304,6 +322,9 @@ export function recommend(policy: Policy, task: { zone?: string; kind: TaskKind 
       ...(top ? [] : ["no setup has both the evidence and what the zone requires: no recommendation"]),
       ...(tasks.size > 1 ? ["the setups' evidence covers different tasks: a setup measured on easier tasks looks better"] : []),
       ...ranked.filter((r) => r.stale).map((r) => `${setupName(r)}: ${r.stale} run(s) of an earlier config are not counted`),
+      ...judged
+        .filter((j) => j.otherShadow)
+        .map((j) => `${setupName(j.row)}: ${j.otherShadow} run(s) measured with other shadow checks; their metrics from those checks may be missing`),
     ],
   };
 }
@@ -354,7 +375,7 @@ export function runPolicy(p: {
   policy: Policy;
   profile: Pick<Profile, "zone" | "kind">;
   named?: string;
-  setup: { fp: string; cfg: Factory; runs: EvidenceRun[] };
+  setup: { bfp: string; cfg: Factory; runs: EvidenceRun[] };
   recommended?: Setup;
   override?: string;
 }): RunPolicy {
@@ -369,7 +390,7 @@ export function runPolicy(p: {
     policy: policyHash(p.policy),
     ...(p.profile.zone === undefined ? {} : { zone: p.profile.zone }),
     kind: p.profile.kind,
-    ...(p.recommended ? { followed: p.setup.fp === p.recommended.fp } : {}),
+    ...(p.recommended ? { followed: p.setup.bfp === p.recommended.bfp } : {}),
   };
   const overridden = enforced.length > 0 && !!reason;
   return {

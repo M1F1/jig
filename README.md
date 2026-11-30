@@ -493,7 +493,7 @@ jig recommend --task-file task.md --project . [--plan plan.md] [--factories a.ya
 
 - **The task's profile** is its paths (`--paths`, else the project's paths named in the task and the plan), its zone and its kind (`bug`, `refactor` or `feature`, from its words). The command says why, and `--zone` and `--kind` correct it.
 - **Candidates** are every variant of every experiment of the factories (default: every factory with benchmarks on this machine). Those that lack what the zone requires are listed apart and never recommended.
-- **Evidence** is the benchmark runs of the setup's current fingerprint: those of the same zone and kind if there are `min_runs`, else of the same zone, else all. A run's zone comes from its suite task's `zone` or `paths`, else from the paths its solution patch changes.
+- **Evidence** is the benchmark runs of the setup's current behaviour fingerprint, `bfp`: `fp` without the `shadow` checks the agent cannot call. So a changed judge or other instrument keeps the evidence, and a note says so ([spec](docs/specs/evidence-fp.md)). A benchmark from before `bfp` was recorded counts only with the same `fp`. Of these runs jig takes those of the same zone and kind if there are `min_runs`, else of the same zone, else all. A run's zone comes from its suite task's `zone` or `paths`, else from the paths its solution patch changes.
 - **Ranking** is by the zone's objective, with the objective report's intervals, next to the pass rate, median tokens, cost and time. The top setup comes with a ready `jig run` command. When its interval overlaps the second's, the two are not separable yet. With too little evidence, the `jig bench` command that would gather more is printed.
 
 ### Run under a policy

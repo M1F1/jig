@@ -5,13 +5,13 @@ import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { type BenchState, type Suite, type Task, type Zoning, loadSuite, metricsOf, runNumbers, zoningOf } from "./bench.ts";
 import { type Loaded, loadFactory, topology } from "./config.ts";
-import { fingerprint } from "./fingerprint.ts";
+import { behaviourFingerprint, fingerprint } from "./fingerprint.ts";
 import { readLive } from "./live.ts";
 import { runRecord } from "./metrics.ts";
 import { loadPlugins } from "./plugins.ts";
 import {
-  type Candidate, type EvidenceRun, type Hints, type KnownSuite, POLICY_FILE, type Policy, type Profile, type Recommendation, type RunPolicy,
-  benchSuggestion, command, evidenceZone, parsePolicy, policyHash, profile, recommend, runPolicy, zoneNamed,
+  type Candidate, type EvidenceRun, type Hashes, type Hints, type KnownSuite, POLICY_FILE, type Policy, type Profile, type Recommendation, type RunPolicy,
+  benchSuggestion, command, evidenceZone, measured, parsePolicy, policyHash, profile, recommend, runPolicy, zoneNamed,
 } from "./policy.ts";
 import { TELEMETRY, readEvents } from "./telemetry.ts";
 import { JIG_HOME, git, sha } from "./util.ts";
@@ -90,8 +90,8 @@ function evidenceStore() {
     const now = suite?.hash === s.suite_hash ? suite.tasks.find((t) => t.id === task) : undefined;
     return now ? taskZoning(now) : s.zoning?.[task];
   };
-  /** The runs of a setup: those of its current fingerprint, and how many measured another one. */
-  const runsOf = (policy: Policy, factory: string, variant: string, fp: string): { runs: EvidenceRun[]; stale: number } => {
+  /** The runs of a setup: those of its current behaviour, and how many measured another one. */
+  const runsOf = (policy: Policy, factory: string, variant: string, now: Hashes): { runs: EvidenceRun[]; stale: number } => {
     const own = states
       .filter((s) => resolve(s.factory) === factory)
       .flatMap((s) => s.cells.filter((c) => c.variant === variant && c.status === "done").map((c) => ({ s, c })));
@@ -100,13 +100,19 @@ function evidenceStore() {
       const r = numbers.get(c.run!);
       return r && !r.steered ? [{ s, c, r }] : [];
     });
-    const current = counted.filter(({ s }) => s.fp[variant] === fp);
+    const current = counted.flatMap((x) => {
+      const how = measured(x.s, variant, now);
+      return how === "stale" ? [] : [{ ...x, how }];
+    });
     return {
       stale: counted.length - current.length,
-      runs: current.map(({ s, c, r }) => {
+      runs: current.map(({ s, c, r, how }) => {
         const record = runRecord(readLive(join(JIG_HOME, "runs", r.run)), s.trajectory);
         const zone = evidenceZone(policy, zoningIn(s, c.task));
-        return { ...(zone ? { zone } : {}), kind: s.kinds?.[c.task] ?? "other", task: c.task, metrics: metricsOf(record ? { ...r, record } : r) };
+        return {
+          ...(zone ? { zone } : {}), kind: s.kinds?.[c.task] ?? "other", task: c.task, metrics: metricsOf(record ? { ...r, record } : r),
+          ...(how === "other_shadow" ? { other_shadow: true as const } : {}),
+        };
       }),
     };
   };
@@ -116,8 +122,9 @@ type Store = ReturnType<typeof evidenceStore>;
 
 /** Edge: one setup with its evidence. */
 function candidate(store: Store, policy: Policy, l: Loaded): Candidate {
-  const fp = fingerprint(l, loadPlugins(l.cfg, l.dir));
-  return { factory: l.path, variant: l.variant, fp, topo: topology(l.cfg), cfg: l.cfg, ...store.runsOf(policy, l.path, l.variant, fp) };
+  const plugins = loadPlugins(l.cfg, l.dir);
+  const now = { fp: fingerprint(l, plugins), bfp: behaviourFingerprint(l, plugins) };
+  return { factory: l.path, variant: l.variant, ...now, topo: topology(l.cfg), cfg: l.cfg, ...store.runsOf(policy, l.path, l.variant, now) };
 }
 
 /** Edge: every variant of every experiment of the factories; what cannot be loaded is a problem, not an error. */
@@ -164,7 +171,7 @@ function gather(store: Store, t: TaskInput, r: Recommendation): string | undefin
       tasks: suite.tasks.map((x) => ({ id: x.id, split: x.split ?? "dev", zone: evidenceZone(t.policy, taskZoning(x)) })),
     }];
   });
-  const inZone = store.runsOf(t.policy, setup.factory, setup.variant, setup.fp).runs.filter((x) => x.zone === zone.name).length;
+  const inZone = store.runsOf(t.policy, setup.factory, setup.variant, setup).runs.filter((x) => x.zone === zone.name).length;
   return benchSuggestion(setup, zone.name, Math.max(1, zone.min_runs - inZone), known);
 }
 
@@ -199,9 +206,9 @@ export function policyContext(t: TaskInput & { factory: string }): PolicyContext
     advice,
     judge: (l, override) => {
       const setup = candidate(store, t.policy, l);
-      // the same config under another name has the same evidence
-      const runs = setup.runs.length ? setup.runs : (candidates.find((c) => c.fp === setup.fp && c.runs.length)?.runs ?? []);
-      return runPolicy({ policy: t.policy, profile: p, named, setup: { fp: setup.fp, cfg: l.cfg, runs }, recommended: advice.recommendation.recommended, override });
+      // the same behaviour under another name has the same evidence
+      const runs = setup.runs.length ? setup.runs : (candidates.find((c) => c.bfp === setup.bfp && c.runs.length)?.runs ?? []);
+      return runPolicy({ policy: t.policy, profile: p, named, setup: { bfp: setup.bfp, cfg: l.cfg, runs }, recommended: advice.recommendation.recommended, override });
     },
   };
 }

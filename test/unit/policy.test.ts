@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type StateCell, benchReport, parseSuite, patchPaths, suiteHash, zoningOf } from "../../src/bench.ts";
 import { type Factory, resolveFactory } from "../../src/config.ts";
 import {
-  type Candidate, type EvidenceRun, OBSERVATIONAL, type Policy, benchSuggestion, configLacks, costLacks, coverage, evidenceZone, kindOf, parsePolicy,
+  type Candidate, type EvidenceRun, OBSERVATIONAL, type Policy, benchSuggestion, configLacks, costLacks, coverage, evidenceZone, kindOf, measured, parsePolicy,
   pathsIn, policyHash, profile, reachable, recommend, renderPolicy, renderRecommendation, renderZones, runPolicy, selectEvidence, zoneOfPaths, zoneReport,
 } from "../../src/policy.ts";
 import { TelemetryEvent } from "../../src/telemetry.ts";
@@ -41,7 +41,7 @@ const run = (zone: string | undefined, metrics: Record<string, number> = {}, kin
   ...(zone ? { zone } : {}), kind, task, metrics: { pass: 1, escaped: 0, cost_usd: 1, tokens: 100, ms: 1000, ...metrics },
 });
 const times = <T>(n: number, x: T) => Array.from({ length: n }, () => x);
-const candidate = (variant: string, runs: EvidenceRun[], cfg = SAFE, stale = 0): Candidate => ({ factory: "/f.yaml", variant, fp: `fp-${variant}`, topo: "t1", cfg, runs, stale });
+const candidate = (variant: string, runs: EvidenceRun[], cfg = SAFE, stale = 0): Candidate => ({ factory: "/f.yaml", variant, fp: `fp-${variant}`, bfp: `bfp-${variant}`, topo: "t1", cfg, runs, stale });
 
 describe("the policy file", () => {
   test("zones keep their order, with defaults", () => {
@@ -287,18 +287,20 @@ describe("recommend", () => {
 describe("runs that know their recommendation", () => {
   const at = { zone: "core", kind: "bug" as const };
   const judge = (extra: Partial<Parameters<typeof runPolicy>[0]> = {}) =>
-    runPolicy({ policy: POLICY, profile: at, setup: { fp: "abc", cfg: SAFE, runs: [] }, ...extra });
-  const recommended = { factory: "/f.yaml", variant: "e/v", fp: "abc", topo: "t1" };
+    runPolicy({ policy: POLICY, profile: at, setup: { bfp: "abc", cfg: SAFE, runs: [] }, ...extra });
+  const recommended = { factory: "/f.yaml", variant: "e/v", fp: "full", bfp: "abc", topo: "t1" };
 
-  test("followed is whether the fingerprint is the recommended one; absent without a recommendation", () => {
+  test("followed is whether the behaviour fingerprint is the recommended one; absent without a recommendation", () => {
     expect(judge({ recommended }).telemetry).toEqual({ policy: policyHash(POLICY), zone: "core", kind: "bug", followed: true });
-    expect(judge({ recommended: { ...recommended, fp: "other" } }).telemetry.followed).toBe(false);
+    expect(judge({ recommended: { ...recommended, bfp: "other" } }).telemetry.followed).toBe(false);
+    // the recommended setup's full fingerprint does not matter
+    expect(judge({ recommended: { ...recommended, fp: "abc", bfp: "full" } }).telemetry.followed).toBe(false);
     expect(judge({ recommended }).live.recommended).toEqual({ factory: "/f.yaml", variant: "e/v" });
     expect("followed" in judge().telemetry).toBe(false);
   });
 
   test("an enforced zone refuses what lacks, unless a reason overrides it; the reason stays local", () => {
-    const lacking = { setup: { fp: "abc", cfg: BARE, runs: [] } };
+    const lacking = { setup: { bfp: "abc", cfg: BARE, runs: [] } };
     expect(judge(lacking).refusal).toContain("zone core requires slot verification.security");
     expect(judge(lacking).telemetry.overridden).toBeUndefined();
     expect(judge({ ...lacking, override: "  " }).refusal).toBeDefined();
@@ -315,19 +317,19 @@ describe("runs that know their recommendation", () => {
 
   test("a zone that does not enforce only warns", () => {
     const soft = policyOf({ all: { require: { verdict: true } } });
-    const r = runPolicy({ policy: soft, profile: { zone: "all", kind: "bug" }, setup: { fp: "x", cfg: BARE, runs: [] } });
+    const r = runPolicy({ policy: soft, profile: { zone: "all", kind: "bug" }, setup: { bfp: "x", cfg: BARE, runs: [] } });
     expect([r.refusal, r.lacks]).toEqual([undefined, ["zone all requires a stage with a review verdict"]]);
   });
 
   test("hints cannot lift the zone the task text names", () => {
-    const r = judge({ profile: { zone: "default", kind: "bug" }, named: "core", setup: { fp: "abc", cfg: BARE, runs: [] } });
+    const r = judge({ profile: { zone: "default", kind: "bug" }, named: "core", setup: { bfp: "abc", cfg: BARE, runs: [] } });
     expect(r.refusal).toContain("zone core requires");
     expect(r.telemetry.zone).toBe("default");
   });
 
   test("telemetry accepts the fields and nothing like a reason or a path", () => {
     const start = { v: 1, ts: 1, run: "r1", variant: "base", fp: "abc", task: "t", source: "kernel", span: "run.start", stages_total: 1 };
-    const fields = judge({ recommended, setup: { fp: "abc", cfg: BARE, runs: [] }, override: "x" }).telemetry;
+    const fields = judge({ recommended, setup: { bfp: "abc", cfg: BARE, runs: [] }, override: "x" }).telemetry;
     expect(TelemetryEvent.safeParse({ ...start, ...fields }).success).toBe(true);
     expect(TelemetryEvent.safeParse({ ...start, override: "x" }).success).toBe(false);
     expect(TelemetryEvent.safeParse({ ...start, zone: "src/billing" }).success).toBe(false);
@@ -362,5 +364,43 @@ describe("jig report --by-zone", () => {
 
   test("the zones are the policy's", () => {
     expect([CORE.name, DEFAULT.name]).toEqual(["core", "default"]);
+  });
+});
+
+describe("evidence across a change of the shadow checks", () => {
+  const now = { fp: "f2", bfp: "b" };
+  const state = (fp: string, bfp?: string) => ({ fp: { "e/v": fp }, ...(bfp === undefined ? {} : { bfp: { "e/v": bfp } }) });
+
+  test("with bfp in the state, the behaviour decides", () => {
+    expect(measured(state("f2", "b"), "e/v", now)).toBe("same");
+    expect(measured(state("f1", "b"), "e/v", now)).toBe("other_shadow");
+    expect(measured(state("f1", "a"), "e/v", now)).toBe("stale");
+    expect(measured(state("f2", "a"), "e/v", now)).toBe("stale");
+  });
+
+  test("a state without bfp, or without it for the variant, compares fp", () => {
+    expect(measured(state("f2"), "e/v", now)).toBe("same");
+    expect(measured(state("f1"), "e/v", now)).toBe("stale");
+    // an fp that happens to equal today's bfp is not the behaviour
+    expect(measured(state("b"), "e/v", now)).toBe("stale");
+    expect(measured({ fp: { "e/v": "f2" }, bfp: {} }, "e/v", now)).toBe("same");
+    expect(measured(state("f2", "b"), "e/other", now)).toBe("stale");
+  });
+
+  const note = (variant: string, n: number) => `/f.yaml ${variant}: ${n} run(s) measured with other shadow checks; their metrics from those checks may be missing`;
+  const old = (zone: string): EvidenceRun => ({ ...run(zone), other_shadow: true });
+
+  test("the notes count the runs of the evidence used, for ranked and refused setups", () => {
+    const runs = [old("default"), old("default"), run("default"), old("core")];
+    // the zone has enough runs: the one of another zone is not used, so not counted
+    expect(recommend(POLICY, { zone: "default", kind: "feature" }, [candidate("e/a", runs)], 1).notes).toContain(note("e/a", 2));
+    const refused = recommend(POLICY, { zone: "core", kind: "feature" }, [candidate("e/b", [old("core")], BARE)], 1);
+    expect(refused.refused).toHaveLength(1);
+    expect(refused.notes).toContain(note("e/b", 1));
+  });
+
+  test("no note when every run had the same checks", () => {
+    const r = recommend(POLICY, { zone: "default", kind: "feature" }, [candidate("e/a", [run("default")])], 1);
+    expect(r.notes.join()).not.toContain("shadow");
   });
 });

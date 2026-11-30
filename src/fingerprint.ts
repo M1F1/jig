@@ -1,8 +1,9 @@
-// A config's fingerprint: what `fp` in telemetry and benchmark states stands for. It reads the prose
-// and rubric files the config names.
+// A config's fingerprints: `fp`, what telemetry and benchmark states identify a config by, and `bfp`,
+// its behaviour without the shadow checks (docs/specs/evidence-fp.md). Both read the prose and rubric
+// files the config names.
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { Loaded } from "./config.ts";
+import type { Factory, Loaded, SlotRef, Stage } from "./config.ts";
 import { JUDGE } from "./judge.ts";
 import { type Plugin, resolveCheck } from "./plugins.ts";
 import { JIG_ROOT, canonical, sha } from "./util.ts";
@@ -28,3 +29,39 @@ export function fingerprint(l: Loaded, plugins: Map<string, Plugin>): string {
   );
   return sha(canonical({ jig: VERSION, cfg, plugins: pl, prose, ...(rubrics.length ? { rubrics: Object.fromEntries(rubrics) } : {}) })).slice(0, 12);
 }
+
+/**
+ * Pure: whether a slot only measures: its effective role (its own, else its plugin's default) is
+ * shadow, and the agent cannot call it. An unknown plugin without a role is not shown to be shadow.
+ */
+function onlyMeasures(ref: SlotRef, plugins: Map<string, Plugin>): boolean {
+  const defaults = plugins.get(ref.plugin)?.manifest.defaults;
+  const role = ref.role ?? (ref.plugin === JUDGE ? "shadow" : defaults?.role);
+  const visibility = ref.visibility ?? defaults?.visibility;
+  // identity is never a tool of the agent
+  return role === "shadow" && (visibility !== "agent" || ref.plugin === "identity");
+}
+
+/** Pure: the config without the slots that only measure: in `slots` and in every gate list. */
+export function withoutShadow(cfg: Factory, plugins: Map<string, Plugin>): Factory {
+  const groups = Object.entries(cfg.slots).map(([group, slots]) => {
+    const all = Object.entries(slots);
+    return { group, all, kept: all.filter(([, ref]) => !onlyMeasures(ref, plugins)) };
+  });
+  const removed = new Set(groups.flatMap((g) => g.all.filter((s) => !g.kept.includes(s)).map(([name]) => `${g.group}.${name}`)));
+  if (!removed.size) return cfg;
+  const gated = <T extends { gate: string[] }>(x: T): T => ({ ...x, gate: x.gate.filter((slot) => !removed.has(slot)) });
+  const stage = (st: Stage): Stage => ({
+    ...gated(st),
+    ...(st.swarm ? { swarm: { ...st.swarm, roles: Object.fromEntries(Object.entries(st.swarm.roles).map(([id, role]) => [id, gated(role)])) } } : {}),
+  });
+  return {
+    ...cfg,
+    // a group that held only shadow slots goes with them
+    slots: Object.fromEntries(groups.filter((g) => g.kept.length || !g.all.length).map((g) => [g.group, Object.fromEntries(g.kept)])),
+    workflow: Object.fromEntries(Object.entries(cfg.workflow).map(([id, st]) => [id, stage(st)])),
+  };
+}
+
+/** Edge: the behaviour fingerprint: `fingerprint` of the config without its shadow checks. */
+export const behaviourFingerprint = (l: Loaded, plugins: Map<string, Plugin>) => fingerprint({ ...l, cfg: withoutShadow(l.cfg, plugins) }, plugins);

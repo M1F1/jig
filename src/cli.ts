@@ -10,6 +10,7 @@ import { calibrate, planBench, reportOf, resumeBench, startBench, validateSuite 
 import { JUDGE, JUDGE_PARAM_TYPES, renderCalibration } from "./judge.ts";
 import { INTERFACE_MODES, TASK_SOURCES, splitCommand } from "./mine.ts";
 import { dryRun, printFindings } from "./check.ts";
+import { behaviourFingerprint } from "./fingerprint.ts";
 import { type Loaded, loadFactory, topology } from "./config.ts";
 import { type Op, apply, check as checkGraph, describe, format, mermaid, value } from "./graph.ts";
 import { loadPlugins } from "./plugins.ts";
@@ -181,7 +182,9 @@ function plan(l: Loaded) {
     console.log(`  ${id}: harness=${st.harness} gates=[${fmt(c.gates)}] agent-tools=[${c.agentTools.map((x) => x.slot).join(", ") || "-"}] hidden=[${fmt(c.hidden)}] max_rounds=${st.max_rounds}`);
   });
   console.log(`\nexperiments: ${Object.entries(experiments).map(([k, e]) => `${k}{${Object.keys(e.variants).join(",")}}×${e.repeats}`).join(" ") || "-"}`);
-  console.log(`variant: ${l.variant}\ntopo: ${topology(l.cfg)}\nfingerprint: ${fingerprint(l, plugins)}`);
+  const fp = fingerprint(l, plugins);
+  const bfp = behaviourFingerprint(l, plugins);
+  console.log(`variant: ${l.variant}\ntopo: ${topology(l.cfg)}\nfingerprint: ${fp}${bfp === fp ? "" : `  bfp: ${bfp}`}`);
 }
 
 const pluginIds = (file: string) => {

@@ -38,7 +38,7 @@ describe("recommendations under a policy", () => {
       fc.property(require, setups, (needs, list) => {
         const policy = parsePolicy({ version: 1, zones: { all: { require: needs, min_runs: 3 } } }).policy!;
         const candidates = list.map((s, i): Candidate => ({
-          factory: "/f.yaml", variant: `e/${i}`, fp: `${i}`, topo: "t", stale: 0,
+          factory: "/f.yaml", variant: `e/${i}`, fp: `${i}`, bfp: `${i}`, topo: "t", stale: 0,
           cfg: resolveFactory({
             version: 1, slots: { v: { security: { plugin: "command" } } },
             workflow: {

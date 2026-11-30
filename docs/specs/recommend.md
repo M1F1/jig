@@ -17,6 +17,7 @@ Where the build differs from the text below, or settles what it leaves open:
 - `followed` is absent when there was no recommendation. `overridden` and the reason are recorded only when something was enforced and lacking.
 - `jig report --by-zone` leaves out the runs of this machine's benchmarks, harness failures, steered and polluted runs. Runs without a recommendation are a third group, outside the followed share.
 - The new `run.start` telemetry fields need the same change in jig-telemetry, which shares the contract.
+- Since `docs/specs/evidence-fp.md`, evidence and `followed` compare the behaviour fingerprint (`bfp`), not `fp`.
 
 ## Why
 

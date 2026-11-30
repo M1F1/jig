@@ -219,6 +219,7 @@ export type BenchState = {
   tasks: string[]; // in suite order
   variants: string[]; // in experiment order: the first one is the baseline
   fp: Record<string, string>;
+  bfp?: Record<string, string>; // each variant's behaviour fingerprint (absent in older benchmarks)
   split?: SplitFilter; // absent in benchmarks from before there were splits
   // how the report reads the runs, as the suite said at the start (absent in older benchmarks)
   trajectory?: Trajectory;

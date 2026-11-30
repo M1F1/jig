@@ -1,6 +1,16 @@
 # Spec: evidence survives a change of the instruments (`bfp`)
 
-Status: draft. It builds on `docs/specs/recommend.md`.
+Status: implemented. It builds on `docs/specs/recommend.md`.
+
+Where the build differs from the text below, or settles what it leaves open:
+- **A shadow check the agent can call stays in `bfp`.** A `role: shadow` slot with `visibility: agent` is a tool the agent sees, so it does not only measure. (A slot bound to `identity` is never such a tool.)
+- "Shadow" is the role in effect: the slot's `role`, else its plugin's default. A judge's default is `shadow`, so a judge without a `role` is left out. A slot of an unknown plugin without a `role` stays.
+- A slot group that held only removed slots goes out with them. The rule is `withoutShadow` in `src/fingerprint.ts`; `measured` in `src/policy.ts` decides whether a run counts.
+- A state with a `bfp` map that lacks a variant compares `fp` for that variant. `--resume` and a running benchmark still refuse any change of `fp`, shadow checks included.
+- The note counts the runs at the evidence level used, of ranked and refused setups, whose `fp` differs from the setup's current one.
+- A run's `require` check borrows the evidence of the same behaviour under another name by `bfp` too.
+- **Pooled metrics are not told apart.** A changed instrument may report a metric under the same name with another meaning (another rubric, another number of samples). The values are mixed, and an objective or constraint on such a metric reads both. The note is the only sign.
+- Only a shadow judge and a shadow `protect_check` are left out of `escaped`, `defects`, recovery and first time right. The failures of any other shadow check count there, so those metrics too may differ between pooled runs.
 
 ## Why
 

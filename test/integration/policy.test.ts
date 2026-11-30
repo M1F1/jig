@@ -122,4 +122,47 @@ describe("a company policy with the scripted agent", () => {
     expect(jig("policy", "check", "--policy", join(dir, "bad.yaml")).err).toContain("only one zone may have no paths");
     expect(existsSync(join(home, "runs"))).toBe(true);
   }, 120_000);
+
+  test("evidence survives a change of a shadow check, with a note, and a run of the changed setup follows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jig-bfp-test-"));
+    const home = join(dir, "home");
+    const project = join(dir, "project");
+    write(project, { "README.md": "demo\n", "jig.policy.yaml": stringify({ version: 1, zones: { all: { min_runs: 1 } } }) });
+    git(project, ["init", "-q", "-b", "main"]);
+    git(project, ["add", "-A"]);
+    git(project, ["commit", "-q", "-m", "init"]);
+    const path = join(dir, "factory.yaml");
+    const measuring = (size: number) => {
+      const meter = { plugin: "command", role: "shadow", visibility: "hidden", params: { cmd: ["printf", `JIG_METRIC size ${size}\\n`] } };
+      return stringify({
+        version: 1,
+        slots: { verification: { meter } },
+        workflow: { implement: { harness: "fake", prompt: "{task}", allow_kinds: ["read", "edit"], gate: ["verification.meter"] } },
+        experiments: { e: { variants: { a: {} } } },
+      });
+    };
+    write(dir, { "factory.yaml": measuring(1), "bench.yaml": stringify({ version: 1, project: "project", tasks: [{ id: "docs", text: "a task" }] }) });
+    const jig = (...args: string[]) => {
+      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), ...args], { env: { ...process.env, JIG_HOME: home } });
+      return { out: r.stdout.toString(), err: r.stderr.toString(), code: r.exitCode };
+    };
+    const recommended = () => JSON.parse(jig("recommend", "--task", "a task", "--project", project, "--json").out).recommendation;
+
+    expect(jig("bench", path, "e", "--suite", join(dir, "bench.yaml"))).toMatchObject({ code: 0 });
+    const before = recommended();
+    expect(before.recommended).toMatchObject({ runs: 1, stale: 0 });
+    expect(before.recommended.bfp).not.toBe(before.recommended.fp);
+    expect(before.notes.join()).not.toContain("shadow");
+
+    write(dir, { "factory.yaml": measuring(2) });
+    const after = recommended();
+    expect(after.recommended).toMatchObject({ runs: 1, stale: 0, bfp: before.recommended.bfp });
+    expect(after.recommended.fp).not.toBe(before.recommended.fp);
+    expect(after.notes).toContain(`${path} e/a: 1 run(s) measured with other shadow checks; their metrics from those checks may be missing`);
+    expect(jig("plan", path, "--variant", "e/a").out).toContain(`fingerprint: ${after.recommended.fp}  bfp: ${after.recommended.bfp}`);
+
+    expect(jig("run", path, "--variant", "e/a", "--project", project, "--task", "a task", "--skip-check")).toMatchObject({ code: 0 });
+    const last = readEvents(join(home, "telemetry.jsonl")).filter((e) => e.span === "run.start").at(-1);
+    expect(last).toMatchObject({ followed: true, fp: after.recommended.fp });
+  }, 120_000);
 });
