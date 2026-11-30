@@ -9,6 +9,7 @@ import { type JudgeParams, SCORE_TOOL } from "./judge.ts";
 import { type ConfigOption, type HarnessAdapter, type HomeSetup, type Launch, type ModelInfo, adapter, hermeticEnv, materialize, modelOf } from "./harness.ts";
 import { type Check, type Plugin, resolveCheck } from "./plugins.ts";
 import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
+import { NOTE_TOOL, VERDICT_TOOL } from "./review.ts";
 import { ACP_CLIENT_CAPABILITIES, type Rpc, type RpcHandlers, spawnRpc } from "./rpc.ts";
 import { type DockerSpec, type McpServerSpec, containerMounts, containerName, wrapLaunch } from "./runner.ts";
 import { type ProxyTeam, teamToolNames } from "./team.ts";
@@ -48,12 +49,21 @@ export const envRefs = (ups: Upstream[]) =>
   ups.flatMap((u) => Object.values(u.env).filter((v) => v.startsWith("ref:env:")).map((v) => v.slice(8)));
 
 /** Tool names the proxy will expose for this stage. */
-export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"]) => [
+export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"], stage?: Pick<Stage, "verdict" | "handoff">) => [
   ...checks.agentTools.map(checkToolName),
   ...upstreams.flatMap((u) => u.allow.map((t) => `${u.name}__${t}`)),
   ...(team ? teamToolNames() : []),
   ...(judge ? [SCORE_TOOL] : []),
+  ...(stage?.verdict ? [VERDICT_TOOL] : []),
+  ...(stage?.handoff ? [NOTE_TOOL] : []),
 ];
+
+/** Pure: the files in a stage's directory through which the kernel and a session's proxy talk. */
+export const stageFiles = (stageDir: string) => ({
+  verdict: join(stageDir, "verdict.json"),
+  note: join(stageDir, "note.json"),
+  visit: join(stageDir, "visit"),
+});
 
 export type OpenedSession = {
   conn: Rpc;
@@ -146,6 +156,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
   const home = join(p.stageDir, "home");
   mkdirSync(home, { recursive: true });
 
+  const files = stageFiles(p.stageDir);
   const proxyCfg: ProxyConfig = {
     ctx: p.ctx,
     telemetry: p.telemetry,
@@ -159,6 +170,9 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     liveAt: p.liveAt,
     team: p.team,
     judge: p.judge,
+    verdict: p.stage.verdict ? files.verdict : undefined,
+    note: p.stage.handoff ? files.note : undefined,
+    visitFile: p.stage.session === "resume" ? files.visit : undefined,
     base: p.base,
   };
   const proxyPath = join(p.stageDir, "proxy.json");
@@ -192,13 +206,16 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
       : // `docker run -e NAME` reads the value from the docker CLI's own env, so the runner's names must pass to it
         { ...hermeticEnv(launch.env, [...envRefs(p.upstreams), ...p.runner.docker.env], p.billing, a.apiKeys), ...dockerCliEnv() };
   const conn = spawnRpc(actualLaunch.cmd, actualLaunch.args, { cwd: p.cwd, env }, p.handlers);
-  const close = async () => {
+  const end = async () => {
     try {
       await conn.close();
     } finally {
       if (stop) await stop();
     }
   };
+  // once: a later session of the stage may use the same container name, which a second stop would remove
+  let closed: Promise<void> | undefined;
+  const close = () => (closed ??= end());
   let init: any;
   try {
     init = await conn.request("initialize", { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 60_000);
@@ -235,7 +252,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
       await close(); // a mode or option the harness refuses must not leave the agent running
       throw e;
     });
-  const exposedProxyTools = proxyToolNames(p.checks, p.upstreams, p.team, p.judge);
+  const exposedProxyTools = proxyToolNames(p.checks, p.upstreams, p.team, p.judge, p.stage);
   const agentVersion: string | undefined = init?.agentInfo?.version ?? (a.versionArgs ? cliVersion(launch.cmd, a.versionArgs) : undefined);
   return { conn: { ...conn, close }, sessionId, agentVersion, adapter: a, pin, configOptions, model: modelOf(configOptions), modes, exposedProxyTools };
 }

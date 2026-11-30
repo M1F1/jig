@@ -154,6 +154,7 @@ export function describe(cfg: Factory) {
       return {
         id, harness: st.harness, options: st.options, gate: st.gate, require: st.require, max_rounds: st.max_rounds, max_visits: st.max_visits,
         allow_kinds: st.allow_kinds, permissions: st.permissions, mcp: st.mcp,
+        ...(st.verdict ? { verdict: true } : {}), ...(st.handoff ? { handoff: true } : {}), ...(st.session ? { session: st.session } : {}),
       };
     }),
     edges: edges(cfg).filter((e) => e.to !== "end" || e.explicit || e.status === "pass"),

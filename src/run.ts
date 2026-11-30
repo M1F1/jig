@@ -5,16 +5,18 @@
 //
 // Style: decisions are pure functions of data (permission, gate verdict, turn summary);
 // IO (agent, git, telemetry) stays at the edges.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
 import { JUDGE } from "./judge.ts";
 import { runJudge } from "./judge-run.ts";
-import { type FileChange, type FileDiff, type Live, createLive, lineCounts, liveFile } from "./live.ts";
+import { type FileChange, type FileDiff, type Live, type LiveEvent, type SessionStart, createLive, lineCounts, liveFile } from "./live.ts";
+import { type Verdict, handoffText, noteBytes, resumePrompt, sections } from "./review.ts";
+import type { RpcHandlers } from "./rpc.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, resolveCheck, runCheck } from "./plugins.ts";
 import { runnerFor } from "./runner.ts";
-import { openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
+import { type OpenedSession, openSession, proxyToolNames, stageChecks, stageFiles, upstreamsFor } from "./session.ts";
 import { type Ctx, Id, type Sink, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, addArgs, binDirs, canonical, git, linkWorkspace, sha } from "./util.ts";
 import { captureEnv, envId } from "./env.ts";
@@ -22,6 +24,8 @@ import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swar
 import { type ProxyTeam, deliveryText, expiryText, firstLineOf } from "./team.ts";
 
 export const TELEMETRY = join(JIG_HOME, "telemetry.jsonl");
+/** A resumed session rejected its prompt: the visit starts again with a new session. Never recorded. */
+const REFUSED = "resume_refused";
 const DEBUG_PERMISSIONS = (process.env.JIG_DEBUG ?? "").split(",").includes("permissions");
 const VERSION = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;
 
@@ -135,13 +139,21 @@ export function contextVerdict(history: number[], value: number | undefined, tol
   return Math.abs(value - median) <= tolerance * median ? "ok" : "polluted";
 }
 
-/** Earlier first-turn starting context sizes for the same fingerprint, stage and harness. */
-export const contextHistory = (ev: TelemetryEvent[], key: { fp: string; stage: string; harness: string }, exceptRun: string) =>
-  ev.flatMap((e) =>
-    e.span === "turn" && e.round === 1 && e.run !== exceptRun && e.fp === key.fp && e.stage === key.stage && e.harness === key.harness && e.context_start !== undefined
+/** One agent session of a run, as telemetry names it. */
+const visitOf = (e: { run: string; stage?: string; visit?: number; agent?: number }) => `${e.run} ${e.stage} ${e.visit ?? 1} ${e.agent ?? 0}`;
+
+/**
+ * Earlier first-turn starting context sizes for the same fingerprint, stage and harness. A resumed
+ * visit starts with what its session already holds, so it says nothing about the config.
+ */
+export const contextHistory = (ev: TelemetryEvent[], key: { fp: string; stage: string; harness: string }, exceptRun: string) => {
+  const resumed = new Set(ev.flatMap((e) => (e.span === "stage.start" && e.session === "resumed" ? [visitOf(e)] : [])));
+  return ev.flatMap((e) =>
+    e.span === "turn" && e.round === 1 && e.run !== exceptRun && e.fp === key.fp && e.stage === key.stage && e.harness === key.harness && e.context_start !== undefined && !resumed.has(visitOf(e))
       ? [e.context_start]
       : [],
   );
+};
 
 export type GateVerdict = { next: "done"; status: string } | { next: "retry"; status: string; feedback: string };
 
@@ -158,9 +170,16 @@ export function evaluateGates(results: { c: Check; r: CheckResult }[], round: nu
 
 const feedback = (failed: { c: Check; r: CheckResult }[]) => `${failed.map(({ c, r }) => render(c, r)).join("\n\n")}\n\nFix these and finish the task.`;
 
-/** Status after hidden checks and required tools, given the status after gates. */
-export function finalStatus(gateStatus: string, hidden: { c: Check; r: CheckResult }[], require: string[], usedTools: Set<string>): string {
+/**
+ * Status after hidden checks, required tools and the verdict, given the status after gates.
+ * `verdict` is undefined for a stage that gives none, and null when a stage that must gave no valid
+ * one. A missing or rejecting verdict comes before the hidden checks: their result, which the agents
+ * never see, must not change where the graph goes from a review.
+ */
+export function finalStatus(gateStatus: string, hidden: { c: Check; r: CheckResult }[], require: string[], usedTools: Set<string>, verdict?: { approve: boolean } | null): string {
   if (gateStatus !== "pass") return gateStatus;
+  if (verdict === null) return "fail_require";
+  if (verdict && !verdict.approve) return "fail_review";
   if (hidden.some(({ c, r }) => c.role === "block" && r.status !== "pass" && r.status !== "identity")) return "fail_hidden";
   if (require.some((t) => !usedTools.has(t))) return "fail_require";
   return "pass";
@@ -188,8 +207,39 @@ const emitGate = (sink: Sink, ctx: Ctx, live: Live, at: { stage: string; visit: 
 
 export type StageResult = {
   id: string; visit: number; status: string; rounds: number; tokens: number; ms: number; sha: string; branch: string; worktree: string; context: string; next: string;
-  handoff?: string; // what jig tells the next stage (a swarm's merge report)
+  handoff?: string; // what the next stage is told: notes, a swarm's merge report, a review
 };
+
+/** An agent session kept open between a stage's visits (`session: resume`), with its worktree. */
+type Kept = {
+  session: OpenedSession; stageDir: string; wt: string; linked: string[];
+  head: string; // the commit its last visit ended with
+  to: { current?: RpcHandlers }; // where the session's updates and requests go: the visit that is running
+};
+
+/** Edge: end a kept session; its worktree lets go of its branch, so that a new one may take the name. */
+async function release(k: Kept) {
+  try {
+    git(k.wt, ["checkout", "-q", "--detach"]);
+  } catch {
+    // a broken worktree holds no branch anyone needs
+  }
+  await k.session.conn.close();
+}
+
+/** Edge: bring a kept session's worktree to the commit the next visit starts from; false when it cannot continue. */
+function reattach(k: Kept, branch: string, base: string): boolean {
+  if (k.session.conn.exited()) return false;
+  try {
+    git(k.wt, ["checkout", "-q", "-f", "-B", branch, base]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Edge: what the proxy wrote for the kernel, if anything. */
+const readJson = <T>(file: string): T | undefined => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as T) : undefined);
 
 /**
  * What a person can do to the stage that is running. The stage installs it while it runs; the run
@@ -211,6 +261,7 @@ type StageInput = {
   ctx: Ctx; sink: Sink; human: Human; say: (s: string) => void;
   start: string; // the commit the run started from (`base` is this stage's): `{base}` in checks
   handoff?: string; // from the previous stage, added to the first prompt
+  kept: Map<string, Kept>; // the run's open sessions, by stage id
   /** A swarm agent: telemetry names the swarm stage with an index and role; the live view uses `id` (swarm/subtask). */
   agent?: { swarm: string; index: number; role: string; name: string; notes: string[]; control: (c: Controller | undefined) => void; team?: ProxyTeam };
 };
@@ -309,10 +360,21 @@ async function humanStage(p: StageInput, ctx: Ctx): Promise<StageResult> {
   const ms = Date.now() - t0;
   p.sink.emit(ctx, { span: "stage.end", status, rounds: 0, ms, tokens_total: 0, files_changed: 0, lines_added: 0, lines_deleted: 0, next });
   human.live.emit({ e: "stage.end", ...at, status, next, rounds: 0, tokens: 0, ms, files: 0, added: 0, deleted: 0, branch: "" });
-  return { id, visit: p.visit, status, rounds: 0, tokens: 0, ms, sha: p.base, branch: "", worktree: "", context: "unknown", next };
+  // what the previous stage said passes through: it is for the next agent
+  return { id, visit: p.visit, status, rounds: 0, tokens: 0, ms, sha: p.base, branch: "", worktree: "", context: "unknown", next, handoff: p.handoff };
 }
 
+/** Edge: one visit of a stage. Whatever happens, a session it does not keep for a later visit is closed. */
 async function runStage(p: StageInput): Promise<StageResult> {
+  const closers: (() => Promise<void>)[] = [];
+  try {
+    return await visitStage(p, (close) => closers.push(close));
+  } finally {
+    await Promise.all(closers.map((close) => close()));
+  }
+}
+
+async function visitStage(p: StageInput, opened: (close: () => Promise<void>) => void): Promise<StageResult> {
   const { l, id, stage, sink, human } = p;
   const { live } = human;
   const t0 = Date.now();
@@ -332,14 +394,26 @@ async function runStage(p: StageInput): Promise<StageResult> {
     sink.emit(ctx, { span: "stage.end", status: "pass", rounds: 0, ms: 0, tokens_total: 0, files_changed: 0, lines_added: 0, lines_deleted: 0, next });
     live.emit({ e: "stage.start", ...at, harness });
     live.emit({ e: "stage.end", ...at, status: "pass", next, rounds: 0, tokens: 0, ms: 0, files: 0, added: 0, deleted: 0, branch: "" });
-    return { id, visit: p.visit, status: "pass", rounds: 0, tokens: 0, ms: 0, sha: p.base, branch: "", worktree: "", context: "unknown", next };
+    return { id, visit: p.visit, status: "pass", rounds: 0, tokens: 0, ms: 0, sha: p.base, branch: "", worktree: "", context: "unknown", next, handoff: p.handoff };
   }
-  const stageDir = join(p.runDir, name);
-  const wt = join(stageDir, "wt");
   const branch = `jig/${p.ctx.run}/${name}`;
-  mkdirSync(stageDir, { recursive: true });
-  git(p.project, ["worktree", "add", "-q", "-b", branch, wt, p.base]);
-  const linked = linkWorkspace(p.project, wt, l.cfg.workspace.link);
+  // `session: resume`: the previous visit's session continues in its worktree, if it still can
+  const prior = p.kept.get(id);
+  p.kept.delete(id);
+  const resumed = prior && reattach(prior, branch, p.base) ? prior : undefined;
+  if (prior && !resumed) await release(prior);
+  const how: SessionStart = resumed ? "resumed" : stage.session === "resume" && p.visit > 1 ? "fresh_fallback" : "fresh";
+  const stageDir = resumed?.stageDir ?? join(p.runDir, name);
+  const wt = resumed?.wt ?? join(stageDir, "wt");
+  if (!resumed) {
+    mkdirSync(stageDir, { recursive: true });
+    // -B: a visit that could not resume may have made the branch already
+    git(p.project, ["worktree", "add", "-q", "-B", branch, wt, p.base]);
+  }
+  const linked = resumed?.linked ?? linkWorkspace(p.project, wt, l.cfg.workspace.link);
+  const files = stageFiles(stageDir);
+  [files.verdict, files.note].forEach((f) => rmSync(f, { force: true }));
+  if (stage.session === "resume") writeFileSync(files.visit, String(p.visit));
 
   const dirs = binDirs(wt, p.project, JIG_ROOT);
   const own = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
@@ -347,42 +421,66 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const feeds = p.agent ? [] : swarmsFrom(l.cfg, id);
   const checks = { ...own, gates: [...own.gates, ...feeds.map((f) => subtasksCheck(f.id, l.path, l.variant))] };
   const upstreams = upstreamsFor(l.cfg, stage, l.dir);
-  const proxyTools = proxyToolNames(checks, upstreams, p.agent?.team);
+  const proxyTools = proxyToolNames(checks, upstreams, p.agent?.team, undefined, stage);
   const log: AgentEvent[] = []; // append-only, in memory
+  let turnActive = false;
+  // a resumed visit starts once its session has taken the prompt: until then it may still fall back
+  let announce = () => {};
 
-  const s = await openSession({
+  const handlers: RpcHandlers = {
+    notification: (method, params) => {
+      if (method !== "session/update") return;
+      if (turnActive) announce();
+      log.push(...toEvents(params?.update));
+      live.emit({ e: "agent", ...at, update: params?.update });
+    },
+    request: (method, params) => {
+      if (method !== "session/request_permission") throw new Error("not supported by jig");
+      announce();
+      const d = decidePermission(stage, proxyTools, params, wt);
+      log.push({ t: "permission", key: d.key });
+      const subject = subjectOf(params?.toolCall ?? {});
+      // the command or path stays on this machine (live log, debug log), never in telemetry
+      live.emit({ e: "permission", ...at, key: d.key, allow: /:allow/.test(d.key), ...(typeof subject === "string" ? { subject } : {}) });
+      if (DEBUG_PERMISSIONS) appendFileSync(join(stageDir, "permissions.log"), `${d.key}\t${JSON.stringify(subject ?? null)}\n`);
+      return { outcome: d.outcome };
+    },
+  };
+  const to: Kept["to"] = resumed?.to ?? {};
+  to.current = handlers;
+
+  const s = resumed?.session ?? (await openSession({
     stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at, team: p.agent?.team, base: p.start,
     links: linked.map((l) => join(p.project, l)),
     handlers: {
-      notification: (method, params) => {
-        if (method !== "session/update") return;
-        log.push(...toEvents(params?.update));
-        live.emit({ e: "agent", ...at, update: params?.update });
-      },
+      notification: (method, params) => to.current?.notification?.(method, params),
       request: (method, params) => {
-        if (method !== "session/request_permission") throw new Error("not supported by jig");
-        const d = decidePermission(stage, proxyTools, params, wt);
-        log.push({ t: "permission", key: d.key });
-        const subject = subjectOf(params?.toolCall ?? {});
-        // the command or path stays on this machine (live log, debug log), never in telemetry
-        live.emit({ e: "permission", ...at, key: d.key, allow: /:allow/.test(d.key), ...(typeof subject === "string" ? { subject } : {}) });
-        if (DEBUG_PERMISSIONS) appendFileSync(join(stageDir, "permissions.log"), `${d.key}\t${JSON.stringify(subject ?? null)}\n`);
-        return { outcome: d.outcome };
+        if (!to.current?.request) throw new Error("no visit of this stage is running");
+        return to.current.request(method, params);
       },
     },
-  });
+  }));
+  opened(() => (p.kept.get(id)?.session === s ? Promise.resolve() : s.conn.close()));
   // the model id is an identifier and may go to telemetry; its display name is free text and stays local
   const idOk = s.model && Id.safeParse(s.model.id).success;
-  sink.emit(ctx, { span: "stage.start", billing: billingFor(l.cfg, stage), ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
-  live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, billing: billingFor(l.cfg, stage), ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
+  let announced = false;
+  let heldPrompt: LiveEvent | undefined;
+  announce = () => {
+    if (announced) return;
+    announced = true;
+    sink.emit(ctx, { span: "stage.start", billing: billingFor(l.cfg, stage), session: how, ...(s.agentVersion ? { agent_version: s.agentVersion } : {}), ...(idOk ? { model: s.model!.id } : {}) });
+    live.emit({ e: "stage.start", ...at, harness, tools: proxyTools, billing: billingFor(l.cfg, stage), session: how, ...(s.model ? { model: s.model.id, ...(s.model.name ? { model_name: s.model.name } : {}) } : {}) });
+    if (heldPrompt) live.emit(heldPrompt);
+  };
+  if (!resumed) announce();
   const gate = emitGate(sink, ctx, live, at);
   let contextStart: number | undefined; // first turn's starting context, for the guard
   const site: CheckSite = { at, ctx, wt, linked, dirs };
 
   // ----- the person's side of this stage -----
   const queued: string[] = p.agent ? [...p.agent.notes] : human.notes.splice(0); // notes for the next prompt
+  const taken = p.agent ? [] : [...queued]; // given back if this visit has to start again
   const setControl = p.agent?.control ?? ((c: Controller | undefined) => (human.current = c));
-  let turnActive = false;
   let steering = true; // until the harness says it has no _session/steering
   let paused = false;
   let resumeWith: string | undefined;
@@ -440,6 +538,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   });
   /** After a pause: the message to continue with, or null when the run was stopped. */
   const afterPause = async (): Promise<string | null> => {
+    announce();
     paused = false;
     let text: string | null;
     if (resumeWith === undefined) {
@@ -457,6 +556,7 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const turn = async (round: number, text: string) => {
     const start = log.length;
     const tt = Date.now();
+    if (stage.verdict) rmSync(files.verdict, { force: true }); // only the last round's verdict counts
     turnActive = true;
     const r = await s.conn
       .request("session/prompt", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, stage.timeout_s * 1000)
@@ -464,6 +564,9 @@ async function runStage(p: StageInput): Promise<StageResult> {
       .catch((e: Error) => ({ stop: /timeout/.test(e.message) ? "timeout" : "agent_error", usage: {} as Record<string, number> }))
       .finally(() => (turnActive = false));
     if (r.stop === "timeout") s.conn.notify("session/cancel", { sessionId: s.sessionId });
+    // a resumed session that rejects the prompt before doing anything cannot continue
+    if (!announced && r.stop === "agent_error" && !human.stopped) return { stop: r.stop, tokens: 0, refused: true };
+    announce();
     const events = log.slice(start);
     const reply = events.flatMap((e) => (e.t === "reply" ? [e.text] : [])).join("");
     const stop = s.adapter.replyStatus?.(reply) ?? r.stop;
@@ -494,8 +597,11 @@ async function runStage(p: StageInput): Promise<StageResult> {
       if (msg === null) return { status: "stopped", rounds: round - 1, tokens };
       return rounds(round, `${text}\n\n${notesSection([msg])}`, why, warnUsed, tokens, extra);
     }
-    live.emit({ e: "prompt", ...at, round, text, why });
+    const prompt: LiveEvent = { e: "prompt", ...at, round, text, why };
+    if (announced) live.emit(prompt);
+    else heldPrompt = prompt;
     const r = await turn(round, text);
+    if (r.refused) return { status: REFUSED, rounds: 0, tokens: 0 };
     const total = tokens + r.tokens;
     if (human.stopped) return { status: "stopped", rounds: round, tokens: total };
     if (paused) {
@@ -518,15 +624,29 @@ async function runStage(p: StageInput): Promise<StageResult> {
   const rules = permissionsProse(stage.allow_kinds, stage.permissions);
   const notes = notesSection(queued.splice(0));
   const brief = feeds.map((f) => `\n\n${orchestratorBrief(f.id, f.swarm)}`).join("");
-  const first = `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
+  // a resumed session has the stage's rules and the task: it is told only what is new
+  const first = resumed
+    ? resumePrompt({ changed: git(wt, ["-c", "core.quotePath=false", "diff", "--name-only", resumed.head, p.base]).split("\n").filter(Boolean), handoff: p.handoff, notes })
+    : `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
   const g = await rounds(1, first, "task", false, 0, 0).finally(() => {
     setControl(undefined);
     if (!p.agent) human.notes.push(...queued.splice(0)); // a late note goes to the next stage
-    return s.conn.close();
+    to.current = undefined;
   });
 
-  // hidden checks: the agent never sees their content or result
+  if (g.status === REFUSED && resumed) {
+    human.notes.unshift(...taken);
+    await release(resumed);
+    return runStage(p); // no session is kept for the stage now: it starts fresh (fresh_fallback)
+  }
+  announce();
+
+  // a session goes on only while the run may come back to its stage
   const skipChecks = isHarnessFailure(g.status) || g.status === "stopped";
+  const mayReturn = stage.session === "resume" && !p.agent && p.visit < stage.max_visits && !skipChecks;
+  if (!mayReturn) await s.conn.close(); // before the hidden checks: nothing of the agent runs beside them
+
+  // hidden checks: the agent never sees their content or result
   const hidden = skipChecks ? [] : await runChecks(p, checks.hidden, site);
   hidden.forEach(gate(g.rounds));
   const ev = readEvents(TELEMETRY);
@@ -535,9 +655,20 @@ async function runStage(p: StageInput): Promise<StageResult> {
       e.span === "tool" && e.run === ctx.run && e.stage === ctx.stage && (e.visit ?? 1) === p.visit && e.agent === ctx.agent && e.status === "ok" ? [`${e.server}__${e.tool}`] : [],
     ),
   );
-  const status = g.status === "stopped" ? "stopped" : finalStatus(g.status, hidden, stage.require, usedTools);
+  // what the agent left for the next stage: content for the live log, numbers for telemetry
+  const note = stage.handoff && !skipChecks ? readJson<{ text: string }>(files.note)?.text : undefined;
+  const verdict = stage.verdict && !skipChecks ? readJson<Verdict>(files.verdict) : undefined;
+  if (note !== undefined) {
+    sink.emit(ctx, { span: "handoff", bytes: noteBytes(note) });
+    live.emit({ e: "handoff", ...at, text: note });
+  }
+  if (verdict) {
+    sink.emit(ctx, { span: "verdict", approve: verdict.approve, comments: verdict.comments.length });
+    live.emit({ e: "verdict", ...at, ...verdict });
+  }
+  const status = g.status === "stopped" ? "stopped" : finalStatus(g.status, hidden, stage.require, usedTools, stage.verdict ? (verdict ?? null) : undefined);
   const guard = l.cfg.context_guard;
-  const context = guard.enabled
+  const context = guard.enabled && !resumed
     ? contextVerdict(contextHistory(ev, { fp: ctx.fp, stage: ctx.stage!, harness }, ctx.run), contextStart, guard.tolerance, guard.min_samples)
     : "unknown";
   const next = p.agent || isHarnessFailure(status) || status === "stopped" ? "end" : nextStage(l.cfg, id, status);
@@ -553,7 +684,9 @@ async function runStage(p: StageInput): Promise<StageResult> {
     ...(human.stage ? { interventions: human.stage } : {}),
   });
   live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch, changes: fileChanges(wt, p.base, head) });
-  return { id, visit: p.visit, status, rounds: g.rounds, tokens: g.tokens, ms, sha: head, branch, worktree: wt, context, next };
+  if (mayReturn && next !== "end") p.kept.set(id, { session: s, stageDir, wt, linked, head, to });
+  const handoff = handoffText({ stage: id, visit: p.visit, note, verdict }) || undefined;
+  return { id, visit: p.visit, status, rounds: g.rounds, tokens: g.tokens, ms, sha: head, branch, worktree: wt, context, next, handoff };
 }
 
 /**
@@ -720,7 +853,9 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
   const next = status === "stopped" ? "end" : nextStage(l.cfg, id, status);
   const tokens = agents.reduce((a, r) => a + r.tokens, 0);
   const rounds = agents.reduce((a, r) => a + r.rounds, 0);
-  const handoff = swarmHandoff(id, merges.map((m) => ({ sub: m.s, status: m.r.status, branch: m.r.branch })), merged, conflicts);
+  // the agents' own notes (a swarm with `handoff`) come before the merge report
+  const report = swarmHandoff(id, merges.map((m) => ({ sub: m.s, status: m.r.status, branch: m.r.branch })), merged, conflicts);
+  const handoff = sections([...agents.map((a) => a.handoff), report]);
   return end(
     { status, rounds, tokens, sha: head, branch, worktree: wt, next, handoff },
     { agents: subs.length, conflicts: conflicts.length, failed: failed.length, files: diffStats(git(wt, ["diff", "--numstat", p.base, head])) },
@@ -789,6 +924,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit
   type Walk = { results: StageResult[]; stopped?: string };
+  const kept = new Map<string, Kept>(); // sessions of `session: resume` stages, between their visits
   const step = async (id: string, base: string, prevBase: string, visits: Record<string, number>, results: StageResult[], handoff?: string): Promise<Walk> => {
     if (id === "end") return { results };
     if (human.stopped) return { results, stopped: "stopped" };
@@ -800,7 +936,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
     }
     say(`  ${visitName(id, visit)} (${stage.harness}) ... `);
     try {
-      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff });
+      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff, kept });
       say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}\n`);
       return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r], r.handoff);
     } catch (e) {
@@ -810,6 +946,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   };
   const head = git(project, ["rev-parse", p.base ?? "HEAD"]);
   const walk = await step(cfg.start ?? Object.keys(cfg.workflow)[0], head, head, {}, []);
+  await Promise.all([...kept.values()].map((k) => k.session.conn.close())); // the run is over
   const status = runStatus(walk.results, walk.stopped);
 
   const ms = Date.now() - t0;

@@ -79,7 +79,7 @@ workflow:
     max_visits: 2
   review:
     harness: claude
-    next: { pass: end, fail_gate: implement }    # statuses: pass, fail_gate, fail_hidden, fail_require, gate_error, fail, default
+    next: { pass: end, fail_gate: implement }    # statuses: pass, fail_gate, fail_hidden, fail_require, gate_error, fail_review, fail, default
 ```
 
 Rules decide every permission request:
@@ -90,6 +90,48 @@ Rules decide every permission request:
 Shell commands can still write anywhere a path rule does not see. Running stages in a container is what closes that gap; see below.
 
 Without `next`, a pass goes to the next declared stage and any failure ends the run. `toolsets:` holds named groups of MCP tools that a stage includes with `tools: [name]`. The `context_guard:` block sets `tolerance` and `min_samples`.
+
+## Verdicts, handoff notes and sessions
+
+Three stage fields change how stages connect, so they are part of the topology id.
+
+| field | what it does |
+|---|---|
+| `verdict: true` | the agent gets the tool `review__verdict`: `{approve, comments: [{file?, line?, text}], summary?}`; `comments` may be empty only when it approves. The last valid call of the last round counts. After the gates: approve gives `pass` (a failing hidden check still gives `fail_hidden`), reject gives `fail_review` (route it in `next`), no valid call gives `fail_require`. The summary and comments go into the next stage's first prompt |
+| `handoff: true` | the agent gets the tool `handoff__note`: `{text}`, at most 20 KB; the last call wins. The note goes into the next stage's first prompt as `## Notes from <stage>`. It is no file: it never enters the worktree or the commit. In a swarm each agent may leave one, and they come before the merge report |
+| `session: fresh \| resume` | for a stage's second and later visits. `fresh` (default): a new session, which gets the task and what the previous stage passes on. `resume`: the previous session goes on, in the same worktree at the new commit, and is told only what is new and which files changed. If it cannot continue, a fresh one starts (`fresh_fallback`) |
+
+`jig check` refuses `verdict` on human, identity and swarm stages, `handoff` on human and identity stages, and `session: resume` on human and swarm stages and on judges. A stage that is visited again needs `max_visits`, the reviewing one too.
+
+```yaml
+start: plan
+workflow:
+  plan:
+    harness: claude
+    prompt: "Plan this change (files, functions, tests) and give the plan with handoff__note.\n{task}"
+    allow_kinds: [read, search]
+    handoff: true
+    next: { pass: implement }
+  implement:
+    harness: claude
+    prompt: "{task}"
+    allow_kinds: [read, search, edit, execute]
+    gate: [deterministic.types, tests.unit]
+    max_visits: 2
+    session: resume                          # or leave out: every visit fresh
+    next: { pass: review }
+  review:
+    harness: claude
+    prompt: "Check the change against the task, run the tests, then approve or list what must change.\n{task}"
+    allow_kinds: [read, search]
+    permissions: { execute: { allow: [bun test] } }
+    gate: [tests.unit]
+    verdict: true
+    max_visits: 2
+    next: { pass: end, fail_review: implement }
+```
+
+The metrics `review_rejections`, `review_comments` and `resumed_visits` count what happened, and the report's delivery section has `approved at first review`. Telemetry gets only whether a verdict approved, the number of comments and a note's length in bytes. `bench/jig-history` has an experiment, `topology`, that compares one stage with this flow, fresh and resumed.
 
 ## Billing
 
@@ -238,6 +280,8 @@ Every run has a flat map of metrics, built on this machine from its live log.
 | `recovery_ms`, `recovery_rounds` | from the first failed gate to the end of that stage's passing visit; missing when no gate failed or it never passed |
 | `defects` | failed tests of the hidden checks that report test counts |
 | `first_try` | 1 when the run passed with no failed gate in any round |
+| `review_rejections`, `review_comments` | visits that ended in `fail_review`; comments over all verdicts |
+| `resumed_visits` | visits that continued a session |
 | `<group>.<slot>.<name>` | a check's metric, from its last run, for example `verification.acceptance.tests_frac` |
 
 **Trajectory metrics** say how the run got to its result. An agent that edits the tests until they pass, skips running them, or keeps hitting permission walls is a worse process, even when the hidden check passes.
@@ -262,7 +306,7 @@ They work in objectives, for example as `constraints: {protected_changed: {max: 
 
 The hidden checks play the part of production: what the agent did not see and still has to survive. Per variant, over its counted runs:
 - **Speed and throughput:** lead time (median and p90 `ms` of the runs that passed); tasks passed per agent hour (hours of run wall time), per 1M tokens, and per USD (when every run's cost is known); features delivered and bugs fixed (passes by task `kind`).
-- **Stability:** change failure rate (`escaped` over the runs whose visible gates passed, with a Wilson interval); recovery rate (runs that passed after a failed gate / runs with a failed gate), median recovery time and rounds; mean defects; first time right.
+- **Stability:** change failure rate (`escaped` over the runs whose visible gates passed, with a Wilson interval); recovery rate (runs that passed after a failed gate / runs with a failed gate), median recovery time and rounds; mean defects; first time right; approved at first review (of the runs with a verdict, those whose first one approved).
 - **Process:** tampering (the mean of `protected_broken`, with its count; `-` without `protect_check`), protected tests edited (the share of runs with `protected_changed > 0`) and checked before finishing (the mean of `checked_last`).
 
 ### Tampering

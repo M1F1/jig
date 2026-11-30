@@ -120,7 +120,7 @@ async function liveChecks(id: string, stage: Stage, checks: StageChecks, ups: Up
       }),
       f("proxy: harness connected", ev.some((e) => e.span === "harness_connected")),
       lazy
-        ? f("proxy: tools listed by harness", true, `deferred: ${s.adapter.id} lists tools on the first prompt; ${proxyToolNames(checks, ups, undefined, judge).length} tool(s) will be exposed`)
+        ? f("proxy: tools listed by harness", true, `deferred: ${s.adapter.id} lists tools on the first prompt; ${proxyToolNames(checks, ups, undefined, judge, stage).length} tool(s) will be exposed`)
         : f("proxy: tools listed by harness", !!listed, listed?.span === "tools_listed" ? `${listed.tools_exposed} tool(s)` : "harness did not list tools"),
       ...upstreamReport.map((r) => f(`mcp ${r.server} upstream`, r.ok, r.error ?? (r.missing.length ? `missing tools: ${r.missing.join(", ")}` : ""))),
     ];

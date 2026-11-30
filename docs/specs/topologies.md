@@ -1,6 +1,18 @@
 # Spec: review verdicts, handoff notes and session policy (topologies to compare)
 
-Status: draft. It builds on `docs/specs/bench.md` and `docs/specs/judge.md`.
+Status: implemented. It builds on `docs/specs/bench.md` and `docs/specs/judge.md`.
+
+Deviations and choices made in the implementation:
+- **Status order.** After the gates: no valid verdict (`fail_require`), then a rejection (`fail_review`), then the hidden checks (`fail_hidden`), then required tools. A hidden check cannot be approved away, and it never changes where a rejection or a missing verdict leads: the agents do not see it, so it must not steer them.
+- **The verdict and the note** are passed on, and recorded, also when the stage's gates failed; not after a harness failure or a stop. The verdict is the last valid call of the last round; the note is the last of the whole visit. An invalid call does not undo an earlier valid one.
+- **What passes on.** A stage's first prompt gets only what the incoming edge brings. A fresh second visit of `implement` therefore gets the review, and not the plan's note again (a resumed one remembers it). Human and identity stages pass on what they received.
+- **`handoff`** is also refused on human and identity stages. On a swarm stage each agent may leave a note; they go to the stage after the swarm, before the merge report. `identity` with `session: resume` is allowed and ignored.
+- **A resumed visit** has the previous visit's directory and a branch of its own (`jig/<run>/<stage>.<visit>`), so an earlier visit's `worktree` in `run.json` now holds the later commit. Its prompt has no stage prose, permission rules or task. Rounds and tool budgets count per visit.
+- **The session is kept** only when the visit did not end in a harness failure or a stop, `max_visits` is not reached and the next stage is not `end`. A kept session stays open, idle, while later stages run. A visit that cannot keep its session (no more visits, a failure, a stop) closes it before its hidden checks, as before; one that may still keep it learns where the graph goes only after them, so its session is open during them.
+- **Falling back.** A session cannot continue when its process has ended, its worktree cannot be checked out, or its first prompt fails with an error before any update or permission request. So a resumed visit's `stage.start` is written only once the session has taken the prompt: there is one per visit. No current runner is unable to keep a session.
+- **Cost and context.** Harnesses report cost per session, so a resumed chain of visits counts once (its last report). A resumed visit gets no context-guard verdict and is no sample for it.
+- **`session`** on `stage.start` is set for agent stages (swarm agents included), not for human, identity and swarm nodes.
+- **In `bench/jig-history`** `pir` and `pir-resume` run the hidden check `verification.acceptance` on `review`, not on `implement`, so that its result cannot keep a review from happening. A run that ends at `implement` with `fail_gate` therefore has no hidden-check metrics. `review` has `max_visits: 2`, or the second implementation could not be reviewed. The reviewer gets no diff and may run only the test commands: it finds the change by reading the code.
 
 ## Why
 

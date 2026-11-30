@@ -33,7 +33,7 @@ kernel      run · check · session · proxy · env ·     runs agents, git, pro
             bench-run · bench-mine · snapshot · judge-run
 domain      config · graph · permissions · swarm ·    pure rules over configs and logs
             stats · plugins · harness · runner · bench ·
-            metrics · objective · numbers · mine · judge
+            metrics · objective · numbers · mine · judge · review
 contracts   live · telemetry · rpc · util             formats and small helpers
 ```
 

@@ -103,6 +103,16 @@ export function feedLine(e) {
         text: `⚖ judge ${e.slot} #${e.sample}: ${Object.entries(e.scores).map(([name, s]) => `${name} ${s}`).join(" · ")}`,
         detail: Object.entries(e.reasons ?? {}).map(([name, why]) => `${name}: ${first(why, 300)}`).join("\n") || undefined,
       };
+    case "verdict": {
+      const at = (c) => (c.file ? `${c.file}${c.line ? `:${c.line}` : ""}: ` : c.line ? `line ${c.line}: ` : "");
+      return {
+        kind: e.approve ? "gate" : "warn", stage,
+        text: `${e.approve ? "✓" : "✗"} ${e.stage}: ${e.approve ? "approved" : "changes requested"} · ${e.comments.length} comment(s)`,
+        detail: [e.summary, ...e.comments.map((c) => `${at(c)}${c.text}`)].filter(Boolean).join("\n") || undefined,
+      };
+    }
+    case "handoff":
+      return { kind: "message", stage, text: `✎ note from ${e.stage}`, detail: first(e.text, 300) };
     case "steer":
       return { kind: e.from ? "message" : "steer", stage, text: `✉ ${e.from ? `${e.from} → ${stage}` : "you"}: ${first(e.text, 120)}`, detail: e.via === "injected" ? "delivered now" : e.via === "queued" ? "after this turn" : "continuing with it" };
     case "message":

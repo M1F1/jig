@@ -2,7 +2,7 @@
 // command (the same parser as in the editor adapter). Rendering is a pure reduction:
 // (state, event) → (state, text).
 import { createInterface } from "node:readline";
-import { COMMANDS, type Command, type LiveEvent, type LiveState, follow, judgeLine, liveFile, messageLine, parseInput, reduceState, statusLine } from "./live.ts";
+import { COMMANDS, type Command, type LiveEvent, type LiveState, follow, handoffLine, judgeLine, liveFile, messageLine, parseInput, reduceState, statusLine, verdictLine } from "./live.ts";
 import { type RunStats, emptyStats, k, reduceStats, renderStats, secs, toolsLine } from "./stats.ts";
 
 type Style = { dim: (s: string) => string; bold: (s: string) => string; red: (s: string) => string; green: (s: string) => string; yellow: (s: string) => string; cyan: (s: string) => string };
@@ -47,7 +47,7 @@ function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
     case "run.start":
       return out(`${st.bold(`jig run ${e.run}`)}  ${st.dim(`${e.variant} · topo ${e.topo} · ${e.stages.map((s) => s.id).join(" → ")}`)}\n${st.dim(`task: ${first(e.task, 100)}`)}\n`);
     case "stage.start":
-      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness} `))}${st.cyan("─".repeat(20))}\n${e.tools?.length ? st.dim(`  jig tools: ${e.tools.join(", ")}\n`) : ""}`, { tools: {}, plan: "", jigTools: e.tools ?? [] });
+      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness}${e.session === "resumed" ? " · resumed" : e.session === "fresh_fallback" ? " · fresh (could not resume)" : ""} `))}${st.cyan("─".repeat(20))}\n${e.tools?.length ? st.dim(`  jig tools: ${e.tools.join(", ")}\n`) : ""}`, { tools: {}, plan: "", jigTools: e.tools ?? [] });
     case "turn":
       return out(st.dim(`  ⏱ round ${e.round}: ${secs(e.ms)} · ${k(e.tokens_total ?? (e.tokens_in ?? 0) + (e.tokens_out ?? 0))} tokens${e.tokens_in || e.tokens_out ? ` (${k(e.tokens_in ?? 0)} in / ${k(e.tokens_out ?? 0)} out)` : ""}${e.context_used ? ` · context ${k(e.context_used)}${e.context_size ? `/${k(e.context_size)}` : ""}` : ""} · ${e.stop}\n`));
     case "tool": {
@@ -112,6 +112,10 @@ function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
       return out(`  ${st.cyan("✉")} ${messageLine(e)}\n`);
     case "judge":
       return out(`  ${st.cyan("⚖")} ${judgeLine(e)}\n`);
+    case "verdict":
+      return out(`  ${(e.approve ? st.green : st.red)(verdictLine(e))}\n`);
+    case "handoff":
+      return out(`  ${st.cyan("✎")} ${handoffLine(e)}\n`);
     case "waiting": {
       if (e.for === "message") return out(st.yellow(`  ⏸ paused: type a message to continue (or /stop)\n`));
       if (e.for === "reason") return out(st.yellow(`  ? what should change? type it and press enter\n`));

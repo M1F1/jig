@@ -60,3 +60,45 @@ experiments:
     variants:
       sonnet: {}
       haiku: {workflow.implement.options: {model: haiku}}
+  # topologies over the same task, all with Sonnet (docs/specs/topologies.md): different topology ids
+  topology:
+    repeats: 1
+    variants:
+      single: {}
+      pir:
+        start: plan
+        workflow.plan: &plan
+          harness: claude
+          options: {model: sonnet}
+          prose: prose/plan.md
+          prompt: "{task}"
+          handoff: true
+          allow_kinds: [read, search]
+          next: {pass: implement}
+          timeout_s: 1800
+        workflow.implement.next: &next {pass: review}
+        workflow.implement.max_visits: 2
+        # the hidden check runs on the review stage: its result must not decide whether a review happens
+        workflow.implement.gate: &gate [deterministic.types, deterministic.lint, deterministic.arch, tests.unit]
+        workflow.review: &review
+          harness: claude
+          options: {model: sonnet}
+          prose: prose/review.md
+          prompt: "{task}"
+          verdict: true
+          allow_kinds: [read, search]
+          permissions:
+            execute:
+              allow: [bun test, bun run test:unit]
+          gate: [tests.unit, verification.acceptance]
+          next: {pass: end, fail_review: implement}
+          max_visits: 2 # it reviews the second implementation too
+          timeout_s: 1800
+      pir-resume:
+        start: plan
+        workflow.plan: *plan
+        workflow.implement.next: *next
+        workflow.implement.max_visits: 2
+        workflow.implement.gate: *gate
+        workflow.review: *review
+        workflow.implement.session: resume

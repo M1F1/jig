@@ -17,6 +17,7 @@ export type StageStats = {
   harness: string;
   model?: string; // the id the agent ran on, as the harness reported it
   model_name?: string;
+  session?: string; // fresh, resumed or fresh_fallback (agent stages)
   status: string;
   rounds: number;
   turns: number;
@@ -57,7 +58,7 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
     case "run.start":
       return { ...emptyStats(), run: e.run, task: e.task };
     case "stage.start":
-      return { ...s, stages: [...s.stages.filter((x) => x.key !== `${e.stage}.${e.visit}`), { ...fresh(e.stage, e.visit, e.harness), ...(e.model ? { model: e.model } : {}), ...(e.model_name ? { model_name: e.model_name } : {}) }] };
+      return { ...s, stages: [...s.stages.filter((x) => x.key !== `${e.stage}.${e.visit}`), { ...fresh(e.stage, e.visit, e.harness), ...(e.model ? { model: e.model } : {}), ...(e.model_name ? { model_name: e.model_name } : {}), ...(e.session ? { session: e.session } : {}) }] };
     case "turn":
       return onStage(s, e.stage, e.visit, (x) => ({
         ...x,
@@ -149,6 +150,13 @@ export const totals = (s: RunStats) =>
     }),
     { rounds: 0, ms: 0, tokens: { in: 0, out: 0, total: 0, cached: 0 }, calls: 0, jig: 0 },
   );
+
+/**
+ * Pure: one visit per agent session, the one whose cost stands for it. A harness reports cost
+ * cumulatively per session, so a visit that the next one resumed is already counted there.
+ */
+export const sessionEnds = (stages: StageStats[]) =>
+  stages.filter((x) => x.turns > 0 && !stages.some((y) => y.stage === x.stage && y.visit === x.visit + 1 && y.session === "resumed" && y.turns > 0));
 
 // ---------- rendering ----------
 
