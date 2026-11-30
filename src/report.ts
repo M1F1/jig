@@ -1,4 +1,7 @@
 // `jig report`: numbers from telemetry, per run/stage or aggregated per variant.
+import { runNumbers } from "./bench.ts";
+import { renderZones, zoneReport } from "./policy.ts";
+import { benchStates } from "./policy-run.ts";
 import type { TelemetryEvent } from "./telemetry.ts";
 import { isHarnessFailure, isSteered } from "./run.ts";
 import { short } from "./util.ts";
@@ -8,6 +11,18 @@ const of = <S extends TelemetryEvent["span"]>(ev: TelemetryEvent[], s: S) => ev.
 const sum = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join(" ");
 const add = (a: Record<string, number>, b: Record<string, number>): Record<string, number> =>
   Object.entries(b).reduce((o, [k, v]) => ({ ...o, [k]: (o[k] ?? 0) + v }), a);
+
+/** `jig report --by-zone`: what operators ran under a policy. Benchmarks are experiments, not their choices. */
+export function reportZones(ev: TelemetryEvent[]) {
+  const bench = new Set(benchStates().flatMap((s) => s.cells.flatMap((c) => [...(c.run ? [c.run] : []), ...c.failed])));
+  const starts = of(ev, "run.start").filter((s) => s.policy && !bench.has(s.run));
+  const runs = runNumbers(ev, starts.map((s) => s.run));
+  // as in `--by-variant`: harness failures, steered and polluted runs say nothing about the setup
+  const counted = runs.filter((r) => !isHarnessFailure(r.status) && r.status !== "error" && !r.steered && !r.polluted);
+  console.log(renderZones(zoneReport(starts, counted)));
+  const left = runs.length - counted.length;
+  if (left) console.log(`${left} run(s) with a harness failure, a person stepping in or a polluted context are not counted`);
+}
 
 export function reportRuns(ev: TelemetryEvent[], runs: string[]) {
   runs.forEach((run) => {

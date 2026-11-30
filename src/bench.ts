@@ -23,11 +23,33 @@ export type Split = (typeof SPLITS)[number];
 export const SPLIT_FILTERS = [...SPLITS, "all"] as const;
 export type SplitFilter = (typeof SPLIT_FILTERS)[number];
 
+/** A zone's name in a company policy: an identifier, so it may go to telemetry. */
+export const ZONE_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
+
+/** What says which zone a task belongs to: the suite's `zone`, or the paths the task changes. */
+export type Zoning = { zone?: string; paths?: string[] };
+
+/** Pure: the paths a patch changes, both names of a renamed file. */
+export function patchPaths(patch: string): string[] {
+  const fromGit = [...patch.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)].flatMap((m) => [m[1], m[2]]);
+  // a plain unified diff has no `diff --git` lines
+  const plain = fromGit.length ? [] : [...patch.matchAll(/^(?:---|\+\+\+) [ab]\/([^\t\n]+)/gm)].map((m) => m[1]);
+  return [...new Set([...fromGit, ...plain])];
+}
+
+/** Pure: a task's zoning: its own `paths`, else the paths its solution patch changes; and its `zone`. */
+export function zoningOf(task: Zoning, patch?: string): Zoning {
+  const paths = task.paths ?? patchPaths(patch ?? "");
+  return { ...(task.zone ? { zone: task.zone } : {}), ...(paths.length ? { paths } : {}) };
+}
+
 const SuiteTask = z
   .object({
     id: TaskId, file: z.string().optional(), text: z.string().min(1).optional(), solution: z.string().optional(),
     kind: z.enum(TASK_KINDS).default("other"), split: z.enum(SPLITS).default("dev"), objective: Objective.optional(),
     base: z.string().min(1).optional(), // this task's own start commit, instead of the suite's
+    // for a company policy (docs/specs/recommend.md): where the task lies, instead of the solution's paths
+    paths: z.array(z.string().min(1)).min(1).optional(), zone: z.string().regex(ZONE_NAME).optional(),
   })
   .strict()
   .refine((t) => (t.file === undefined) !== (t.text === undefined), { message: "needs exactly one of file and text" });
@@ -53,7 +75,7 @@ export function parseSuite(raw: unknown): { suite: SuiteFile; problems: [] } | {
   return twice.length ? { problems: twice.map((id) => `duplicate task id ${id}`) } : { suite: r.data, problems: [] };
 }
 
-export type Task = { id: string; text: string; base?: string; kind?: TaskKind; split?: Split; objective?: Objective; solution?: string };
+export type Task = Zoning & { id: string; text: string; base?: string; kind?: TaskKind; split?: Split; objective?: Objective; solution?: string };
 /** A loaded suite: absolute paths, task texts read, and the hash of what a run depends on. */
 export type Suite = { path: string; project: string; base?: string; snapshot?: boolean;objective?: Objective; trajectory?: Trajectory; tasks: Task[]; hash: string };
 
@@ -112,6 +134,7 @@ export function loadSuite(path: string): Suite {
   const tasks = suite.tasks.map((t) => ({
     id: t.id, kind: t.kind, split: t.split, text: t.text ?? readFileSync(at(t.file!), "utf8"), ...(t.base ? { base: t.base } : {}),
     ...(t.objective ? { objective: t.objective } : {}), ...(t.solution ? { solution: at(t.solution) } : {}),
+    ...(t.paths ? { paths: t.paths } : {}), ...(t.zone ? { zone: t.zone } : {}),
   }));
   return {
     path: abs, project, ...(suite.base ? { base: suite.base } : {}), ...(suite.snapshot ? { snapshot: true } : {}),...(suite.objective ? { objective: suite.objective } : {}),
@@ -200,6 +223,7 @@ export type BenchState = {
   trajectory?: Trajectory;
   kinds?: Record<string, TaskKind>;
   lens?: Lens;
+  zoning?: Record<string, Zoning>; // for a company policy (absent in older benchmarks)
   cells: StateCell[];
 };
 
@@ -359,7 +383,7 @@ function pairedOf(matrix: TaskReport[], variant: string, baseline: string): Pair
 }
 
 /** Pure: a run's metrics; without a live log, only the ones telemetry has. */
-const metricsOf = (r: RunNumbers) =>
+export const metricsOf = (r: RunNumbers) =>
   r.record?.metrics ?? { pass: r.status === "pass" ? 1 : 0, tokens: r.tokens, ms: r.ms, rounds: r.rounds, ...optional("cost_usd", r.cost) };
 
 export type ReportOrder = {

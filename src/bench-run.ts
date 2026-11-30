@@ -17,6 +17,7 @@ import { type Loaded, loadFactory } from "./config.ts";
 import { type Check, loadPlugins, runCheck } from "./plugins.ts";
 import { TELEMETRY, fingerprint, isHarnessFailure, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
+import { taskZoning } from "./policy-run.ts";
 import { snapshotRepo } from "./snapshot.ts";
 import { readEvents } from "./telemetry.ts";
 import { JIG_HOME, JIG_ROOT, binDirs, git, linkWorkspace } from "./util.ts";
@@ -102,7 +103,8 @@ export function planBench(p: BenchInput) {
   const kinds = Object.fromEntries(selected.map((t) => [t.id, t.kind ?? "other"]));
   const lens = lensOf({ objective: suite.objective, tasks: selected });
   const holdout = selected.filter((t) => t.split === "holdout").map((t) => t.id);
-  return { factory: base.path, suite, split, tasks, holdout, kinds, lens, variants, repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
+  const zoning = Object.fromEntries(selected.map((t) => [t.id, taskZoning(t)]));
+  return { factory: base.path, suite, split, tasks, holdout, kinds, lens, zoning, variants, repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
 }
 
 export type BenchOutcome = { id: string; stopped?: Stop | "config_changed" };
@@ -160,7 +162,8 @@ async function runCells(initial: BenchState, suite: Suite, o: Options): Promise<
     }
     say(`\n[${index + 1}/${s.cells.length}] ${cell.task} × ${cell.variant} (repeat ${cell.repeat})`);
     const at = placeOf(s, suite.project, cell.task, l.cfg.workspace.link);
-    const r = await runWorkflow({ l, ...at, task: suite.tasks.find((t) => t.id === cell.task)!.text, taskId: cell.task });
+    // a benchmark gathers evidence: a policy is recorded with its runs and refuses none of them
+    const r = await runWorkflow({ l, ...at, task: suite.tasks.find((t) => t.id === cell.task)!.text, taskId: cell.task, benchmark: true });
     say(`${r.status}  run=${r.run}`);
     // "error": jig could not run a stage (the harness did not start, ...): it says nothing about the variant either
     const harnessFailure = isHarnessFailure(r.status) || r.status === "error";
@@ -196,6 +199,7 @@ export async function startBench(p: BenchInput & Options): Promise<BenchOutcome>
     trajectory: b.suite.trajectory,
     kinds: b.kinds,
     lens: b.lens,
+    zoning: b.zoning,
     cells: pendingCells(b.plan),
   };
   saveState(state);
