@@ -26,7 +26,8 @@ export function reportZones(ev: TelemetryEvent[]) {
 
 export function reportRuns(ev: TelemetryEvent[], runs: string[]) {
   runs.forEach((run) => {
-    const r = ev.filter((e) => e.run === run);
+    // an outcome is recorded long after the run, and is not a stage's (`jig outcomes` shows it)
+    const r = ev.filter((e): e is Exclude<TelemetryEvent, { span: "outcome" }> => e.run === run && e.span !== "outcome");
     const end = of(r, "run.end")[0];
     const head = r[0];
     console.log(`\nrun ${run}  variant=${head.variant} topo=${head.topo ?? "-"} fp=${head.fp} task=${head.task}  ${end ? `${end.status} ${(end.ms / 1000).toFixed(1)}s tokens=${short(end.tokens_total)}` : "(no end)"}`);

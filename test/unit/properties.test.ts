@@ -11,6 +11,7 @@ import { finalStatus, fingerprint } from "../../src/run.ts";
 import { poolFilter } from "../../src/lessons.ts";
 import { type LiveEvent, parseInput } from "../../src/live.ts";
 import { bootstrap, mean } from "../../src/numbers.ts";
+import { DAY_MS, type Outcome, classify, isFinal, lineOutcome, outcomeMetrics, passed } from "../../src/outcome.ts";
 import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/objective.ts";
 import { decide, globToRegex, segments } from "../../src/permissions.ts";
 import { junitFailures } from "../../src/plugins.ts";
@@ -24,6 +25,38 @@ import { canonical, satisfies } from "../../src/util.ts";
 const word = fc.stringMatching(/^[a-z][a-z0-9]{0,5}$/);
 const reversedKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(reversedKeys) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reversedKeys(x)])) : v;
+
+describe("outcomes of real work", () => {
+  const lines = fc.array(fc.integer({ min: 0, max: 12 }).map(String)).map((x) => new Set(x));
+  const steps = fc.array(fc.record({ by: fc.constantFrom("run" as const, "jig" as const, "hand" as const, undefined), lines }), { maxLength: 6 });
+
+  test("fixed lines never outnumber the added ones, and survival is a share that waits for the horizon", () => {
+    fc.assert(
+      fc.property(lines, lines, steps, fc.option(lines, { nil: undefined }), (added, atLanding, later, atHorizon) => {
+        const c = lineOutcome(added, atLanding, later, atHorizon);
+        if (!added.size) return expect(c).toEqual({ added: 0 });
+        expect(c.fixed_hand! + c.fixed_jig!).toBeLessThanOrEqual(c.added);
+        if (!atHorizon) return expect(c.survival).toBeUndefined();
+        expect(c.survival).toBeGreaterThanOrEqual(0);
+        expect(c.survival).toBeLessThanOrEqual(1);
+      }),
+    );
+  });
+
+  test("a pending run has no landed metric and is not final", () => {
+    const days = fc.integer({ min: 0, max: 40 });
+    fc.assert(
+      fc.property(days, days, days, (ended, now, horizon) => {
+        const { landed, at } = classify({ ended: ended * DAY_MS, now: now * DAY_MS, horizon });
+        const o: Outcome = { run: "r", landed, target: "main", horizon, fix_window: 2, evaluated_at: now * DAY_MS, final: isFinal(landed, at?.at, horizon, now * DAY_MS) };
+        const old = passed(ended * DAY_MS, horizon, now * DAY_MS - 1);
+        expect(landed).toBe(old ? "abandoned" : "pending");
+        expect(o.final).toBe(landed === "abandoned");
+        expect(outcomeMetrics(o)).toEqual(landed === "pending" ? {} : { landed: 0 });
+      }),
+    );
+  });
+});
 
 describe("recommendations under a policy", () => {
   const evidence = fc.array(fc.record({ pass: fc.constantFrom(0, 1), cost_usd: fc.double({ min: 0, max: 10, noNaN: true }) }), { maxLength: 6 });

@@ -300,6 +300,7 @@ Every run has a flat map of metrics, built on this machine from its live log.
 | `review_rejections`, `review_comments` | visits that ended in `fail_review`; comments over all verdicts |
 | `resumed_visits` | visits that continued a session |
 | `lessons_pool`, `lessons_shown`, `history_calls` | earlier runs the agents could learn from; distinct ones shown in prompts; `history__*` calls (see [Lessons](#lessons-from-earlier-runs)) |
+| `landed`, `fixed_frac`, `fixed_hand_frac`, `survival`, `reverted`, `ci_pass` | what became of the change of a run of real work, known only later (see [Outcomes](#outcomes-of-real-work)) |
 | `<group>.<slot>.<name>` | a check's metric, from its last run, for example `verification.acceptance.tests_frac` |
 
 **Trajectory metrics** say how the run got to its result. An agent that edits the tests until they pass, skips running them, or keeps hitting permission walls is a worse process, even when the hidden check passes.
@@ -513,6 +514,42 @@ jig report --by-zone
 
 Per zone and policy version: the runs, the share that followed the recommendation, and pass rate, cost and time for followed and not followed apart. Benchmark runs are left out. This is observational data, not a measured effect: operators choose when to deviate.
 
+## Outcomes of real work
+
+A run's `pass` says only that its gates passed. Whether the change was good shows later in the project's git history, and jig reads it there, locally and without tokens ([spec](docs/specs/outcomes.md)):
+
+```sh
+jig outcomes --project . [--target branch] [--horizon 14] [--fix-window 2] [--ci gh] [--json]
+```
+
+It covers the project's own runs that ended and are not part of a benchmark, old ones included. Against the target branch (default: the one the main worktree has checked out):
+
+| outcome | meaning |
+|---|---|
+| `landed` | `merged` (the run's last commit is on the target), `squashed` (one commit there has the same patch as the whole change), `abandoned` (neither, and the run ended more than the horizon ago) or `pending` |
+| `added` | the lines the run's change added, as `git blame` finds them at its last commit |
+| `fixed_hand`, `fixed_jig` | of those, the lines a person, or another jig run, changed or deleted within the fix window (2 days) of landing |
+| `survival` | the share of the added lines still there at the end of the horizon (14 days); missing until it has passed |
+| `reverted` | a commit within the horizon says it reverts one of the run's commits, or the merge that landed them |
+| `ci` | with `--ci gh` only: GitHub's check runs on the landing commit (`pass`, `fail`, `none` or `unknown`), read through your `gh` |
+
+The outcome is kept in `~/.jig/runs/<run>/outcome.json`. It is `final` once the horizon has passed or the run is abandoned, and then it is not computed again (`--ci gh` still adds a missing CI result). Delete the file to judge a run again, for example after a wrong `--target`. Telemetry gets an `outcome` event with numbers and enums only.
+
+The policy may set the defaults:
+
+```yaml
+outcomes: {target: main, horizon_days: 14, fix_window_days: 2, ci: none}
+```
+
+**As evidence.** The metrics `landed`, `fixed_frac`, `fixed_hand_frac`, `survival`, `reverted` and `ci_pass` work in objectives and policy zones like any other (`fixed_*` appear once the fix window has passed). An objective that reads one counts only the runs that have it, so benchmark runs and pending ones are left out of it, with a note. `jig recommend` counts the project's own runs next to the benchmarks (`bench n · organic m`), without those a person stepped into and harness failures. `recommend` and `report --by-zone` refresh the outcomes first, with git only unless the policy says `ci: gh`.
+
+**Limits.**
+- Survival counts any later change, including the next feature in the same code. It is a rough signal, compared between setups on similar tasks, not a defect count.
+- Squash detection needs the whole change in one commit. A change split, edited or partly taken in a pull request reads as `abandoned`. So does a rebase of several commits.
+- Without `--target` or a policy, the target is whatever the main worktree has checked out. With another branch checked out there, an old run can be judged `abandoned` for good: set `outcomes.target`.
+- Changes made to the run's lines before they landed (on its branch, or while resolving a merge) lower `survival` but are not counted as fixes.
+- Organic evidence is observational: operators choose which setup to use, so a difference is not a measured effect.
+
 ## Swarms: an orchestrator and agents in parallel
 
 A `swarm` stage runs one agent per subtask, at most `parallel` at a time.
@@ -668,6 +705,7 @@ jig is also changed with jig: `factory/factory.yaml` runs an agent on this repo 
 - `~/.jig/telemetry.jsonl`: numbers and identifiers only (`JIG_HOME` changes the directory).
 - `~/.jig/runs/<run>/<stage>/wt`: the stage worktree, kept after the run, on branch `jig/<run>/<stage>`.
 - `~/.jig/runs/<run>/live.ndjson`: the live log the adapters read (agent text, tool calls, diffs, your messages), and `inbox.ndjson`, the commands. Both are local only and never go to telemetry or `jig push`.
+- `~/.jig/runs/<run>/outcome.json`: what became of the run's change (see [Outcomes](#outcomes-of-real-work)).
 - `~/.jig/runs/<run>/diff.patch`: the run's final diff, local only. Stages with `lessons` read it, and the live logs of earlier runs.
 - `~/.jig/runs/<run>/factory.json`: the resolved config the run used (variant applied), with its `fp` and `topo`.
 - `~/.jig/runs/<run>/env.json`: the environment the run ran in. It has the OS and its release, the architecture, CPU and memory size, any container, the jig and Bun versions, and the versions of git, of the check binaries the config uses and of each harness. Telemetry gets only `os`, `arch`, `container`, `jig_version` and `env`, a hash of this record, so a comparison shows when its runs did not share an environment. Host name, user name, paths and environment variables are never recorded.

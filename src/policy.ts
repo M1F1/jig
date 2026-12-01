@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { MIN_RUNS, type RunNumbers, ZONE_NAME, type Zoning } from "./bench.ts";
 import { type Factory, STAGE_STATUSES, isHumanStage, isIdentityStage, nextStage, slotRef } from "./config.ts";
-import type { Metrics, TaskKind } from "./metrics.ts";
+import { type Metrics, OUTCOME_METRICS, type TaskKind } from "./metrics.ts";
 import { type Interval, median, optional, overlap, wilson } from "./numbers.ts";
 import { DEFAULT_OBJECTIVE, Objective, objectiveLine, rank, standing } from "./objective.ts";
 import { globToRegex } from "./permissions.ts";
@@ -35,11 +35,19 @@ const Zone = z
   })
   .strict();
 
-const PolicyFile = z.object({ version: z.literal(1), zones: z.record(z.string(), Zone) }).strict();
+// defaults of `jig outcomes` (docs/specs/outcomes.md)
+const Outcomes = z
+  .object({
+    target: z.string().min(1).optional(), horizon_days: z.number().positive().optional(), fix_window_days: z.number().positive().optional(),
+    ci: z.enum(["gh", "none"]).optional(),
+  })
+  .strict();
+
+const PolicyFile = z.object({ version: z.literal(1), zones: z.record(z.string(), Zone), outcomes: Outcomes.optional() }).strict();
 
 export type NamedZone = z.infer<typeof Zone> & { name: string };
 /** `zones` are in the file's order: a task belongs to the first one that matches it. */
-export type Policy = { version: 1; zones: NamedZone[] };
+export type Policy = { version: 1; zones: NamedZone[]; outcomes?: z.infer<typeof Outcomes> };
 
 /** Pure: parsed YAML → the policy, or the list of problems. */
 export function parsePolicy(raw: unknown): { policy: Policy; problems: [] } | { policy?: undefined; problems: string[] } {
@@ -53,7 +61,8 @@ export function parsePolicy(raw: unknown): { policy: Policy; problems: [] } | { 
     ...(fallbacks.length > 1 ? [`zones: only one zone may have no paths (the fallback), not ${fallbacks.join(", ")}`] : []),
     ...(fallbacks.length === 1 && zones.at(-1)!.paths ? [`zones.${fallbacks[0]}: only the last zone may have no paths`] : []),
   ];
-  return problems.length ? { problems } : { policy: { version: 1, zones }, problems: [] };
+  const { outcomes } = r.data;
+  return problems.length ? { problems } : { policy: { version: 1, zones, ...(outcomes ? { outcomes } : {}) }, problems: [] };
 }
 
 /** Pure: identifies the version in effect: comments and formatting do not change it, the zones' order does. */
@@ -171,8 +180,9 @@ export function evidenceZone(policy: Policy, z: Zoning | undefined): string | un
   return z?.paths?.length ? zoneOfPaths(policy, z.paths).zone?.name : undefined;
 }
 
-/** One counted benchmark run of a setup. */
+/** One counted run of a setup: a benchmark's, or one of the project's real work. */
 export type EvidenceRun = {
+  source?: "organic"; // absent: a benchmark's
   zone?: string; kind: TaskKind; task: string; metrics: Metrics;
   other_shadow?: true; // measured with other shadow checks than the setup has now
 };
@@ -247,6 +257,9 @@ export const lacksOf = (zone: NamedZone, kind: TaskKind, cfg: Factory, runs: Evi
 // ---------- ranking ----------
 
 export type Setup = Hashes & { factory: string; variant: string; topo: string };
+/** Runs per source. */
+export type Sources = { bench: number; organic: number };
+
 export type Candidate = Setup & {
   cfg: Factory;
   runs: EvidenceRun[]; // of the setup's behaviour as it is now (see `measured`)
@@ -255,6 +268,8 @@ export type Candidate = Setup & {
 
 export type Row = Setup & {
   level: Level; runs: number; stale: number; tasks: string[];
+  sources: Sources;
+  observational?: true; // its evidence is organic only
   rank?: number; score?: number; interval?: Interval; violation_rate?: number;
   pass_rate?: number; pass_interval?: Interval;
   median_tokens?: number; median_cost_usd?: number; median_ms?: number;
@@ -267,7 +282,8 @@ export type Recommendation = {
   min_runs?: number;
   ranked: Row[]; // setups with evidence that have what the zone requires, best first
   refused: (Row & { lacks: string[] })[]; // never recommended
-  unproven: (Setup & { stale: number })[]; // eligible, without evidence; `stale` > 0: the config changed since its runs
+  // eligible, without evidence; `stale` > 0: the config changed since its runs; `unscored` > 0: its runs lack the objective's outcome metrics
+  unproven: (Setup & { stale: number; unscored: number })[];
   recommended?: Row;
   too_little: boolean; // the recommended setup has fewer than min_runs runs
   not_separable: boolean; // its interval overlaps the second's
@@ -276,18 +292,36 @@ export type Recommendation = {
 
 const setupOf = ({ factory, variant, fp, bfp, topo }: Setup): Setup => ({ factory, variant, fp, bfp, topo });
 
+const sourcesOf = (runs: EvidenceRun[]): Sources => {
+  const organic = runs.filter((r) => r.source === "organic").length;
+  return { bench: runs.length - organic, organic };
+};
+
+/**
+ * Pure: the outcome metrics an objective reads. They are known only for real work, and only later: a
+ * run without them is left out of such an objective's evidence rather than scored as its worst.
+ */
+const outcomesRead = (o: Objective) => [o.metric, ...Object.keys(o.constraints)].filter((m) => (OUTCOME_METRICS as readonly string[]).includes(m));
+
+export const MIXED_SOURCES = "the evidence mixes benchmarks and real work: `pass` means the visible gates for an organic run and every gate for a benchmark run";
+
 /** Pure: the candidates ranked by the zone's objective over their evidence. `seed` seeds the bootstrap. */
 export function recommend(policy: Policy, task: { zone?: string; kind: TaskKind }, candidates: Candidate[], seed: number): Recommendation {
   const zone = zoneNamed(policy, task.zone);
   const none = { kind: task.kind, ranked: [], refused: [], unproven: [], too_little: false, not_separable: false };
   if (!zone) return { ...none, notes: ["no zone matches this task and the policy has no fallback zone: no recommendation"] };
+  const needed = outcomesRead(zone.objective);
   const judged = candidates.map((c, i) => {
-    const evidence = selectEvidence(c.runs, { zone: zone.name, kind: task.kind }, zone.min_runs);
+    const scorable = c.runs.filter((r) => needed.every((m) => r.metrics[m] !== undefined));
+    const unscored = c.runs.length - scorable.length;
+    const evidence = selectEvidence(scorable, { zone: zone.name, kind: task.kind }, zone.min_runs);
+    const sources = sourcesOf(evidence.runs);
     const s = standing(zone.objective, String(i), evidence.runs, seed);
     const passes = evidence.runs.filter((r) => r.metrics.pass === 1).length;
     const n = evidence.runs.length;
     const row: Row = {
       ...setupOf(c), level: evidence.level, runs: n, stale: c.stale, tasks: [...new Set(evidence.runs.map((r) => r.task))].sort(),
+      sources, ...(sources.organic && !sources.bench ? { observational: true as const } : {}),
       ...optional("score", s.mean), ...(s.interval ? { interval: s.interval } : {}), ...optional("violation_rate", s.violation_rate),
       ...(n ? { pass_rate: passes / n, pass_interval: wilson(passes, n) } : {}),
       ...optional("median_tokens", medianOf(evidence.runs, "tokens")),
@@ -296,7 +330,7 @@ export function recommend(policy: Policy, task: { zone?: string; kind: TaskKind 
     };
     // a setup without evidence is not refused for its unknown cost: it has no evidence
     const lacks = [...configLacks(c.cfg, zone.require), ...(n ? costLacks(zone.require, evidence.runs) : [])];
-    return { row, standing: s, lacks, otherShadow: evidence.runs.filter((r) => r.other_shadow).length };
+    return { row, standing: s, lacks, unscored, otherShadow: evidence.runs.filter((r) => r.other_shadow).length };
   });
   const eligible = judged.filter((j) => !j.lacks.length);
   // setups of one rank (tied: their intervals overlap) are ordered by their mean score, so the one
@@ -314,13 +348,17 @@ export function recommend(policy: Policy, task: { zone?: string; kind: TaskKind 
     min_runs: zone.min_runs,
     ranked,
     refused: judged.filter((j) => j.lacks.length).map((j) => ({ ...j.row, lacks: j.lacks })),
-    unproven: eligible.filter((j) => !j.row.runs).map((j) => ({ ...setupOf(j.row), stale: j.row.stale })),
+    unproven: eligible.filter((j) => !j.row.runs).map((j) => ({ ...setupOf(j.row), stale: j.row.stale, unscored: j.unscored })),
     ...(top ? { recommended: top } : {}),
     too_little: !!top && top.runs < zone.min_runs,
     not_separable: !!second && overlap(top.interval!, second.interval!),
     notes: [
       ...(top ? [] : ["no setup has both the evidence and what the zone requires: no recommendation"]),
       ...(tasks.size > 1 ? ["the setups' evidence covers different tasks: a setup measured on easier tasks looks better"] : []),
+      ...(ranked.some((r) => r.sources.bench) && ranked.some((r) => r.sources.organic) ? [MIXED_SOURCES] : []),
+      ...judged
+        .filter((j) => j.unscored)
+        .map((j) => `${setupName(j.row)}: ${j.unscored} run(s) without ${needed.join(", ")} are not evidence for this objective`),
       ...ranked.filter((r) => r.stale).map((r) => `${setupName(r)}: ${r.stale} run(s) of an earlier config are not counted`),
       ...judged
         .filter((j) => j.otherShadow)
@@ -467,6 +505,8 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 const tokens = (x: number) => short(Math.round(x));
 const range = (i: Interval | undefined, f: (x: number) => string) => (i ? `${f(i[0])}–${f(i[1])}` : "-");
 
+const sourceCounts = (s: Sources) => `bench ${s.bench} · organic ${s.organic}`;
+
 export const setupName = (s: Pick<Setup, "factory" | "variant">) => `${s.factory} ${s.variant}`;
 
 /** Pure: the zones of a policy, for `jig policy check`. */
@@ -513,16 +553,20 @@ export function renderRecommendation(profile: Profile, r: Recommendation, comman
     ? pad([
         ["rank", "setup", "evidence", "runs", "score(mean)", "95% interval", "pass rate", "95% interval", "tokens(median)", "cost(median)", "time(median)", "violations"],
         ...r.ranked.map((x) => [
-          known(x.rank, String), setupName(x), x.level, String(x.runs), known(x.score, value), range(x.interval, value),
+          known(x.rank, String), `${setupName(x)}${x.observational ? " (observational)" : ""}`, x.level, sourceCounts(x.sources), known(x.score, value), range(x.interval, value),
           known(x.pass_rate, percent), range(x.pass_interval, percent), known(x.median_tokens, tokens), known(x.median_cost_usd, usd),
           known(x.median_ms, seconds), known(x.violation_rate, percent),
         ]),
       ])
     : [];
   const refused = r.refused.map(
-    (x) => `  ${setupName(x)}: lacks ${x.lacks.join(", ")}  (runs ${x.runs}; per task: tokens ${known(x.median_tokens, tokens)}, cost ${known(x.median_cost_usd, usd)})`,
+    (x) => `  ${setupName(x)}: lacks ${x.lacks.join(", ")}  (runs ${sourceCounts(x.sources)}${x.observational ? ", observational" : ""}; per task: tokens ${known(x.median_tokens, tokens)}, cost ${known(x.median_cost_usd, usd)})`,
   );
-  const unproven = r.unproven.map((x) => `  ${setupName(x)}: ${x.stale ? `changed since its ${x.stale} run(s): they measured another config` : "never benchmarked"}`);
+  const why = (x: Recommendation["unproven"][number]) =>
+    x.unscored
+      ? `none of its ${x.unscored} run(s) has the objective's outcome metrics`
+      : x.stale ? `changed since its ${x.stale} run(s): they measured another config` : "never benchmarked";
+  const unproven = r.unproven.map((x) => `  ${setupName(x)}: ${why(x)}`);
   const top = r.recommended;
   return [
     ...renderProfile(profile),
@@ -533,6 +577,7 @@ export function renderRecommendation(profile: Profile, r: Recommendation, comman
     ...(problems.length ? ["", "could not be read", ...problems.map((p) => `  ${p}`)] : []),
     ...(top ? ["", `recommended: ${setupName(top)}${r.too_little ? `  (too little evidence: ${top.runs} run(s), ${r.min_runs} needed)` : ""}`] : []),
     ...(r.not_separable ? ["the first two are not separable yet: their intervals overlap"] : []),
+    ...(r.ranked.some((x) => x.observational) ? ["observational: operators chose when to use such a setup, so a difference is not a measured effect"] : []),
     ...(commands.run ? [`  ${commands.run}`] : []),
     ...(commands.bench ? ["to gather the missing runs:", `  ${commands.bench}`] : []),
     ...(r.notes.length ? ["", ...r.notes] : []),

@@ -9,6 +9,8 @@ import { mineSuite, refreshInterfaces } from "./bench-mine.ts";
 import { calibrate, planBench, reportOf, resumeBench, startBench, validateSuite } from "./bench-run.ts";
 import { JUDGE, JUDGE_PARAM_TYPES, renderCalibration } from "./judge.ts";
 import { INTERFACE_MODES, TASK_SOURCES, splitCommand } from "./mine.ts";
+import { type CiMode, bySetup, renderOutcomes, settingsOf } from "./outcome.ts";
+import { refreshOutcomes } from "./outcome-run.ts";
 import { dryRun, printFindings } from "./check.ts";
 import { behaviourFingerprint } from "./fingerprint.ts";
 import { type Loaded, loadFactory, topology } from "./config.ts";
@@ -17,7 +19,7 @@ import { loadPlugins } from "./plugins.ts";
 import { push } from "./push.ts";
 import { TASK_KINDS } from "./metrics.ts";
 import { POLICY_FILE, type RunPolicy, coverage, renderPolicy, renderRecommendation, setupName } from "./policy.ts";
-import { type Advice, type PolicyContext, advise, loadPolicy, policyContext, policyPath, projectFiles, runCommand } from "./policy-run.ts";
+import { type Advice, type PolicyContext, advise, loadPolicy, policyContext, policyPath, projectFiles, projectRoot, runCommand } from "./policy-run.ts";
 import { reportRuns, reportVariants, reportZones } from "./report.ts";
 import { TELEMETRY, fingerprint, runWorkflow } from "./run.ts";
 import { stageChecks } from "./session.ts";
@@ -46,6 +48,10 @@ a company policy (jig.policy.yaml in the project) and recommendations from bench
             [--factories f1,f2 | --factory f] [--zone z] [--kind k] [--paths a,b] [--json]
   jig run | experiment ... [--recommend] [--policy f] [--zone z] [--kind k] [--paths a,b] [--override-policy "reason"]
             --recommend: jig run without --variant runs the recommended setup
+
+what became of the changes of the project's own runs (not benchmarks), read from git:
+  jig outcomes [--project dir] [--target branch] [--horizon days] [--fix-window days] [--ci gh] [--policy f] [--json]
+            landed or abandoned, lines fixed and surviving, reverts, CI; recommend and report --by-zone refresh them
 
   jig bench <factory.yaml> <experiment> --suite <bench.yaml> [--repeats n] [--tasks a,b] [--seed n] [--max-runs n] [--plan]
             [--split dev|holdout|all]                      which tasks (default dev; holdout only on purpose)
@@ -109,6 +115,10 @@ const { values: o, positionals: pos } = parseArgs({
     recommend: { type: "boolean", default: false },
     "override-policy": { type: "string" },
     "by-zone": { type: "boolean", default: false },
+    target: { type: "string" },
+    horizon: { type: "string" },
+    "fix-window": { type: "string" },
+    ci: { type: "string" },
     task: { type: "string" },
     "task-file": { type: "string" },
     "task-id": { type: "string" },
@@ -372,13 +382,52 @@ const printAdvice = (a: Advice) => console.log(renderRecommendation(a.profile, a
 
 const policyFile = () => policyPath(project, o.policy) ?? fail(`no ${POLICY_FILE} in the project (or --policy <file>)`);
 
+/** Edge: bring the project's outcomes up to date before they are read. It never stops the command. */
+function refreshStale(policy?: string) {
+  try {
+    const path = policyPath(project, policy);
+    const { hints } = refreshOutcomes(projectRoot(project), settingsOf({}, path ? loadPolicy(path).outcomes : undefined));
+    hints.forEach((h) => console.error(`jig: ${h}`));
+  } catch (e) {
+    console.error(`jig: outcomes are not refreshed: ${(e as Error).message}`);
+  }
+}
+
+const days = (name: "horizon" | "fix-window") => {
+  const v = o[name];
+  if (v === undefined) return undefined;
+  return Number(v) > 0 && Number.isFinite(Number(v)) ? Number(v) : fail(`bad --${name} ${v} (days, more than 0)`);
+};
+
+function outcomesCommand() {
+  const path = policyPath(project, o.policy);
+  const ci: CiMode | undefined = o.ci === undefined ? undefined : ((["gh", "none"] as const).find((m) => m === o.ci) ?? fail(`bad --ci ${o.ci} (gh, none)`));
+  const [horizon, fixWindow] = [days("horizon"), days("fix-window")];
+  const given = {
+    ...(o.target === undefined ? {} : { target: o.target }),
+    ...(horizon === undefined ? {} : { horizon }),
+    ...(fixWindow === undefined ? {} : { fix_window: fixWindow }),
+    ...(ci ? { ci } : {}),
+  };
+  const r = refreshOutcomes(projectRoot(project), settingsOf(given, path ? loadPolicy(path).outcomes : undefined));
+  if (o.json) {
+    const outcomes = r.rows.map(({ outcome, ...row }) => ({ ...row, ...outcome }));
+    return console.log(JSON.stringify({ outcomes, setups: bySetup(r.rows), skipped: r.skipped, hints: r.hints }, null, 2));
+  }
+  console.log(renderOutcomes(r.rows));
+  if (r.skipped.length) console.log(`\nnot evaluated\n${r.skipped.map((s) => `  ${s.run}: ${s.why}`).join("\n")}`);
+  r.hints.forEach((h) => console.log(`\n${h}`));
+}
+
 function recommendCommand() {
   if (o.factory !== undefined && o.factories !== undefined) fail("give --factory or --factories, not both");
   const path = policyFile();
   const factories = o.factories === undefined ? (o.factory === undefined ? undefined : [o.factory]) : commaList(o.factories);
   const missing = factories?.find((f) => !existsSync(f));
   if (missing !== undefined) fail(`${missing} not found`);
-  const a = advise({ ...taskInput(path), ...(factories ? { factories } : {}) });
+  const input = taskInput(path);
+  refreshStale(path);
+  const a = advise({ ...input, ...(factories ? { factories } : {}) });
   if (!o.json) return printAdvice(a);
   console.log(JSON.stringify({ ...a, run: readyCommand(a) }, null, 2));
 }
@@ -556,7 +605,10 @@ function steer(run: string, line: string) {
 
 function report() {
   const ev = readEvents(TELEMETRY);
-  if (o["by-zone"]) return reportZones(ev);
+  if (o["by-zone"]) {
+    refreshStale(o.policy);
+    return reportZones(ev);
+  }
   if (o["by-variant"]) return reportVariants(ev);
   const all = [...new Set(ev.filter((e) => e.span === "run.start").map((e) => e.run))];
   reportRuns(ev, o.run?.length ? o.run : all.slice(-Number(o.last)));
@@ -571,6 +623,7 @@ else if (cmd === "experiment") await experiment(factoryArg(), pos[2] ?? fail("mi
 else if (cmd === "recommend") attempt(recommendCommand);
 else if (cmd === "policy") attempt(policyCommand);
 else if (cmd === "report") report();
+else if (cmd === "outcomes") attempt(outcomesCommand);
 else if (cmd === "bench") await bench().catch((e: Error) => fail(e.message));
 else if (cmd === "graph") graph(pos.slice(1));
 else if (cmd === "push") {

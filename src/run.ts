@@ -20,7 +20,8 @@ import { type Check, type CheckResult, type Plugin, loadPlugins, render, runChec
 import { runnerFor } from "./runner.ts";
 import { type OpenedSession, openSession, proxyToolNames, stageChecks, stageFiles, upstreamsFor } from "./session.ts";
 import { type Ctx, Id, type Sink, TELEMETRY, type TelemetryEvent, createSink, readEvents } from "./telemetry.ts";
-import { fingerprint } from "./fingerprint.ts";
+import { behaviourFingerprint, fingerprint } from "./fingerprint.ts";
+import { isHarnessFailure } from "./metrics.ts";
 import type { RunPolicy } from "./policy.ts";
 import { policyRunFor } from "./policy-run.ts";
 import { JIG_HOME, JIG_ROOT, addArgs, binDirs, git, linkWorkspace, sha } from "./util.ts";
@@ -28,7 +29,7 @@ import { captureEnv, envId } from "./env.ts";
 import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
 import { type ProxyTeam, deliveryText, expiryText, firstLineOf } from "./team.ts";
 
-export { TELEMETRY, fingerprint };
+export { TELEMETRY, fingerprint, isHarnessFailure };
 /** A resumed session rejected its prompt: the visit starts again with a new session. Never recorded. */
 const REFUSED = "resume_refused";
 const DEBUG_PERMISSIONS = (process.env.JIG_DEBUG ?? "").split(",").includes("permissions");
@@ -77,9 +78,6 @@ export function toEvents(u: any): AgentEvent[] {
     }];
   return [];
 }
-
-/** Stage statuses that mean the harness, not the config, failed: they end the stage and are kept out of comparisons. */
-export const isHarnessFailure = (status: string) => ["timeout", "agent_error", "refusal"].includes(status) || status.startsWith("harness_");
 
 /** Runs a person stepped into (messages, pauses, stops) are kept out of comparisons, like harness failures. */
 export const isSteered = (e: { interventions?: number; status?: string }) => (e.interventions ?? 0) > 0 || e.status === "stopped";
@@ -906,6 +904,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const project = git(resolve(p.project), ["rev-parse", "--show-toplevel"]);
   const plugins = loadPlugins(p.l.cfg, p.l.dir);
   const fp = fingerprint(p.l, plugins);
+  const bfp = behaviourFingerprint(p.l, plugins);
   // before anything is written: a run an enforced policy refuses never starts
   const policy = p.policy === undefined ? policyRunFor({ l: p.l, project, task: p.task, benchmark: p.benchmark }) : p.policy;
   if (policy?.refusal && !p.benchmark) throw new Error(policy.refusal);
@@ -953,8 +952,9 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   say(`  run ${run}  (watch: jig watch ${run})\n`);
   const env = captureEnv(cfg, plugins, binDirs(project, JIG_ROOT));
   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
+  const head = git(project, ["rev-parse", p.base ?? "HEAD"]); // where the run starts from
   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env), ...policy?.telemetry });
-  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
+  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, base: head, bfp, ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit
@@ -979,7 +979,6 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
       return { results, stopped: "error" };
     }
   };
-  const head = git(project, ["rev-parse", p.base ?? "HEAD"]);
   const walk = await step(cfg.start ?? Object.keys(cfg.workflow)[0], head, head, {}, []);
   await Promise.all([...kept.values()].map((k) => k.session.conn.close())); // the run is over
   const status = runStatus(walk.results, walk.stopped);
@@ -995,7 +994,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   live.close();
   const result = { run, status, fp, topo, stages: walk.results, ms };
   // local run record: paths and branches stay on this machine, telemetry has none of them
-  writeFileSync(join(runDir, "run.json"), JSON.stringify({ ...result, variant: p.l.variant, factory: p.l.path, project }, null, 2));
+  writeFileSync(join(runDir, "run.json"), JSON.stringify({ ...result, base: head, bfp, variant: p.l.variant, factory: p.l.path, project }, null, 2));
   if (sink.rejected()) console.error(`jig: ${sink.rejected()} telemetry record(s) rejected`);
   return result;
 }

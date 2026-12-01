@@ -1,6 +1,25 @@
 # Spec: what became of a run's change (`jig outcomes`)
 
-Status: draft. It builds on `docs/specs/recommend.md` and `docs/specs/evidence-fp.md`.
+Status: implemented. It builds on `docs/specs/recommend.md` and `docs/specs/evidence-fp.md`.
+
+Where the build differs from the text below, or settles what it leaves open:
+- **`added` is read with blame, not numstat:** the lines of the run's commits still present at its last commit (or at the squash commit). A numstat sum would count lines a later stage of the same run rewrote, and so lower the survival of setups with reviews. For a run of one commit the two agree. Binary files have no lines.
+- Lines are identified by `git blame -M`: a line moved within its file survives when git sees the move (short moved blocks may not be seen). A line moved to another file is gone; a renamed file is followed.
+- A fix is a line present at the landing and gone at the last target commit of the window. It is attributed at the first-parent commit after which it stayed gone. For a merge there, the commits it brought that touch the run's files decide, a person's before jig's; a change made only by the merge itself counts for nobody. Lines lost before the landing are not fixes, though they lower `survival`.
+- A jig commit is one by author `jig` whose subject is `jig: <what> (<run>)`.
+- An old run starts at the first parent of the oldest commit in its history that names it (at most 1000 commits back).
+- A run that committed nothing, or whose commits git cannot read (a deleted branch, a snapshot), gets no outcome; `jig outcomes` lists it as not evaluated. An earlier outcome is kept.
+- `base` and `bfp` are recorded in the live log's `run.start` and in `run.json`, not in telemetry's `run.start`.
+- A pending or abandoned outcome has no `added`, `fixed_*`, `reverted` or `ci`. `reverted` of a landed run may be false before the horizon has passed.
+- **`fixed_frac` and `fixed_hand_frac` are missing until the fix window has passed**, although the outcome shows the counts so far.
+- **A final outcome** keeps its settings. Only a CI result it never had is added by `--ci gh`. A refresh that does not ask `gh` keeps an earlier answer for the same landing commit.
+- `ci` is `fail` when any completed check run is not `success`, `neutral` or `skipped`; `unknown` while one still runs, or beyond 100 check runs. The owner and repo come from the `origin` remote.
+- The `outcome` telemetry span has `v`, `ts`, `run`, `source` and the listed fields: not `variant`, `fp` or `task`. A jig-telemetry server that does not know it yet rejects it, and `jig push` moves past it: update the server first.
+- `jig outcomes` lists every organic run with an outcome, steered runs and harness failures included. The landed share per setup is over the runs no longer pending.
+- **An objective that reads an outcome metric** (as its metric or in a constraint) counts only the runs that have it, instead of scoring the others as `worst`. A note says how many were left out. Tie-breaks do not filter.
+- **Candidates** of `jig recommend` also include the variants the project's runs used (`base` is in no experiment). Organic evidence is that of the project asked about only, also for the recommendation of `jig run`.
+- The `bfp` of an old run is computed from its `factory.json` only while that config, with today's prose, rubrics, plugins and jig, still has the run's `fp`.
+- `outcomes` in the policy changes the policy's hash only when present. `jig outcomes` also takes `--policy`. `JIG_NOW` is milliseconds or a date.
 
 ## Why
 

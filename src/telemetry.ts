@@ -109,6 +109,16 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       ms: N,
     })
     .strict(),
+  // what became of a run's change in the project's history, recorded later (docs/specs/outcomes.md):
+  // numbers, booleans, enums and the run id only, so it has none of the other spans' identifiers
+  z
+    .object({
+      v: base.v, ts: base.ts, run: base.run, source: base.source, span: z.literal("outcome"),
+      landed: z.enum(["merged", "squashed", "abandoned", "pending"]), final: z.boolean(), horizon_days: z.number().nonnegative(),
+      added: N.optional(), fixed_hand: N.optional(), fixed_jig: N.optional(), survival: z.number().min(0).max(1).optional(),
+      reverted: z.boolean().optional(), ci: z.enum(["pass", "fail", "none", "unknown"]).optional(),
+    })
+    .strict(),
   z.object({ ...base, span: z.literal("harness_connected") }).strict(),
   z.object({ ...base, span: z.literal("tools_listed"), tools_exposed: N }).strict(),
   z
@@ -132,21 +142,27 @@ export type TelemetryEvent = z.infer<typeof TelemetryEvent>;
 export type Ctx = { run: string; variant: string; fp: string; topo?: string; task: string; stage?: string; harness?: string; visit?: number; agent?: number; agent_role?: string };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-export type EventBody = DistributiveOmit<TelemetryEvent, keyof Ctx | "v" | "ts" | "source">;
+/** What a stage of a running workflow records, under its run's context. */
+export type EventBody = DistributiveOmit<Exclude<TelemetryEvent, { span: "outcome" }>, keyof Ctx | "v" | "ts" | "source">;
+export type OutcomeFields = Omit<Extract<TelemetryEvent, { span: "outcome" }>, "v" | "ts" | "run" | "source" | "span">;
 
-export type Sink = { emit: (ctx: Ctx, body: EventBody) => void; rejected: () => number };
+export type Sink = { emit: (ctx: Ctx, body: EventBody) => void; outcome: (run: string, fields: OutcomeFields) => void; rejected: () => number };
 
 /** Validate-then-append sink. Rejected records are counted, never written and never echoed. */
 export function createSink(file: string, source: "kernel" | "proxy"): Sink {
   mkdirSync(dirname(file), { recursive: true });
   let rejected = 0;
-  const emit = (ctx: Ctx, body: EventBody) => {
-    const parsed = TelemetryEvent.safeParse({ v: 1, ts: Date.now(), source, ...ctx, ...body });
+  const write = (record: object) => {
+    const parsed = TelemetryEvent.safeParse({ v: 1, ts: Date.now(), source, ...record });
     if (parsed.success) return appendFileSync(file, `${JSON.stringify(parsed.data)}\n`);
     rejected++;
     process.stderr.write(`jig: telemetry record rejected (${parsed.error.issues.map((i) => i.path.join(".")).join(", ")})\n`);
   };
-  return { emit, rejected: () => rejected };
+  return {
+    emit: (ctx, body) => write({ ...ctx, ...body }),
+    outcome: (run, fields) => write({ ...fields, run, span: "outcome" }),
+    rejected: () => rejected,
+  };
 }
 
 export function readEvents(file: string): TelemetryEvent[] {

@@ -1,20 +1,24 @@
-// The kernel side of a company policy (docs/specs/recommend.md): read the policy, the project's files
-// and this machine's benchmarks, and hand them to the pure rules in policy.ts.
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+// The kernel side of a company policy (docs/specs/recommend.md): read the policy, the project's files,
+// this machine's benchmarks and the project's own runs, and hand them to the pure rules in policy.ts.
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { type BenchState, type Suite, type Task, type Zoning, loadSuite, metricsOf, runNumbers, zoningOf } from "./bench.ts";
-import { type Loaded, loadFactory, topology } from "./config.ts";
+import { Factory, type Loaded, loadFactory, topology } from "./config.ts";
 import { behaviourFingerprint, fingerprint } from "./fingerprint.ts";
 import { readLive } from "./live.ts";
-import { runRecord } from "./metrics.ts";
+import { isHarnessFailure, runRecord } from "./metrics.ts";
+import { outcomeMetrics } from "./outcome.ts";
+import { type OrganicRun, benchStates, organicRuns, readOutcome } from "./outcome-run.ts";
 import { loadPlugins } from "./plugins.ts";
 import {
   type Candidate, type EvidenceRun, type Hashes, type Hints, type KnownSuite, POLICY_FILE, type Policy, type Profile, type Recommendation, type RunPolicy,
-  benchSuggestion, command, evidenceZone, measured, parsePolicy, policyHash, profile, recommend, runPolicy, zoneNamed,
+  benchSuggestion, command, evidenceZone, kindOf, measured, parsePolicy, policyHash, profile, recommend, runPolicy, zoneNamed,
 } from "./policy.ts";
 import { TELEMETRY, readEvents } from "./telemetry.ts";
 import { JIG_HOME, git, sha } from "./util.ts";
+
+export { benchStates };
 
 /** Edge: read a policy file. Throws with every problem found. */
 export function loadPolicy(path: string): Policy {
@@ -55,20 +59,6 @@ export const projectFiles = (project: string) => git(projectRoot(project), ["ls-
 /** Edge: a task's zoning, with its solution patch read. */
 export const taskZoning = (t: Task): Zoning => zoningOf(t, t.solution && existsSync(t.solution) ? readFileSync(t.solution, "utf8") : undefined);
 
-/** Edge: the benchmarks on this machine; a state that cannot be read is left out. */
-export function benchStates(): BenchState[] {
-  const dir = join(JIG_HOME, "bench");
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).sort().flatMap((id) => {
-    try {
-      const s = JSON.parse(readFileSync(join(dir, id, "state.json"), "utf8")) as BenchState;
-      return Array.isArray(s.cells) && s.fp ? [s] : [];
-    } catch {
-      return [];
-    }
-  });
-}
-
 const trySuite = (path: string): Suite | undefined => {
   try {
     return loadSuite(path);
@@ -77,13 +67,29 @@ const trySuite = (path: string): Suite | undefined => {
   }
 };
 
-/** Edge: this machine's benchmarks, their suites and run numbers, read once. */
-function evidenceStore() {
+/**
+ * Edge: the behaviour fingerprint of an organic run: as recorded, else computed from its saved config,
+ * which is trusted only while that config, with today's files and jig, still has the run's `fp`.
+ */
+function behaviourOf(r: OrganicRun): string | undefined {
+  if (r.record.bfp) return r.record.bfp;
+  try {
+    const saved = JSON.parse(readFileSync(join(r.dir, "factory.json"), "utf8")) as { config: unknown };
+    const l: Loaded = { cfg: Factory.parse(saved.config), dir: dirname(r.record.factory), path: r.record.factory, variant: r.record.variant };
+    const plugins = loadPlugins(l.cfg, l.dir);
+    return fingerprint(l, plugins) === r.record.fp ? behaviourFingerprint(l, plugins) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Edge: this machine's benchmarks, their suites, the project's organic runs and the run numbers, read once. */
+function evidenceStore(project: string) {
   const states = benchStates();
   const suites = new Map([...new Set(states.map((s) => s.suite))].map((path) => [path, trySuite(path)] as const));
-  const numbers = new Map(
-    runNumbers(readEvents(TELEMETRY), states.flatMap((s) => s.cells.flatMap((c) => (c.run ? [c.run] : [])))).map((r) => [r.run, r]),
-  );
+  const organic = organicRuns(projectRoot(project)).map((r) => ({ ...r, bfp: behaviourOf(r) }));
+  const ids = [...states.flatMap((s) => s.cells.flatMap((c) => (c.run ? [c.run] : []))), ...organic.map((r) => r.run)];
+  const numbers = new Map(runNumbers(readEvents(TELEMETRY), ids).map((r) => [r.run, r]));
   /** The suite as it is now says where its tasks lie, while it still holds the same tasks. */
   const zoningIn = (s: BenchState, task: string) => {
     const suite = suites.get(s.suite);
@@ -104,19 +110,49 @@ function evidenceStore() {
       const how = measured(x.s, variant, now);
       return how === "stale" ? [] : [{ ...x, how }];
     });
+    const bench = current.map(({ s, c, r, how }): EvidenceRun => {
+      const record = runRecord(readLive(join(JIG_HOME, "runs", r.run)), s.trajectory);
+      const zone = evidenceZone(policy, zoningIn(s, c.task));
+      return {
+        ...(zone ? { zone } : {}), kind: s.kinds?.[c.task] ?? "other", task: c.task, metrics: metricsOf(record ? { ...r, record } : r),
+        ...(how === "other_shadow" ? { other_shadow: true as const } : {}),
+      };
+    });
+    const real = organicOf(policy, factory, variant, now);
+    return { stale: counted.length - current.length + real.stale, runs: [...bench, ...real.runs] };
+  };
+  /** The project's real work with this setup, with what became of each change so far. */
+  const organicOf = (policy: Policy, factory: string, variant: string, now: Hashes): { runs: EvidenceRun[]; stale: number } => {
+    // as in a benchmark: neither harness failures nor runs a person stepped into
+    const counted = organic.flatMap((o) => {
+      const r = numbers.get(o.run);
+      const own = resolve(o.record.factory) === factory && o.record.variant === variant;
+      return own && r && !r.steered && !isHarnessFailure(r.status) && r.status !== "error" ? [{ o, r }] : [];
+    });
+    const current = counted.flatMap(({ o, r }) => {
+      const how = measured({ fp: { [variant]: o.record.fp }, ...(o.bfp ? { bfp: { [variant]: o.bfp } } : {}) }, variant, now);
+      return how === "stale" ? [] : [{ o, r, how }];
+    });
     return {
       stale: counted.length - current.length,
-      runs: current.map(({ s, c, r, how }) => {
-        const record = runRecord(readLive(join(JIG_HOME, "runs", r.run)), s.trajectory);
-        const zone = evidenceZone(policy, zoningIn(s, c.task));
+      runs: current.map(({ o, r, how }): EvidenceRun => {
+        const record = runRecord(o.events);
+        const outcome = readOutcome(o.dir);
+        // the zone the run recorded, else where its changes lie; likewise its kind, else what its task says
+        const zone = evidenceZone(policy, { ...(o.start.zone ? { zone: o.start.zone } : {}), paths: o.end.changes?.map((c) => c.path) ?? [] });
+        const kind = (["feature", "bug", "refactor"] as const).find((k) => k === o.start.kind) ?? kindOf(o.start.task).kind;
         return {
-          ...(zone ? { zone } : {}), kind: s.kinds?.[c.task] ?? "other", task: c.task, metrics: metricsOf(record ? { ...r, record } : r),
+          source: "organic", ...(zone ? { zone } : {}), kind, task: o.start.task_id ?? o.run,
+          metrics: { ...metricsOf(record ? { ...r, record } : r), ...(outcome ? outcomeMetrics(outcome) : {}) },
           ...(how === "other_shadow" ? { other_shadow: true as const } : {}),
         };
       }),
     };
   };
-  return { states, suites, runsOf, factories: [...new Set(states.map((s) => resolve(s.factory)))] };
+  const factories = [...new Set([...states.map((s) => resolve(s.factory)), ...organic.map((r) => resolve(r.record.factory))])];
+  /** The variants real work ran a factory with: `base` is in no experiment. */
+  const ranVariants = (factory: string) => organic.filter((o) => resolve(o.record.factory) === factory).map((o) => o.record.variant);
+  return { states, suites, runsOf, ranVariants, factories };
 }
 type Store = ReturnType<typeof evidenceStore>;
 
@@ -127,7 +163,7 @@ function candidate(store: Store, policy: Policy, l: Loaded): Candidate {
   return { factory: l.path, variant: l.variant, ...now, topo: topology(l.cfg), cfg: l.cfg, ...store.runsOf(policy, l.path, l.variant, now) };
 }
 
-/** Edge: every variant of every experiment of the factories; what cannot be loaded is a problem, not an error. */
+/** Edge: every variant of every experiment of the factories, and those the project's runs used; what cannot be loaded is a problem, not an error. */
 function candidatesOf(store: Store, policy: Policy, factories: string[]) {
   const attempt = <T>(what: string, f: () => T): { value?: T; problem?: string } => {
     try {
@@ -139,7 +175,7 @@ function candidatesOf(store: Store, policy: Policy, factories: string[]) {
   const loaded = [...new Set(factories.map((f) => resolve(f)))].flatMap((factory) => {
     const variants = attempt(factory, () => Object.entries(loadFactory(factory).cfg.experiments).flatMap(([e, x]) => Object.keys(x.variants).map((v) => `${e}/${v}`)));
     if (!variants.value) return [{ value: undefined, problem: variants.problem }];
-    return variants.value.map((v) => attempt(`${factory} ${v}`, () => candidate(store, policy, loadFactory(factory, v))));
+    return [...new Set([...variants.value, ...store.ranVariants(factory)])].map((v) => attempt(`${factory} ${v}`, () => candidate(store, policy, loadFactory(factory, v))));
   });
   return {
     candidates: loaded.flatMap((x) => (x.value ? [x.value] : [])),
@@ -185,7 +221,7 @@ function adviceFrom(store: Store, t: TaskInput, p: Profile, factories: string[])
 
 /** Edge: the recommendation for a task. Candidates come from `factories`, else every factory with evidence. */
 export function advise(t: TaskInput & { factories?: string[] }): Advice {
-  const store = evidenceStore();
+  const store = evidenceStore(t.project);
   return adviceFrom(store, t, profileOf(t, projectFiles(t.project)), t.factories ?? store.factories).advice;
 }
 
@@ -194,7 +230,7 @@ export type PolicyContext = { advice: Advice; judge: (l: Loaded, override?: stri
 
 /** Edge: read the evidence once; `judge` then says what a run of a setup records and whether it may start. */
 export function policyContext(t: TaskInput & { factory: string }): PolicyContext {
-  const store = evidenceStore();
+  const store = evidenceStore(t.project);
   const files = projectFiles(t.project);
   const p = profileOf(t, files);
   // the zone the task text itself leads to, whatever the hints say

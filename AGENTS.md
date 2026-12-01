@@ -31,11 +31,11 @@ Mutation testing (`bun run mutate`) tells you if the unit tests would notice a b
 adapters    cli · acp · watch · report · push         people and editors
 kernel      run · check · session · proxy · env ·     runs agents, git, processes
             bench-run · bench-mine · snapshot · judge-run ·
-            policy-run · lessons-run
+            policy-run · lessons-run · outcome-run
 domain      config · graph · permissions · swarm ·    pure rules over configs and logs
             stats · plugins · harness · runner · bench ·
             metrics · objective · numbers · mine · judge · review ·
-            fingerprint · policy · lessons
+            fingerprint · policy · lessons · outcome
 contracts   live · telemetry · rpc · util             formats and small helpers
 ```
 

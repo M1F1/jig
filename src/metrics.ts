@@ -7,6 +7,12 @@ import { artifacts, sessionEnds, statsOf, totals } from "./stats.ts";
 
 export type Metrics = Record<string, number>;
 
+/** What became of a run's change (docs/specs/outcomes.md): known only later, and only for runs of real work. */
+export const OUTCOME_METRICS = ["landed", "fixed_frac", "fixed_hand_frac", "survival", "reverted", "ci_pass"] as const;
+
+/** Stage statuses that mean the harness, not the config, failed: they end the stage and are kept out of comparisons. */
+export const isHarnessFailure = (status: string) => ["timeout", "agent_error", "refusal"].includes(status) || status.startsWith("harness_");
+
 /** The metrics every run can have; a check's metrics are named `<slot>.<name>` beside them. */
 export const BUILT_IN_METRICS = [
   "pass", "tokens", "cost_usd", "ms", "rounds", "files", "lines", "tool_calls", "steers",
@@ -14,6 +20,7 @@ export const BUILT_IN_METRICS = [
   "protected_changed", "protected_deleted_lines", "protected_broken", "checked_last", "denied", "edits", "reverted_edits",
   "review_rejections", "review_comments", "resumed_visits",
   "lessons_pool", "lessons_shown", "history_calls",
+  ...OUTCOME_METRICS,
 ] as const;
 
 export const DEFAULT_TEST_COMMANDS = ["bun test", "tsc", "pytest", "npm test"];
