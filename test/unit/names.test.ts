@@ -4,7 +4,7 @@ import { benchRunIds } from "@jig/contracts/bench-state.ts";
 import { CONTEXT_SOON, NAMESPACES, resolveCommand } from "../../src/cli/names.ts";
 
 const run = (...argv: string[]) => ({ do: "run" as const, argv });
-const OLD = ["init", "plan", "check", "run", "graph", "watch", "steer", "acp", "plugins", "report", "stats", "show", "limits", "outcomes", "push", "bench", "experiment", "recommend", "policy", "ui"];
+const OLD = ["init", "plan", "check", "run", "graph", "explain", "lock", "watch", "steer", "acp", "plugins", "report", "stats", "show", "limits", "outcomes", "push", "bench", "experiment", "recommend", "policy", "ui"];
 
 describe("command namespaces", () => {
   test("a new name is the old command with the same arguments", () => {

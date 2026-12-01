@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // jig: a harness-agnostic software factory for CLI coding agents.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stringify } from "yaml";
 import { HOLDOUT_REMINDER, LIMIT_STOP, SPLIT_FILTERS, renderBench } from "../lab/bench.ts";
@@ -13,8 +13,11 @@ import { type CiMode, bySetup, renderOutcomes, settingsOf } from "../trace/outco
 import { refreshOutcomes } from "../trace/outcome-run.ts";
 import { dryRun, printFindings } from "../flow/check.ts";
 import { behaviourFingerprint } from "../flow/fingerprint.ts";
-import { type Loaded, loadFactory, topology } from "../flow/config.ts";
-import { type Op, apply, check as checkGraph, describe, format, mermaid, value } from "../flow/graph.ts";
+import { definedElsewhere, origins, renderExplain, valueAt } from "../flow/compose.ts";
+import { type Loaded, composeFile, loadFactory, topology } from "../flow/config.ts";
+import { type Op, apply, applyForced, checkRaw, describe, format, mermaid, touched, value } from "../flow/graph.ts";
+import { hints as lockHints, renderDifferences } from "../flow/lock.ts";
+import { type LockStatus, lockPath, lockStatus, writeLock } from "../flow/lock-run.ts";
 import { loadPlugins } from "../flow/plugins.ts";
 import { push } from "../trace/push.ts";
 import { TASK_KINDS } from "../flow/metrics.ts";
@@ -43,9 +46,15 @@ commands, by module (every command also works under its old name, without the mo
 
 flow — workflows: compose them, check them, run them
   jig flow init <factory.yaml> [--preset python|typescript]     a minimal factory to start from
-  jig flow plan <factory.yaml> [--variant exp/name]             resolved config, gates per stage, fingerprint
-  jig flow check <factory.yaml> [--project dir] [--static]      dry run on this machine, zero tokens
-  jig flow run <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check] [--watch]
+  jig flow plan <factory.yaml> [--variant exp/name]             resolved config (the merge of the factory and its imports), the files it came from,
+                                                                gates per stage, fingerprint
+  jig flow check <factory.yaml> [--project dir] [--static]      dry run on this machine, zero tokens; prints how the machine differs from the lock
+  jig flow explain <factory.yaml> <path> [--variant exp/name]   the merged value at a path (workflow.review.gate), and every definition of it:
+                                                                file, line, priority, and which one wins
+  jig flow lock <factory.yaml> [--update] [--project dir]       <factory>.lock: the versions, plugin and module hashes and image digests this machine has;
+                                                                without --update an existing lock is only compared
+  jig flow run <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check] [--watch] [--locked]
+            --locked: refuse to start when the machine differs from the lock
             [--trace keep|live]                                 keep the agents' full trace after the run (default: only while it runs)
             under a policy: [--recommend] [--policy f] [--zone z] [--kind k] [--paths a,b] [--override-policy "reason"]
             --recommend: without --variant, the recommended setup runs
@@ -73,6 +82,8 @@ compose the graph (every change is validated; the file is written only when the 
   jig flow graph unset <factory.yaml> <dotted.path>
   jig flow graph fmt   <factory.yaml>                                 rewrite in the canonical style the graph commands write
   (--dry-run prints the result instead of writing; --json prints the resulting graph)
+  A factory with imports: the commands write the root file only. A change to a path an import defines is refused;
+  --force writes it to the root as !force.
 
 trace — what happened and what became of it
   jig trace runs [--run id] [--last n]                          numbers per run and stage, from telemetry
@@ -154,6 +165,9 @@ const { values: o, positionals: pos } = parseArgs({
     "task-file": { type: "string" },
     "task-id": { type: "string" },
     "skip-check": { type: "boolean", default: false },
+    force: { type: "boolean", default: false },
+    locked: { type: "boolean", default: false },
+    update: { type: "boolean", default: false },
     static: { type: "boolean", default: false },
     run: { type: "string", multiple: true },
     last: { type: "string", default: "1" },
@@ -218,6 +232,7 @@ function plan(l: Loaded) {
   const plugins = loadPlugins(l.cfg, l.dir);
   const { experiments, ...rest } = l.cfg;
   console.log(stringify(rest).trimEnd());
+  if (l.sources && l.sources.length > 1) console.log(`\nbuilt from:\n${l.sources.map((s) => `  ${s.file}  ${s.hash}`).join("\n")}`);
   console.log("\nstages:");
   Object.entries(l.cfg.workflow).forEach(([id, st]) => {
     const c = stageChecks(l.cfg, plugins, st, l.dir);
@@ -230,11 +245,64 @@ function plan(l: Loaded) {
   console.log(`variant: ${l.variant}\ntopo: ${topology(l.cfg)}\nfingerprint: ${fp}${bfp === fp ? "" : `  bfp: ${bfp}`}`);
 }
 
-const pluginIds = (file: string) => {
-  const text = readFileSync(file, "utf8");
-  const r = checkGraph(text, new Set());
-  return new Set(loadPlugins(r.cfg ?? ({ plugin_dirs: [] } as never), dirname(resolve(file))).keys());
-};
+/** Edge: the problems of a factory file as it would be with `text` as its content: the root merged with its imports. */
+function checkedFactory(file: string, text: string) {
+  try {
+    const c = composeFile(file, (abs) => (abs === resolve(file) ? text : readFileSync(abs, "utf8")));
+    const first = checkRaw(c.raw, new Set());
+    const known = new Set(loadPlugins(first.cfg ?? ({ plugin_dirs: [] } as never), dirname(resolve(file))).keys());
+    return { ...checkRaw(c.raw, known), defs: c.defs };
+  } catch (e) {
+    return { problems: [(e as Error).message], defs: [] };
+  }
+}
+
+/** Edge: the definition in an imported file that an edit of `file` would collide with, if any. */
+function importedDefinition(file: string, text: string, op: Op): string | undefined {
+  const defs = checkedFactory(file, text).defs;
+  const root = basename(resolve(file));
+  return touched(op).flatMap((p) => {
+    const d = definedElsewhere(defs, root, p.split("."));
+    return d ? [`${p} is defined in ${d.file}:${d.line} (priority ${d.priority}); jig graph writes ${root} only`] : [];
+  })[0];
+}
+
+/** Edge: `jig flow explain`: a path's merged value and where each definition of it is. */
+function explain(file: string, at: string) {
+  const c = composeFile(file);
+  const l = loadFactory(file, variant);
+  const path = at.split(".");
+  const [exp, name] = variant.split("/");
+  const overrides = variant === "base" ? {} : ((c.raw.experiments as Record<string, { variants?: Record<string, Record<string, unknown>> }>)?.[exp]?.variants?.[name] ?? {});
+  const hit = Object.keys(overrides).filter((k) => k === at || k.startsWith(`${at}.`) || at.startsWith(`${k}.`));
+  const found = [
+    ...origins(c.defs, c.won, path),
+    ...hit.map((k) => ({ path: k, file: `variant ${variant}`, line: 0, priority: 0, value: overrides[k], won: true })),
+  ];
+  console.log(renderExplain(path, valueAt(l.cfg, path) ?? valueAt(c.raw, path), found));
+}
+
+/** Edge: say how the machine differs from the factory's lock (nothing without one). */
+function reportLock(s: LockStatus | undefined) {
+  if (!s) return;
+  if (s.problem) return console.log(`\nlock: ${s.problem}`);
+  if (s.ok) return console.log("\nlock: the machine matches it");
+  console.log(`\nlock: the machine differs from ${s.hash}:\n${renderDifferences(s.differences).map((d) => `  ✗ ${d}`).join("\n")}`);
+}
+
+/** Edge: `jig flow lock`: write the lock, or (it exists, no --update) compare with it. */
+function lock(file: string) {
+  const l = loadFactory(file, variant);
+  if (existsSync(lockPath(l.path)) && !o.update) {
+    const s = lockStatus(l, project)!;
+    reportLock(s);
+    if (!s.ok) console.log(`${lockPath(l.path)} is kept: jig flow lock ${file} --update rewrites it from this machine`);
+    process.exit(s.ok ? 0 : 1);
+  }
+  const w = writeLock(l, project);
+  console.log(`✓ ${w.path}`);
+  lockHints(w.lock).forEach((h) => console.log(`  hint: ${h}`));
+}
 
 function graph(args: string[]) {
   const [sub, ...rest] = args;
@@ -251,7 +319,7 @@ function graph(args: string[]) {
     return console.log(`✓ fmt  ${file}`);
   }
   if (sub === "show" || sub === "validate") {
-    const r = checkGraph(text, pluginIds(file));
+    const r = checkedFactory(file, text);
     if (sub === "validate") {
       if (o.json) console.log(JSON.stringify({ ok: r.problems.length === 0, problems: r.problems, ...(r.cfg ? { topo: topology(r.cfg) } : {}) }));
       else console.log(r.problems.length ? r.problems.map((p) => `✗ ${p}`).join("\n") : `✓ valid  topo=${topology(r.cfg!)}`);
@@ -307,13 +375,16 @@ function graph(args: string[]) {
     }
   })();
 
+  // an edit of a path an import defines is refused, or (--force) written to the root as !force
+  const imported = importedDefinition(file, text, op);
+  if (imported && !o.force) fail(`${imported}; --force writes it to ${basename(file)} as !force`);
   let next: string;
   try {
-    next = apply(text, op);
+    next = imported ? applyForced(text, op) : apply(text, op);
   } catch (e) {
     return fail((e as Error).message);
   }
-  const r = checkGraph(next, pluginIds(file));
+  const r = checkedFactory(file, next);
   if (r.problems.length) {
     if (o.json) console.log(JSON.stringify({ ok: false, problems: r.problems }));
     else console.error(`not written, the result would be invalid:\n${r.problems.map((p) => `  ✗ ${p}`).join("\n")}`);
@@ -394,6 +465,15 @@ async function check(l: Loaded, live: boolean) {
   const f = await dryRun(l, project, { live });
   printFindings(f);
   return f.every((x) => x.ok);
+}
+
+/** Edge: the machine against the lock before a run: printed; with --locked, a difference (or no lock) refuses the run. */
+function lockedRun(l: Loaded): { hash: string; ok: boolean } | undefined {
+  const s = lockStatus(l, project);
+  if (o.locked && !s) fail(`--locked needs a lock: jig flow lock ${basename(l.path)} writes ${basename(lockPath(l.path))}`);
+  reportLock(s);
+  if (o.locked && s && !s.ok) fail("--locked: the machine differs from the lock; not starting the run (jig flow lock --update rewrites the lock)");
+  return s && { hash: s.hash, ok: s.ok };
 }
 
 const commaList = (value: string) => value.split(",").map((x) => x.trim()).filter(Boolean);
@@ -526,6 +606,7 @@ async function run() {
   const l = chosenSetup(given, context);
   const policy = context ? judged(context, l) : null;
   if (policy?.refusal) fail(policy.refusal);
+  const locked = lockedRun(l);
   if (!o["skip-check"]) {
     console.log(`dry run (${l.variant})`);
     if (!(await check(l, true))) fail("dry run failed; not starting the run (use --skip-check to override)");
@@ -536,7 +617,7 @@ async function run() {
   const attach = o.watch
     ? (live: Live, run: string) => (watching = watch({ runDir: runDir(run), subscribe: live.subscribe, send: live.send, input: !!process.stdin.isTTY, color: !!process.stdout.isTTY }))
     : undefined;
-  const r = await runWorkflow({ l, project, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach, policy, trace });
+  const r = await runWorkflow({ l, project, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach, policy, trace, lock: locked });
   await watching;
   console.log(`\n${r.status}  run=${r.run} topo=${r.topo} fp=${r.fp} ${(r.ms / 1000).toFixed(1)}s`);
   r.stages.filter((s) => s.branch).forEach((s) => console.log(`  ${s.visit > 1 ? `${s.id}.${s.visit}` : s.id}: branch ${s.branch}  worktree ${s.worktree}`));
@@ -555,6 +636,7 @@ async function experiment(path: string, name: string) {
   const refused = [...policies].flatMap(([v, p]) => (p?.refusal ? [`${v}: ${p.refusal}`] : []));
   if (refused.length) fail(refused.join("\n"));
   // dry run every variant first: a run must not start on a config that cannot work here
+  const locks = new Map([...policies.keys()].map((v) => [v, lockedRun(loadFactory(path, v))]));
   for (const v of policies.keys()) {
     console.log(`dry run ${v}`);
     if (!(await check(loadFactory(path, v), true))) fail(`dry run failed for ${v}`);
@@ -562,7 +644,7 @@ async function experiment(path: string, name: string) {
   const runs = await variants.reduce<Promise<string[]>>(async (acc, v) => {
     const done = await acc;
     console.log(`\n${v}`);
-    const r = await runWorkflow({ l: loadFactory(path, v), project, task: taskText(), taskId: o["task-id"], policy: policies.get(v), trace });
+    const r = await runWorkflow({ l: loadFactory(path, v), project, task: taskText(), taskId: o["task-id"], policy: policies.get(v), trace, lock: locks.get(v) });
     return [...done, r.run];
   }, Promise.resolve([]));
   console.log("");
@@ -719,7 +801,13 @@ const cmd = pos[0];
 if (o.home !== undefined && cmd !== "ui") fail("--home is a flag of jig ui");
 if (o.help || !cmd) console.log(HELP);
 else if (cmd === "plan") plan(loadFactory(factoryArg(), variant));
-else if (cmd === "check") process.exit((await check(loadFactory(factoryArg(), variant), !o.static)) ? 0 : 1);
+else if (cmd === "check") {
+  const l = loadFactory(factoryArg(), variant);
+  const ok = await check(l, !o.static);
+  reportLock(lockStatus(l, project));
+  process.exit(ok ? 0 : 1);
+} else if (cmd === "explain") attempt(() => explain(factoryArg(), pos[2] ?? fail("missing <path>")));
+else if (cmd === "lock") attempt(() => lock(factoryArg()));
 else if (cmd === "run") process.exit((await run().catch((e: Error) => fail(e.message))).status === "pass" ? 0 : 1);
 else if (cmd === "experiment") await experiment(factoryArg(), pos[2] ?? fail("missing <experiment>")).catch((e: Error) => fail(e.message));
 else if (cmd === "recommend") attempt(recommendCommand);

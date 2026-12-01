@@ -1,0 +1,407 @@
+$ bun run typecheck && bun run lint && bun run arch && bun run test:unit && bun run test:int
+$ tsc --noEmit -p .
+$ biome lint
+Checked 141 files in 48ms. No fixes applied.
+$ depcruise src packages plugins test --output-type err --progress none
+
+✔ no dependency violations found (137 modules, 866 dependencies cruised)
+
+$ bun test ./test/unit
+bun test v1.4.4 (38afee6c8)
+
+ 622 pass
+ 0 fail
+ 6211 expect() calls
+Ran 622 tests across 29 files. [539.00ms]
+$ bun test ./test/integration ./packages/ui/test
+bun test v1.4.4 (38afee6c8)
+
+test/integration/live-usage.test.ts:
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5bz0lwgio0  (watch: jig watch rmx5bz0lwgio0)
+  implement (fake) ... pass  rounds=1 tokens=10 1.3s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5bz3dp89m8  (watch: jig watch rmx5bz3dp89m8)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+
+test/integration/mine.test.ts:
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate verification.acceptance (overlay-test, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5bz5vpqole  (watch: jig watch rmx5bz5vpqole)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.3s
+  run rmx5bz6z43mj9  (watch: jig watch rmx5bz6z43mj9)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.3s
+
+test/integration/lessons.test.ts:
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 3 tool(s)
+
+config is applicable on this machine
+  run rmx5c23kny09j  (watch: jig watch rmx5c23kny09j)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+  run rmx5c24liqi10  (watch: jig watch rmx5c24liqi10)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+
+test/integration/bench.test.ts:
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c2oic5zwk  (watch: jig watch rmx5c2oic5zwk)
+  implement (fake) ... pass  rounds=1 tokens=10 1.3s
+  run rmx5c2pjmje84  (watch: jig watch rmx5c2pjmje84)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+  run rmx5c2qibplnc  (watch: jig watch rmx5c2qibplnc)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.2s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c2sdnb1dm  (watch: jig watch rmx5c2sdnb1dm)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.3s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c2v6pp1wh  (watch: jig watch rmx5c2v6pp1wh)
+  implement (fake) ... pass  rounds=1 tokens=10 1.3s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c2xzkdg00  (watch: jig watch rmx5c2xzkdg00)
+  implement (fake) ... agent_error  rounds=1 tokens=0 1.2s
+  run rmx5c2yyn0jfl  (watch: jig watch rmx5c2yyn0jfl)
+  implement (fake) ... agent_error  rounds=1 tokens=0 1.2s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c31nm8fy8  (watch: jig watch rmx5c31nm8fy8)
+  implement (fake) ... pass  rounds=1 tokens=10 1.3s
+  run rmx5c32opphhg  (watch: jig watch rmx5c32opphhg)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+  run rmx5c33orazhh  (watch: jig watch rmx5c33orazhh)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.2s
+  run rmx5c34oniu2q  (watch: jig watch rmx5c34oniu2q)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.2s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c37ib03zq  (watch: jig watch rmx5c37ib03zq)
+  implement (fake) ... pass  rounds=1 tokens=10 1.3s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate verification.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate verification.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c3acjdr4j  (watch: jig watch rmx5c3acjdr4j)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+  run rmx5c3bd4beje  (watch: jig watch rmx5c3bd4beje)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c3e5a5o9m  (watch: jig watch rmx5c3e5a5o9m)
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c3gwg0oyn  (watch: jig watch rmx5c3gwg0oyn)
+  implement (fake) ... pass  rounds=1 tokens=10 1.3s
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.acceptance (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+config is applicable on this machine
+  run rmx5c3jnnv2c0  (watch: jig watch rmx5c3jnnv2c0)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.2s
+  run rmx5c3ko50336  (watch: jig watch rmx5c3ko50336)
+  implement (fake) ... fail_hidden  rounds=1 tokens=10 1.2s
+
+test/integration/judge.test.ts:
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate verification.review (judge, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+implement/judge:verification.review
+  ✓ rubric /var/folders/5n/y2ws1x5x5g94xkbrc_7w6z_w0000gn/T/jig-judge-test-L2cLn0/rubric.md  — 2 criteria
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ option model=fake-large  — allowed: fake-small, fake-large
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 1 tool(s)
+
+config is applicable on this machine
+  run rmx5c4gtnrqbj  (watch: jig watch rmx5c4gtnrqbj)
+  implement (fake) ... pass  rounds=1 tokens=10 2.9s
+
+test/integration/tampering.test.ts:
+
+prepare
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.ref (command, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 0 tool(s)
+
+implement
+  ✓ billing subscription
+  ✓ harness fake
+  ✓ gate v.tool (command, agent)
+  ✓ gate v.ref (command, hidden)
+  ✓ gate v.base_tests (overlay-test, hidden)
+  ✓ acp initialize  — version 1.0.0
+  ✓ session/new (hermetic, authenticated)
+  ✓ proxy: harness connected
+  ✓ proxy: tools listed by harness  — 1 tool(s)
+
+config is applicable on this machine
+  run rmx5c4kxgwlh8  (watch: jig watch rmx5c4kxgwlh8)
+  prepare (fake) ... pass  rounds=1 tokens=10 1.3s
+  implement (fake) ... pass  rounds=1 tokens=10 1.3s
+  run rmx5c4mydffwt  (watch: jig watch rmx5c4mydffwt)
+  prepare (fake) ... pass  rounds=1 tokens=10 1.2s
+  implement (fake) ... pass  rounds=1 tokens=10 1.2s
+  run rmx5c4oxo00b1  (watch: jig watch rmx5c4oxo00b1)
+  prepare (fake) ... pass  rounds=1 tokens=10 1.8s
+  implement (fake) ... pass  rounds=1 tokens=10 1.8s
+
+ 116 pass
+ 0 fail
+ 727 expect() calls
+Ran 116 tests across 25 files. [298.55s]
+exit 0

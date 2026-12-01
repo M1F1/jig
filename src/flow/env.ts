@@ -22,7 +22,7 @@ export type Env = {
   harnesses: Record<string, string>; // harness id → version
 };
 
-const versionOf = (bin: string, args = ["--version"], dirs: string[] = []): string => {
+export const versionOf = (bin: string, args = ["--version"], dirs: string[] = []): string => {
   const exe = which(bin, dirs);
   if (!exe) return "missing";
   const r = spawnSync(exe, args, { encoding: "utf8", timeout: 10_000 });

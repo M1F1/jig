@@ -115,12 +115,46 @@ export const value = (s: string): unknown => parse(s);
 
 /** Pure: problems of a factory text: schema, graph, plus plugins that do not exist. */
 export function check(text: string, knownPlugins: Set<string>): { cfg?: Factory; problems: string[] } {
-  let raw: Record<string, unknown>;
   try {
-    raw = (parse(text) ?? {}) as Record<string, unknown>;
+    return checkRaw((parse(text) ?? {}) as Record<string, unknown>, knownPlugins);
   } catch (e) {
     return { problems: [`yaml: ${(e as Error).message}`] };
   }
+}
+
+/** Pure: the paths an operation changes, as a person would name them (`workflow.review.gate`). */
+export function touched(o: Op): string[] {
+  switch (o.op) {
+    case "stage.add":
+    case "stage.rm":
+      return [`workflow.${o.id}`];
+    case "edge.set":
+    case "edge.rm":
+      return [`workflow.${o.from}.next`];
+    case "slot.set":
+    case "slot.rm":
+      return [`slots.${o.slot}`];
+    case "gate.add":
+    case "gate.rm":
+      return [`workflow.${o.stage}.gate`];
+    case "set":
+    case "unset":
+      return [o.path];
+  }
+}
+
+/** Pure: the text of an edit made as `!force` (what `jig graph --force` writes where an import defines the path). */
+export function applyForced(text: string, o: Op): string {
+  const doc = clone(apply(text, o));
+  touched(o).forEach((p) => {
+    const node = doc.getIn(path(p), true) as { tag?: string } | undefined;
+    if (node && typeof node === "object") node.tag = "!force";
+  });
+  return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+}
+
+/** Pure: problems of a merged factory (a composed one, from `composeFile`): the same as `check` for one file. */
+export function checkRaw(raw: Record<string, unknown>, knownPlugins: Set<string>): { cfg?: Factory; problems: string[] } {
   const r = resolveFactory(raw);
   if (!r.cfg) return r;
   const plugins = Object.entries(r.cfg.slots).flatMap(([g, s]) =>

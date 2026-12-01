@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { parse } from "yaml";
 import { z } from "zod";
+import { type Composed, compose, sourceOf } from "./compose.ts";
 import { JUDGE, judgeSlotProblems } from "./judge.ts";
 import { channelPairs } from "./team.ts";
 
@@ -191,7 +191,8 @@ export const Factory = z
   .strict();
 export type Factory = z.infer<typeof Factory>;
 
-export type Loaded = { cfg: Factory; dir: string; path: string; variant: string };
+/** `sources`: the files the factory was merged from (docs/specs/compose.md), each with its content hash. */
+export type Loaded = { cfg: Factory; dir: string; path: string; variant: string; sources?: { file: string; hash: string }[] };
 
 /** Immutable set of a dotted path, e.g. "workflow.implement.harness". */
 const setIn = (obj: Record<string, unknown>, [k, ...rest]: string[], value: unknown): Record<string, unknown> => ({
@@ -210,11 +211,28 @@ const variantOverrides = (raw: Record<string, unknown>, variant: string): Record
 };
 
 /** Pure: parsed YAML + variant → validated config, or the list of problems. */
-export function resolveFactory(raw: Record<string, unknown>, variant = "base"): { cfg: Factory; problems: string[] } | { cfg?: undefined; problems: string[] } {
+export function resolveFactory(
+  raw: Record<string, unknown>,
+  variant = "base",
+  /** Where a path's value came from (a file name), to say it in a schema error. */
+  from: (path: string[]) => string | undefined = () => undefined,
+): { cfg: Factory; problems: string[] } | { cfg?: undefined; problems: string[] } {
   try {
     const merged = Object.entries(variantOverrides(raw, variant)).reduce((o, [k, v]) => setIn(o, k.split("."), v), raw);
     const parsed = Factory.safeParse(merged);
-    if (!parsed.success) return { problems: parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`) };
+    if (!parsed.success) {
+      const keys = Object.keys(variantOverrides(raw, variant));
+      const fileOf = (path: string[]) => {
+        const dotted = path.join(".");
+        return keys.some((k) => dotted === k || dotted.startsWith(`${k}.`)) ? `variant ${variant}` : from(path);
+      };
+      return {
+        problems: parsed.error.issues.map((i) => {
+          const file = fileOf(i.path.map(String));
+          return `${i.path.join(".") || "(root)"}: ${i.message}${file ? ` (from ${file})` : ""}`;
+        }),
+      };
+    }
     const cfg = withToolsets(parsed.data);
     return { cfg, problems: validate(cfg) };
   } catch (e) {
@@ -222,12 +240,21 @@ export function resolveFactory(raw: Record<string, unknown>, variant = "base"): 
   }
 }
 
-/** Load factory.yaml; `variant` is "<experiment>/<variant>" or "base". */
+/** Edge: a root factory and its imports, merged (docs/specs/compose.md). Throws with every problem. `read` lets a caller try a changed text. */
+export function composeFile(path: string, read: (abs: string) => string = (f) => readFileSync(f, "utf8")): Composed {
+  const c = compose(resolve(path), read, (t) => createHash("sha256").update(t).digest("hex").slice(0, 12));
+  if (c.problems.length) throw new Error(c.problems.join("; "));
+  return c;
+}
+
+/** Load factory.yaml and what it imports; `variant` is "<experiment>/<variant>" or "base". */
 export function loadFactory(path: string, variant = "base"): Loaded {
   const abs = resolve(path);
-  const r = resolveFactory(parse(readFileSync(abs, "utf8")) as Record<string, unknown>, variant);
+  const c = composeFile(abs);
+  // a schema error names its file only where there is more than one to choose from
+  const r = resolveFactory(c.raw, variant, c.sources.length > 1 ? (p) => sourceOf(c.won, p) : undefined);
   if (!r.cfg || r.problems.length) throw new Error(r.problems.join("; "));
-  return { cfg: r.cfg, dir: dirname(abs), path: abs, variant };
+  return { cfg: r.cfg, dir: dirname(abs), path: abs, variant, sources: c.sources };
 }
 
 /** A stage with `harness: identity` is a node that does nothing: it passes and hands the commit on unchanged. */
