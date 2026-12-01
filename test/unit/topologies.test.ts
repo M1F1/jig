@@ -1,19 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { benchReport, renderBench, runNumbers } from "../../src/bench.ts";
-import { billingFindings } from "../../src/check.ts";
-import { resolveFactory, topology } from "../../src/config.ts";
-import { type LiveEvent, handoffLine, verdictLine } from "../../src/live.ts";
-import { BUILT_IN_METRICS, delivery, runRecord } from "../../src/metrics.ts";
-import type { Check, CheckResult } from "../../src/plugins.ts";
-import { NOTE_LIMIT, handoffText, resumePrompt, reviewSection, validateNote, validateVerdict } from "../../src/review.ts";
-import { contextHistory, finalStatus } from "../../src/run.ts";
-import { judgeStage, proxyToolNames } from "../../src/session.ts";
-import { sessionEnds, statsOf } from "../../src/stats.ts";
-import { type TelemetryEvent, TelemetryEvent as Schema } from "../../src/telemetry.ts";
-import { runSummary } from "../../src/ui-data.ts";
-import { emptyView, render, styles } from "../../src/watch.ts";
+import { benchReport, renderBench, runNumbers } from "../../src/lab/bench.ts";
+import { billingFindings } from "../../src/flow/check.ts";
+import { resolveFactory, topology } from "../../src/flow/config.ts";
+import { type LiveEvent, handoffLine, verdictLine } from "@jig/contracts/live.ts";
+import { BUILT_IN_METRICS, delivery, runRecord } from "../../src/flow/metrics.ts";
+import type { Check, CheckResult } from "../../src/flow/plugins.ts";
+import { NOTE_LIMIT, handoffText, resumePrompt, reviewSection, validateNote, validateVerdict } from "../../src/flow/review.ts";
+import { contextHistory, finalStatus } from "../../src/flow/run.ts";
+import { judgeStage, proxyToolNames } from "../../src/flow/session.ts";
+import { sessionEnds, statsOf } from "@jig/contracts/stats.ts";
+import { type TelemetryEvent, TelemetryEvent as Schema } from "@jig/contracts/telemetry.ts";
+import { runSummary } from "@jig/contracts/summary.ts";
+import { emptyView, render, styles } from "../../src/cli/watch.ts";
 // @ts-expect-error the UI is plain JavaScript
-import { feedLine } from "../../ui/lib.js";
+import { feedLine } from "../../packages/ui/static/lib.js";
 
 const problems = (args: unknown) => validateVerdict(args).problems.join("; ");
 

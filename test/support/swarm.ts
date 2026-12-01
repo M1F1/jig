@@ -1,5 +1,5 @@
 // Config builders shared by the swarm tests.
-import { resolveFactory } from "../../src/config.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
 
 export const SW = (roles: Record<string, unknown> = { dev: {} }) => ({ from: "analyze", roles, parallel: 2 });
 

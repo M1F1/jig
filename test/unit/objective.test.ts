@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { type RunNumbers, type StateCell, benchReport, lensOf, parseSuite, renderBench } from "../../src/bench.ts";
-import type { Metrics } from "../../src/metrics.ts";
+import { type RunNumbers, type StateCell, benchReport, lensOf, parseSuite, renderBench } from "../../src/lab/bench.ts";
+import type { Metrics } from "../../src/flow/metrics.ts";
 import {
   DEFAULT_LENS, DEFAULT_OBJECTIVE, type Lens, Objective, type Scored, compare, isMetricName, missingMetrics, objectiveLine, objectiveReport, paretoFront, parseLens, rank, scoreOf, violates,
-} from "../../src/objective.ts";
+} from "../../src/lab/objective.ts";
 
 const objective = (o: Record<string, unknown>) => Objective.parse(o);
 const problems = (o: unknown) => Objective.safeParse(o).error?.issues.map((i) => `${i.path.join(".")}: ${i.message}`) ?? [];

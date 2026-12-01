@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
-import { readLive } from "../../src/live.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { git } from "../../src/util.ts";
+import { readLive } from "@jig/contracts/live.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { git } from "@jig/contracts/util.ts";
 
 const write = (dir: string, files: Record<string, string>) =>
   Object.entries(files).forEach(([path, text]) => {
@@ -58,7 +58,7 @@ describe("a company policy with the scripted agent", () => {
       }),
     });
     const jig = (...args: string[]) => {
-      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), ...args], { env: { ...process.env, JIG_HOME: home } });
+      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli/cli.ts"), ...args], { env: { ...process.env, JIG_HOME: home } });
       return { out: r.stdout.toString(), err: r.stderr.toString(), code: r.exitCode };
     };
     const starts = () => readEvents(join(home, "telemetry.jsonl")).filter((e) => e.span === "run.start");
@@ -143,7 +143,7 @@ describe("a company policy with the scripted agent", () => {
     };
     write(dir, { "factory.yaml": measuring(1), "bench.yaml": stringify({ version: 1, project: "project", tasks: [{ id: "docs", text: "a task" }] }) });
     const jig = (...args: string[]) => {
-      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), ...args], { env: { ...process.env, JIG_HOME: home } });
+      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli/cli.ts"), ...args], { env: { ...process.env, JIG_HOME: home } });
       return { out: r.stdout.toString(), err: r.stderr.toString(), code: r.exitCode };
     };
     const recommended = () => JSON.parse(jig("recommend", "--task", "a task", "--project", project, "--json").out).recommendation;

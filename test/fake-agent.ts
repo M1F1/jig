@@ -27,7 +27,7 @@
 // cancelled); JUDGE_SEEN=<path> records what the judge got.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createPeer, lineReader, spawnRpc } from "../src/rpc.ts";
+import { createPeer, lineReader, spawnRpc } from "@jig/contracts/rpc.ts";
 
 type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
 let servers: McpServer[] = [];

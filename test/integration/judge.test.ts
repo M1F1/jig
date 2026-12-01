@@ -3,14 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
-import { calibrate, loadState, reportOf, startBench, validateSuite } from "../../src/bench-run.ts";
-import { dryRun } from "../../src/check.ts";
-import { loadFactory } from "../../src/config.ts";
-import { type LiveEvent, readLive } from "../../src/live.ts";
-import { runRecord } from "../../src/metrics.ts";
-import { TELEMETRY, runWorkflow } from "../../src/run.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { JIG_HOME, git } from "../../src/util.ts";
+import { calibrate, loadState, reportOf, startBench, validateSuite } from "../../src/lab/bench-run.ts";
+import { dryRun } from "../../src/flow/check.ts";
+import { loadFactory } from "../../src/flow/config.ts";
+import { type LiveEvent, readLive } from "@jig/contracts/live.ts";
+import { runRecord } from "../../src/flow/metrics.ts";
+import { TELEMETRY, runWorkflow } from "../../src/flow/run.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
 
 const write = (dir: string, files: Record<string, string>) =>
   Object.entries(files).forEach(([path, text]) => {
@@ -176,7 +176,7 @@ describe("a judge slot in a run", () => {
       { criterion: "scope", runs: 1, too_few: true, disagreements: [{ run: runId, judge: 4, person: 1 }] },
       { criterion: "tests", runs: 1, too_few: true, disagreements: [] },
     ]);
-    const cli = Bun.spawnSync(["bun", join(import.meta.dir, "../../src/cli.ts"), "bench", "--calibrate", id, "--labels", labels], { env: process.env });
+    const cli = Bun.spawnSync(["bun", join(import.meta.dir, "../../src/cli/cli.ts"), "bench", "--calibrate", id, "--labels", labels], { env: process.env });
     expect(cli.stdout.toString()).toContain("too few labels");
     expect(() => calibrate(id, labels, "verification.other")).toThrow("no labelled run has scores");
     write(f.dir, { "labels.yaml": stringify([{ run: "rnone", scores: { scope: 1 } }]) });

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { type StateCell, benchReport, parseSuite, patchPaths, suiteHash, zoningOf } from "../../src/bench.ts";
-import { type Factory, resolveFactory } from "../../src/config.ts";
+import { type StateCell, benchReport, parseSuite, patchPaths, suiteHash, zoningOf } from "../../src/lab/bench.ts";
+import { type Factory, resolveFactory } from "../../src/flow/config.ts";
 import {
   type Candidate, type EvidenceRun, OBSERVATIONAL, type Policy, benchSuggestion, configLacks, costLacks, coverage, evidenceZone, kindOf, measured, parsePolicy,
   pathsIn, policyHash, profile, reachable, recommend, renderPolicy, renderRecommendation, renderZones, runPolicy, selectEvidence, zoneOfPaths, zoneReport,
-} from "../../src/policy.ts";
-import { TelemetryEvent } from "../../src/telemetry.ts";
+} from "../../src/lab/policy.ts";
+import { TelemetryEvent } from "@jig/contracts/telemetry.ts";
 
 const raw = (zones: Record<string, unknown>) => ({ version: 1, zones });
 const policyOf = (zones: Record<string, unknown>): Policy => {

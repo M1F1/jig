@@ -4,11 +4,12 @@ import { describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadFactory } from "../../src/config.ts";
-import type { Live, LiveEvent } from "../../src/live.ts";
-import { runWorkflow } from "../../src/run.ts";
-import { statsOf } from "../../src/stats.ts";
-import { JIG_ROOT, git, which } from "../../src/util.ts";
+import { loadFactory } from "../../src/flow/config.ts";
+import type { Live, LiveEvent } from "@jig/contracts/live.ts";
+import { runWorkflow } from "../../src/flow/run.ts";
+import { statsOf } from "@jig/contracts/stats.ts";
+import { git, which } from "@jig/contracts/util.ts";
+import { JIG_ROOT } from "../../src/flow/root.ts";
 
 const enabled = process.env.JIG_E2E === "1" && which("opencode", [join(JIG_ROOT, "node_modules/.bin")]) !== null;
 

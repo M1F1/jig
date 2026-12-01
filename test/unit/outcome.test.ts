@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { OUTCOME_METRICS } from "../../src/metrics.ts";
-import { Objective, isMetricName } from "../../src/objective.ts";
+import { OUTCOME_METRICS } from "../../src/flow/metrics.ts";
+import { Objective, isMetricName } from "../../src/lab/objective.ts";
 import {
   type Mainline, type Outcome, type OutcomeRow, DAY_MS, attribute, bySetup, ciConclusion, classify, fixedLines, githubRepo, isFinal, isReverted,
   landingOf, linesOf, oldRunBase, outcomeMetrics, parseBlame, renderOutcomes, runNamed, settingsOf, spanOf, stepAuthor, surviving, taskLine, through,
-} from "../../src/outcome.ts";
-import { type Candidate, type EvidenceRun, MIXED_SOURCES, parsePolicy, policyHash, profile, recommend, renderRecommendation } from "../../src/policy.ts";
-import { TelemetryEvent } from "../../src/telemetry.ts";
+} from "../../src/trace/outcome.ts";
+import { type Candidate, type EvidenceRun, MIXED_SOURCES, parsePolicy, policyHash, profile, recommend, renderRecommendation } from "../../src/lab/policy.ts";
+import { TelemetryEvent } from "@jig/contracts/telemetry.ts";
 
 const at = (sha: string, day: number): Mainline => ({ sha, at: day * DAY_MS });
 // newest first, as git log gives it

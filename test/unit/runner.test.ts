@@ -1,8 +1,8 @@
 // Pure rules for the container runner: examples (the invariants live in properties.test.ts).
 import { describe, expect, test } from "bun:test";
-import { resolveFactory } from "../../src/config.ts";
-import { fingerprint } from "../../src/run.ts";
-import { containerMounts, containerName, dockerArgs, runnerFor, wrapLaunch } from "../../src/runner.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
+import { fingerprint } from "../../src/flow/run.ts";
+import { containerMounts, containerName, dockerArgs, runnerFor, wrapLaunch } from "../../src/flow/runner.ts";
 
 const paths = {
   worktree: "/r/implement/wt",

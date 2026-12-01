@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { LiveEvent } from "../../src/live.ts";
-import { type DeliveryRun, type RunRecord, delivery, runRecord } from "../../src/metrics.ts";
-import { bootstrap, mean, median, quantile, seeded, wilson } from "../../src/numbers.ts";
-import { junitCounts, splitMetrics } from "../../src/plugins.ts";
+import type { LiveEvent } from "@jig/contracts/live.ts";
+import { type DeliveryRun, type RunRecord, delivery, runRecord } from "../../src/flow/metrics.ts";
+import { bootstrap, mean, median, quantile, seeded, wilson } from "../../src/flow/numbers.ts";
+import { junitCounts, splitMetrics } from "../../src/flow/plugins.ts";
 
 const start = (stage: string, visit = 1, harness = "fake"): LiveEvent => ({ e: "stage.start", stage, visit, harness });
 type Extra = Partial<Extract<LiveEvent, { e: "gate" }>>;

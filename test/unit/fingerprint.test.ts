@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Loaded, resolveFactory } from "../../src/config.ts";
-import { behaviourFingerprint, fingerprint, withoutShadow } from "../../src/fingerprint.ts";
-import type { Plugin } from "../../src/plugins.ts";
+import { type Loaded, resolveFactory } from "../../src/flow/config.ts";
+import { behaviourFingerprint, fingerprint, withoutShadow } from "../../src/flow/fingerprint.ts";
+import type { Plugin } from "../../src/flow/plugins.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "jig-fp-"));
 ["a", "b"].forEach((name) => writeFileSync(join(dir, `${name}.md`), `## Criteria\n- clear: ${name}\n`));

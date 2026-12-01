@@ -49,6 +49,22 @@ bun run jig experiment examples/demo/factory.yaml harness --project .demo/projec
 bun run jig report --by-variant
 ```
 
+## Modules and commands
+
+jig is a set of modules that can be used alone or together. They are joined by documented file formats ([docs/CONTRACTS.md](docs/CONTRACTS.md)), not by shared internals.
+
+| module | what it is for | commands |
+|---|---|---|
+| flow | workflows: compose them, check them, run them | `jig flow init \| plan \| check \| run \| graph ... \| watch \| steer \| acp \| plugins` |
+| trace | what happened and what became of it | `jig trace runs \| stats \| outcomes \| push` |
+| lab | evidence and recommendations | `jig lab bench ... \| experiment \| recommend \| policy check \| report --by-zone \| report --by-variant` |
+| context | what agents know beyond the task | `jig context` (reserved: comes next) |
+| ui | the browser UI, a package of its own (`packages/ui`, bin `jig-ui`) | `jig ui` |
+
+Every command also works under its old name, without the module: `jig run` is `jig flow run`, `jig report` is `jig trace runs`, and `jig report --by-zone` or `--by-variant` is `jig lab report`. The examples here use both.
+
+jig runs from this checkout. After pulling the module layout, run `bun install` once (it records the workspace packages), and point anything that named `src/cli.ts` (an editor's agent server, a `bun link`) to `src/cli/cli.ts`.
+
 ## Composing a factory (people and agents)
 
 ```sh
@@ -653,7 +669,7 @@ files
 **Editor.** In Zed, add jig as a custom agent server, e.g. in `settings.json`:
 
 ```json
-"agent_servers": { "jig": { "command": "bun", "args": ["/path/to/jig/src/cli.ts", "acp", "/path/to/factory.yaml"] } }
+"agent_servers": { "jig": { "command": "bun", "args": ["/path/to/jig/src/cli/cli.ts", "acp", "/path/to/factory.yaml"] } }
 ```
 
 Your first message is the task, and the run starts in the project's directory. Then:
@@ -677,10 +693,10 @@ The events and commands are a versioned contract ([docs/LIVE.md](docs/LIVE.md)),
 ## Browser UI
 
 ```sh
-jig ui [--port 4600] [--open]
+jig ui [--port 4600] [--open] [--home dir]    # starts jig-ui (packages/ui)
 ```
 
-A local page over `$JIG_HOME/runs`, with no build step and no dependencies:
+A local page over `$JIG_HOME/runs` (or `--home`), with no build step. It reads only the contracts, as any other UI would. The graph of a run comes from its `graph.json`; a run recorded before jig wrote that file shows no graph and says so.
 - **Runs:** the history, with filters (factory, topo, variant, model, status, task). A live run is marked and first. Select 2 to 6 runs and press Compare.
 - **Run:** the workflow graph (a swarm shows its agents and their messages), a timeline with a lane per stage visit and agent, the live feed as `jig watch` prints it, and the stats. While the run is live, a box steers it with the same commands as `jig watch` (`/approve` and `/reject` buttons appear at a human gate).
 - **Compare:** one column per run; differing values are highlighted and the best number per row is marked. It warns when the runs are not the same task.
@@ -689,7 +705,7 @@ It serves on `127.0.0.1` only, because the live log holds content (agent text, d
 
 ## Developing jig (with jig)
 
-`AGENTS.md` is the guide for agents and people working on jig: the test pyramid, the module layers and the conventions. Here are the checks:
+`AGENTS.md` is the guide for agents and people working on jig: the test pyramid, the modules and layers, and the conventions. Here are the checks:
 
 | command | what |
 |---|---|
@@ -708,6 +724,7 @@ jig is also changed with jig: `factory/factory.yaml` runs an agent on this repo 
 - `~/.jig/runs/<run>/outcome.json`: what became of the run's change (see [Outcomes](#outcomes-of-real-work)).
 - `~/.jig/runs/<run>/diff.patch`: the run's final diff, local only. Stages with `lessons` read it, and the live logs of earlier runs.
 - `~/.jig/runs/<run>/factory.json`: the resolved config the run used (variant applied), with its `fp` and `topo`.
+- `~/.jig/runs/<run>/graph.json`: the run's workflow as a graph, for the UI.
 - `~/.jig/runs/<run>/env.json`: the environment the run ran in. It has the OS and its release, the architecture, CPU and memory size, any container, the jig and Bun versions, and the versions of git, of the check binaries the config uses and of each harness. Telemetry gets only `os`, `arch`, `container`, `jig_version` and `env`, a hash of this record, so a comparison shows when its runs did not share an environment. Host name, user name, paths and environment variables are never recorded.
 - `~/.jig/runs/<run>/run.json`: a local record of the run (paths, branches). It never goes to telemetry. Neither does `permissions.log`, which `JIG_DEBUG=permissions` writes next to each stage.
 - `jig push` uploads telemetry, and only telemetry, to a [jig-telemetry](https://github.com/M1F1/jig-telemetry) server (`JIG_TELEMETRY_URL`, `JIG_TELEMETRY_TOKEN`). It is opt-in, and a cursor remembers how far it got.

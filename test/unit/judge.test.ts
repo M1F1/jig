@@ -1,18 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { resolveFactory } from "../../src/config.ts";
-import { check } from "../../src/graph.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
+import { check } from "../../src/flow/graph.ts";
 import {
   DIFF_LIMIT, JUDGE_HEADER, MIN_LABELS, type SampleResult, aggregate, calibration, cutDiff, judgeAllows, judgePrompt, judgedFrom, parseLabels, parseRubric,
   ranks, renderCalibration, scoreSchema, spearman, usageMetrics, validateScores, verdictLines,
-} from "../../src/judge.ts";
-import { judgeLine, type LiveEvent } from "../../src/live.ts";
-import { runRecord } from "../../src/metrics.ts";
-import { resolveCheck, runCheck } from "../../src/plugins.ts";
-import { judgeStage, proxyToolNames } from "../../src/session.ts";
-import { emptyView, render, styles } from "../../src/watch.ts";
+} from "../../src/flow/judge.ts";
+import { judgeLine, type LiveEvent } from "@jig/contracts/live.ts";
+import { runRecord } from "../../src/flow/metrics.ts";
+import { resolveCheck, runCheck } from "../../src/flow/plugins.ts";
+import { judgeStage, proxyToolNames } from "../../src/flow/session.ts";
+import { emptyView, render, styles } from "../../src/cli/watch.ts";
 // @ts-expect-error the UI is plain JavaScript
-import { feedLine } from "../../ui/lib.js";
+import { feedLine } from "../../packages/ui/static/lib.js";
 
 const RUBRIC = `# R
 

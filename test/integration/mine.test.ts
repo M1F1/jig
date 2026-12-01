@@ -4,13 +4,13 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse, stringify } from "yaml";
-import { loadSuite } from "../../src/bench.ts";
-import { mineSuite, refreshInterfaces } from "../../src/bench-mine.ts";
-import { loadState, startBench, validateSuite } from "../../src/bench-run.ts";
-import { loadFactory } from "../../src/config.ts";
-import { readLive } from "../../src/live.ts";
-import { loadPlugins, resolveCheck, runCheck } from "../../src/plugins.ts";
-import { JIG_HOME, git } from "../../src/util.ts";
+import { loadSuite } from "../../src/lab/bench.ts";
+import { mineSuite, refreshInterfaces } from "../../src/lab/bench-mine.ts";
+import { loadState, startBench, validateSuite } from "../../src/lab/bench-run.ts";
+import { loadFactory } from "../../src/flow/config.ts";
+import { readLive } from "@jig/contracts/live.ts";
+import { loadPlugins, resolveCheck, runCheck } from "../../src/flow/plugins.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
 
 const write = (dir: string, files: Record<string, string>) =>
   Object.entries(files).forEach(([path, text]) => {
@@ -123,7 +123,7 @@ describe("jig bench mine", () => {
 
   test("the command: without a task it writes no suite; with one, a suite that points at the repo", () => {
     const h = history();
-    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "bench", "mine", h.repo, ...args], { env: process.env });
+    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli/cli.ts"), "bench", "mine", h.repo, ...args], { env: process.env });
     const none = cli("--out", h.out, "--range", "HEAD~1..HEAD");
     expect(none.stdout.toString()).toContain("0 task(s) taken, 1 commit(s) skipped");
     expect(none.exitCode).toBe(1);
@@ -135,7 +135,7 @@ describe("jig bench mine", () => {
     expect(one.exitCode).toBe(0);
     const [mined] = readdirSync(join(h.out, "tasks"));
     expect(readFileSync(join(h.out, "tasks", mined), "utf8")).not.toContain("## Interface");
-    const refreshed = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "bench", "mine", "--refresh-interface", join(h.out, "suite.yaml")], { env: process.env });
+    const refreshed = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli/cli.ts"), "bench", "mine", "--refresh-interface", join(h.out, "suite.yaml")], { env: process.env });
     expect(refreshed.stdout.toString()).toContain(": two (src/two.ts)");
     expect(readFileSync(join(h.out, "tasks", mined), "utf8")).toContain("## Interface");
     const suite = loadSuite(join(h.out, "suite.yaml"));

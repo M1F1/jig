@@ -3,9 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Factory } from "../../src/config.ts";
-import { loadPlugins, resolveCheck, runCheck } from "../../src/plugins.ts";
-import { which } from "../../src/util.ts";
+import { Factory } from "../../src/flow/config.ts";
+import { loadPlugins, resolveCheck, runCheck } from "../../src/flow/plugins.ts";
+import { which } from "@jig/contracts/util.ts";
 
 
 const ROOT = join(import.meta.dir, "../..");

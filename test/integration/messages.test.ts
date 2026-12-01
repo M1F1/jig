@@ -3,11 +3,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { readLive } from "../../src/live.ts";
-import { TELEMETRY, runWorkflow } from "../../src/run.ts";
-import { statsOf } from "../../src/stats.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { JIG_HOME, git } from "../../src/util.ts";
+import { readLive } from "@jig/contracts/live.ts";
+import { TELEMETRY, runWorkflow } from "../../src/flow/run.ts";
+import { statsOf } from "@jig/contracts/stats.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
 import { SW, raw, resolve } from "../support/swarm.ts";
 
 const repo = () => {

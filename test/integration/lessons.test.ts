@@ -5,15 +5,15 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { loadState, startBench } from "../../src/bench-run.ts";
-import { dryRun } from "../../src/check.ts";
-import { loadFactory } from "../../src/config.ts";
-import { type LiveEvent, readLive } from "../../src/live.ts";
-import { runRecord } from "../../src/metrics.ts";
-import { TELEMETRY, runWorkflow } from "../../src/run.ts";
-import { snapshotRepo } from "../../src/snapshot.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { JIG_HOME, git } from "../../src/util.ts";
+import { loadState, startBench } from "../../src/lab/bench-run.ts";
+import { dryRun } from "../../src/flow/check.ts";
+import { loadFactory } from "../../src/flow/config.ts";
+import { type LiveEvent, readLive } from "@jig/contracts/live.ts";
+import { runRecord } from "../../src/flow/metrics.ts";
+import { TELEMETRY, runWorkflow } from "../../src/flow/run.ts";
+import { snapshotRepo } from "../../src/flow/snapshot.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
 
 const enc = (v: unknown) => encodeURIComponent(JSON.stringify(v));
 

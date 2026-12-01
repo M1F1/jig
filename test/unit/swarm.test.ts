@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { type Swarm, resolveFactory, topology } from "../../src/config.ts";
-import { JIG_ROOT } from "../../src/util.ts";
-import { agentStage, orchestratorBrief, parseSubtasks, subtasksCheck, swarmHandoff, swarmStatus } from "../../src/swarm.ts";
+import { type Swarm, resolveFactory, topology } from "../../src/flow/config.ts";
+import { JIG_ROOT } from "../../src/flow/root.ts";
+import { agentStage, orchestratorBrief, parseSubtasks, subtasksCheck, swarmHandoff, swarmStatus } from "../../src/flow/swarm.ts";
 
 import { SW, raw, resolve } from "../support/swarm.ts";
 
@@ -94,7 +94,7 @@ describe("swarm: pure parts", () => {
       params: {},
     });
     expect(check.requires).toEqual([]);
-    expect(check.cmd).toEqual([process.execPath, join(JIG_ROOT, "src/subtasks-check.ts"), "{cwd}", "/factory", "main", "build"]);
+    expect(check.cmd).toEqual([process.execPath, join(JIG_ROOT, "src/flow/subtasks-check.ts"), "{cwd}", "/factory", "main", "build"]);
   });
 
   test("role settings override the swarm stage, and toolsets merge into its mcp allowlist", () => {

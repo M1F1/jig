@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { dryRun } from "../../src/check.ts";
-import { loadFactory } from "../../src/config.ts";
-import { type LiveEvent, readLive } from "../../src/live.ts";
-import { runRecord } from "../../src/metrics.ts";
-import { TELEMETRY, runWorkflow } from "../../src/run.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { JIG_HOME, git } from "../../src/util.ts";
+import { dryRun } from "../../src/flow/check.ts";
+import { loadFactory } from "../../src/flow/config.ts";
+import { type LiveEvent, readLive } from "@jig/contracts/live.ts";
+import { runRecord } from "../../src/flow/metrics.ts";
+import { TELEMETRY, runWorkflow } from "../../src/flow/run.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
 
 const enc = (v: unknown) => encodeURIComponent(typeof v === "string" ? v : JSON.stringify(v));
 const tmp = () => mkdtempSync(join(tmpdir(), "jig-topologies-test-"));

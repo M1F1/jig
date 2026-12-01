@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { resolveFactory, topology } from "../../src/config.ts";
+import { resolveFactory, topology } from "../../src/flow/config.ts";
 import {
   type Candidate, DIFF_LIMIT, FEEDBACK_LINES, type PoolContext, type PoolEntry, SECTION_LIMIT, answerHistory, candidateOf, cut, cutDiff, jaccard, lessonOf,
   lessonsSection, pathsIn, poolFilter, renderLesson, search, similar, validateHistory, wordsOf,
-} from "../../src/lessons.ts";
-import type { LiveEvent } from "../../src/live.ts";
-import { BUILT_IN_METRICS, lessonMetrics } from "../../src/metrics.ts";
-import { contextHistory } from "../../src/run.ts";
-import { proxyToolNames } from "../../src/session.ts";
-import { type TelemetryEvent, TelemetryEvent as Schema } from "../../src/telemetry.ts";
+} from "../../src/context/lessons.ts";
+import type { LiveEvent } from "@jig/contracts/live.ts";
+import { BUILT_IN_METRICS, lessonMetrics } from "../../src/flow/metrics.ts";
+import { contextHistory } from "../../src/flow/run.ts";
+import { proxyToolNames } from "../../src/flow/session.ts";
+import { type TelemetryEvent, TelemetryEvent as Schema } from "@jig/contracts/telemetry.ts";
 
 const start = (o: Partial<Extract<LiveEvent, { e: "run.start" }>> = {}): LiveEvent => ({
   e: "run.start", ts: 100, run: "r1", task: "add the cache", task_id: "t-1", variant: "base", topo: "t", stages: [], project: "/p", ...o,

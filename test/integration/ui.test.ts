@@ -3,11 +3,12 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { resolveFactory } from "../../src/config.ts";
-import { inboxFile, liveFile } from "../../src/live.ts";
-import { runWorkflow } from "../../src/run.ts";
-import { startUi } from "../../src/ui.ts";
-import { JIG_HOME, JIG_ROOT, git } from "../../src/util.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
+import { inboxFile, liveFile } from "@jig/contracts/live.ts";
+import { runWorkflow } from "../../src/flow/run.ts";
+import { startUi } from "../../packages/ui/src/ui.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
+import { JIG_ROOT } from "../../src/flow/root.ts";
 
 const repo = () => {
   const dir = mkdtempSync(join(tmpdir(), "jig-ui-"));
@@ -38,7 +39,7 @@ beforeAll(async () => {
   // a run that is still going: a start line and no end
   mkdirSync(join(RUNS, LIVE_ID), { recursive: true });
   writeFileSync(liveFile(join(RUNS, LIVE_ID)), `${JSON.stringify({ e: "run.start", v: 1, ts: Date.now(), run: LIVE_ID, task: "live task", variant: "base", topo: "t0", stages: [{ id: "implement", harness: "fake" }], project: "/p" })}\n`);
-  ui = startUi({ runsDir: RUNS, uiDir: join(JIG_ROOT, "ui"), port: 0 });
+  ui = startUi({ runsDir: RUNS, uiDir: join(JIG_ROOT, "packages/ui/static"), port: 0 });
 });
 afterAll(() => ui.stop());
 
@@ -59,7 +60,7 @@ describe("jig ui: the API", () => {
     expect(d.stats.stages.map((x) => x.key)).toEqual(["implement.1"]);
     expect(d.factory.fp).toBeTruthy();
     expect(d.env.os).toBeTruthy();
-    expect(d.graph.nodes.length).toBeGreaterThan(0);
+    expect(d.graph.nodes.length).toBeGreaterThan(0); // from the graph.json the kernel wrote
   });
 
   test("/events?after=n returns the lines from n on", async () => {
@@ -150,8 +151,8 @@ describe("jig ui: steering", () => {
 });
 
 describe("jig ui: the page and the server agree", () => {
-  test("every /api/ path ui/app.js uses exists in the server", async () => {
-    const src = readFileSync(join(JIG_ROOT, "ui/app.js"), "utf8");
+  test("every /api/ path the page's app.js uses exists in the server", async () => {
+    const src = readFileSync(join(JIG_ROOT, "packages/ui/static/app.js"), "utf8");
     const paths = [...src.matchAll(/`(\/api\/[^`]*)`|"(\/api\/[^"]*)"/g)].map((m) => (m[1] ?? m[2]).replace(/\$\{id\}/g, done.run).replace(/\$\{ids\.join\(","\)\}/g, `${done.run},${LIVE_ID}`).replace(/\$\{events\.length\}/g, "0"));
     expect(paths.length).toBeGreaterThanOrEqual(5);
     for (const p of paths) {

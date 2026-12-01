@@ -2,7 +2,7 @@
 //   bun scripts/bench-init.ts          → .bench/ts-lib from bench/ts-lib/project
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { git } from "../src/util.ts";
+import { git } from "@jig/contracts/util.ts";
 
 const root = join(import.meta.dir, "..");
 const name = process.argv[2] ?? "ts-lib";

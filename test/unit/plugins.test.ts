@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Check, junitFailures, pluginHash, runCheck } from "../../src/plugins.ts";
+import { type Check, junitFailures, pluginHash, runCheck } from "../../src/flow/plugins.ts";
 
 
 describe("junit parsing", () => {

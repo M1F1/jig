@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { resolveFactory, topology } from "../../src/config.ts";
-import { type LiveEvent, messageLine, parseInput } from "../../src/live.ts";
-import { statsOf, toolsLine } from "../../src/stats.ts";
-import { type Team, answerRule, askOutcome, channelOpen, channelPairs, deliveryText, messageRule, nextMessageId, reachable, teamState, unread, waitChain } from "../../src/team.ts";
-import { emptyView, render, styles } from "../../src/watch.ts";
+import { resolveFactory, topology } from "../../src/flow/config.ts";
+import { type LiveEvent, messageLine, parseInput } from "@jig/contracts/live.ts";
+import { statsOf, toolsLine } from "@jig/contracts/stats.ts";
+import { type Team, answerRule, askOutcome, channelOpen, channelPairs, deliveryText, messageRule, nextMessageId, reachable, teamState, unread, waitChain } from "../../src/flow/team.ts";
+import { emptyView, render, styles } from "../../src/cli/watch.ts";
 import { SW, raw } from "../support/swarm.ts";
 
 const roles = { "build/api": "coder", "build/ui": "coder", "build/docs": "writer" };

@@ -7,7 +7,9 @@
     "noEmit": true,
     "skipLibCheck": true,
     "types": ["bun"],
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    // `@jig/contracts` is this checkout's own, also where node_modules is a link to another checkout's
+    "paths": { "@jig/contracts/*": ["./packages/contracts/*"] }
   },
-  "include": ["src", "test", "scripts", "plugins"]
+  "include": ["src", "test", "scripts", "plugins", "packages"]
 }

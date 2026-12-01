@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { modelOf } from "../../src/harness.ts";
-import type { LiveEvent } from "../../src/live.ts";
-import { renderStats, statsOf } from "../../src/stats.ts";
-import { TelemetryEvent } from "../../src/telemetry.ts";
+import { modelOf } from "../../src/flow/harness.ts";
+import type { LiveEvent } from "@jig/contracts/live.ts";
+import { renderStats, statsOf } from "@jig/contracts/stats.ts";
+import { TelemetryEvent } from "@jig/contracts/telemetry.ts";
 
 const opt = (currentValue?: string) => ({ id: "model", currentValue, options: [{ value: "a", name: "Model A" }, { value: "b" }] });
 
