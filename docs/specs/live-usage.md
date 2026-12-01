@@ -42,8 +42,21 @@ The live log already holds every step of an agent:
 - jig's permission decisions, gates and steering.
 
 Viewers today show a condensed line per call. A person must be able to see all of it, live and afterwards:
-- **UI:** each tool call in the transcript expands to its input and its output. An edit shows as a diff; output is cut at 200 lines with "show all". Thoughts expand to their full text. A filter toggles thoughts, tool calls, messages and jig events. A call is drawn from all its updates merged by `toolCallId`, so it is complete even when its input came only in the first update.
-- **CLI:** `jig trace show <run | last> [--stage s] [--follow] [--full] [--json]` prints the same trace in time order, one block per step. Without `--full`, each output is cut to 20 lines; with `--json`, the merged steps are printed as JSON lines. `jig watch --full` follows a live run the same way.
+**Detail levels,** the same names in the UI and the terminal:
+
+| level | shows |
+|---|---|
+| `status` | stages starting and ending, gates, verdicts, handoffs, steering, questions waiting for a person, limits |
+| `steps` (default) | plus one line per tool call (its real title, then done or failed with its time) and the agent's messages |
+| `full` | plus thoughts, each tool call's input (a command, an edit as a diff) and its output (cut at 200 lines in the UI, 20 in the terminal, with a way to see all) |
+| `raw` | every event as it is in the log, as JSON |
+
+- **UI:** a switch on the run page changes the level at once, while the run is live and afterwards. It redraws from the events already loaded, without reloading the page, and keeps the scroll position on the same step. At `full` and `steps` a single call can also be expanded or folded on its own. A filter toggles thoughts, tool calls, messages and jig events. The chosen level is remembered per browser.
+- **Terminal:**
+  - `jig watch [run | last] [--detail status|steps|full|raw]` streams at that level.
+  - While it runs, typing `/detail <level>` switches the level from that point on. It is a command for the viewer, not sent to the agent; `/help` lists it. A switch to a lower level does not reprint; a switch to a higher one reprints only the step in progress at the new level.
+  - `jig trace show <run | last> [--stage s] [--follow] [--detail level] [--json]` prints a run's trace at a level. `--follow` keeps streaming like `watch`, without steering. `--json` prints the merged steps as JSON lines.
+- **Merging:** a call is drawn from all its updates, merged by `toolCallId`, so it is complete even when its input came only in the first update. Message and thought chunks are joined by `messageId`.
 - **A pure function** builds the steps from the live events (merging updates by `toolCallId`, joining message and thought chunks by `messageId`). It lives in the contracts package, so the CLI and the UI use the same one.
 - Nothing new leaves the machine: this reads the local live log only.
 
