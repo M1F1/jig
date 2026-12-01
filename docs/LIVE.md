@@ -13,6 +13,7 @@ Each run has its own directory, `$JIG_HOME/runs/<run>/` (`JIG_HOME` defaults to 
 | `live.ndjson` | jig → you | events, one JSON object per line, append-only |
 | `inbox.ndjson` | you → jig | commands, one JSON object per line, append-only |
 | `run.json` | jig → you | written at the end: stages, statuses, branches, worktrees |
+| `factory.json`, `graph.json`, `env.json` | jig → you | written at the start: the config, its graph and the environment ([CONTRACTS.md](CONTRACTS.md)) |
 
 The most recent run is the one whose `live.ndjson` was created last.
 
@@ -86,7 +87,7 @@ Stage statuses:
 - `stopped`
 - harness failures: `timeout`, `agent_error`, `refusal`
 
-`jig stats --json` gives the same events reduced to stats per stage visit: tokens, time, tools and files (`src/stats.ts`).
+`jig stats --json` gives the same events reduced to stats per stage visit: tokens, time, tools and files (`packages/contracts/stats.ts`).
 
 ## Commands
 
@@ -101,7 +102,7 @@ Commands are objects with a `c` field:
 | `{"c": "approve", "text"?: "..."}` | answer a human stage: accept, with an optional note for the next stage |
 | `{"c": "reject", "text"?: "..."}` | answer a human stage: request changes (jig asks for the reason if it is missing) |
 
-A line a person types becomes a command through `parseInput` in `src/live.ts`:
+A line a person types becomes a command through `parseInput` in `packages/contracts/live.ts`:
 - plain text is `steer`;
 - `!text` is `interrupt`, and `!` alone is `pause`;
 - `/approve`, `/reject`, `/pause`, `/interrupt` and `/stop` map to those commands;

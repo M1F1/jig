@@ -1,6 +1,6 @@
 // The interface section of a mined task (docs/specs/mine-interface.md): pure work on file contents.
 import { describe, expect, test } from "bun:test";
-import { type Read, arrowHead, exportOf, importsOf, interfaceNames, mask, renderInterface, resolveModule, withInterface } from "../../src/mine.ts";
+import { type Read, arrowHead, exportOf, importsOf, interfaceNames, mask, renderInterface, resolveModule, withInterface } from "../../src/lab/mine.ts";
 
 const repo = (files: Record<string, string>): Read => (path) => files[path];
 const shown = (source: string, name: string) => exportOf(repo({ "src/a.ts": source }), "src/a.ts", name)?.shown;

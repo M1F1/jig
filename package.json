@@ -5,27 +5,32 @@
   "type": "module",
   "license": "UNLICENSED",
   "bin": {
-    "jig": "./src/cli.ts"
+    "jig": "./src/cli/cli.ts"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "files": [
     "src",
+    "packages",
     "plugins",
+    "tsconfig.json",
     "README.md"
   ],
   "engines": {
     "bun": ">=1.3"
   },
   "scripts": {
-    "jig": "bun src/cli.ts",
+    "jig": "bun src/cli/cli.ts",
     "demo:init": "bun scripts/demo-init.ts",
     "bench:init": "bun scripts/bench-init.ts",
-    "test": "bun test ./test",
+    "test": "bun test ./test ./packages/ui/test",
     "test:unit": "bun test ./test/unit",
-    "test:int": "bun test ./test/integration",
+    "test:int": "bun test ./test/integration ./packages/ui/test",
     "test:e2e": "JIG_E2E=1 bun test ./test/e2e",
     "typecheck": "tsc --noEmit -p .",
     "lint": "biome lint",
-    "arch": "depcruise src plugins test --output-type err --progress none",
+    "arch": "depcruise src packages plugins test --output-type err --progress none",
     "mutate": "stryker run",
     "verify": "bun run typecheck && bun run lint && bun run arch && bun run test:unit && bun run test:int"
   },

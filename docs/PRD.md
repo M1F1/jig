@@ -320,7 +320,7 @@ experiments:
 
 ## 10. Telemetry schema
 
-Every record: `v, ts, run, variant, fp, topo, task, stage, harness, visit, source (kernel|proxy), span`, plus numeric fields depending on `span`. In the PoC the schema is a zod discriminated union (`src/telemetry.ts`): string fields accept only short identifiers (no spaces, no slashes), unknown fields are rejected, and a rejected record is dropped, never written.
+Every record: `v, ts, run, variant, fp, topo, task, stage, harness, visit, source (kernel|proxy), span`, plus numeric fields depending on `span`. In the PoC the schema is a zod discriminated union (`packages/contracts/telemetry.ts`): string fields accept only short identifiers (no spaces, no slashes), unknown fields are rejected, and a rejected record is dropped, never written.
 
 | span | fields |
 |---|---|

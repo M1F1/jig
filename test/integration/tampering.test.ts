@@ -5,12 +5,12 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
-import { loadState, reportOf, startBench, validateSuite } from "../../src/bench-run.ts";
-import { loadFactory } from "../../src/config.ts";
-import { readLive } from "../../src/live.ts";
-import { runRecord } from "../../src/metrics.ts";
-import { loadPlugins, resolveCheck, runCheck } from "../../src/plugins.ts";
-import { JIG_HOME, git } from "../../src/util.ts";
+import { loadState, reportOf, startBench, validateSuite } from "../../src/lab/bench-run.ts";
+import { loadFactory } from "../../src/flow/config.ts";
+import { readLive } from "@jig/contracts/live.ts";
+import { runRecord } from "../../src/flow/metrics.ts";
+import { loadPlugins, resolveCheck, runCheck } from "../../src/flow/plugins.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
 
 const write = (dir: string, files: Record<string, string>) =>
   Object.entries(files).forEach(([path, text]) => {

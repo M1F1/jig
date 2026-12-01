@@ -1,6 +1,49 @@
 # Spec: jig as composable modules, with the UI apart (`modules`)
 
-Status: draft.
+Status: implemented.
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Upgrading**
+- Run `bun install` once: the root now declares the workspace, and `bun.lock` was not updated by this change. jig works before that, because `@jig/contracts` resolves through `paths` in `tsconfig.json`.
+- `src/cli.ts` is now `src/cli/cli.ts`, and no file is left at the old path (so that history follows the move). `package.json` (`bin`, `scripts.jig`) points to the new one; an editor's agent-server setting or an existing `bun link` has to be updated.
+- **Fingerprints.** The `overlay-test` plugin imports `src/flow/permissions.ts`, so its hash changed, and with it the `fp` and `bfp` of every factory that uses it. A benchmark of such a factory started before this change cannot resume, and its runs count as stale evidence. The dogfood factory's `fp` also changed, with its prose and paths. Other factories keep their fingerprints.
+
+**Contracts and imports**
+- `@jig/contracts` is resolved by `tsconfig.json` `paths`, not by a link in `node_modules`: a worktree whose `node_modules` links to another checkout would otherwise read that checkout's contracts. The root `package.json` got no new dependency. Imports name the file with its extension (`@jig/contracts/live.ts`). The published files now include `packages/` and `tsconfig.json`.
+- The module rules count type-only imports too. The layer rules still allow them.
+- `ReviewComment` moved into the live contract (`flow/review.ts` re-exports it).
+- `JIG_ROOT` left `util.ts` for `src/flow/root.ts`: it is jig's checkout, not a contract.
+- The run's policy: `runWorkflow` no longer judges. An absent `policy` means none; `jig run` and `experiment` (as before), `jig acp` and the benchmark runner compute it and pass it in. The type `RunPolicy` is in `src/flow/run-policy.ts`.
+- `withInterface` moved from `lab/mine.ts` to `src/context/task-text.ts`, because lessons need it (a break the text did not list). `mine.ts` re-exports it.
+- `numbers` is in `flow`.
+- `benchStates` moved from `outcome-run` to `contracts/bench-state.ts`, with `benchRunIds`.
+
+**UI**
+- The graph comes from `graph.json`, which the kernel writes at run start (the output of `describe`). The UI no longer derives a graph from `factory.json`, so a run recorded earlier shows no graph and says why (`graph_missing` in `GET /api/runs/:id`).
+- `runSummary`, `taskIdOf` and `factoryName` moved to `contracts/summary.ts`; `ui-data.ts` keeps the comparison, the graph layout and the timeline.
+- The static files moved from `ui/` to `packages/ui/static/`. As before, Biome does not lint them, and the arch check does not follow `app.js`, which imports by URL.
+- `jig ui` runs `packages/ui/src/cli.ts` as a child process, passes `--port`, `--open` and `--home`, forwards signals and exits with its code. `--home` is refused on other commands.
+- `test/integration/ui.test.ts` stays in the root tests, because it makes its run with the kernel. The package's own test is `packages/ui/test/server.test.ts`; `test`, `test:int`, `arch` and the dogfood gates include `packages/`.
+
+**Commands**
+- A namespace is recognised only as the first argument. The table of names is `src/cli/names.ts`.
+- `jig trace runs` refuses `--by-zone` and `--by-variant` and names `jig lab report`; `jig lab report` needs one of them. `jig report` takes them as before.
+- `jig flow`, `jig trace` and `jig lab` alone print the help. `jig context` prints that it comes next and exits 0.
+- Error and hint messages still use the old names.
+
+**Final placement**
+
+| directory | files (`.ts`) |
+|---|---|
+| `packages/contracts/` | live, telemetry, rpc, util, stats; new: summary, run-files, bench-state |
+| `src/context/` | lessons, lessons-run; new: task-text |
+| `src/flow/` | config, graph, permissions, swarm, team, harness, runner, plugins, review, judge, fingerprint, metrics, numbers, run, check, session, proxy, env, subtasks-check, snapshot, judge-run; new: root, run-policy |
+| `src/trace/` | report (the runs only), outcome, outcome-run, push |
+| `src/lab/` | bench, bench-run, bench-mine, mine, objective, policy, policy-run; new: report (by zone, by variant) |
+| `src/cli/` | cli, acp, watch; new: names |
+| `packages/ui/src/` | ui, ui-data; new: cli, options |
+| `packages/ui/static/` | `app.js`, `index.html`, `lib.js`, `style.css` |
 
 ## Why
 

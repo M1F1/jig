@@ -8,7 +8,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, relative } from "node:path";
-import { globToRegex } from "../../src/permissions.ts"; // from_base reads globs as the suite's `protect` does
+import { globToRegex } from "../../src/flow/permissions.ts"; // from_base reads globs as the suite's `protect` does
 
 // *.test.* and *.spec.* (JS/TS), test_*.py and *_test.py / *_test.go; and bun's _test and _spec
 const TEST_FILE = /([._](test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]*\.py|_test\.(py|go))$/;

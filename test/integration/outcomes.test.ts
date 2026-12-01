@@ -3,9 +3,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { stringify } from "yaml";
-import { readLive } from "../../src/live.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { git } from "../../src/util.ts";
+import { readLive } from "@jig/contracts/live.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { git } from "@jig/contracts/util.ts";
 
 const DAY = 86_400_000;
 const NAMES = ["merged", "fixed", "reverted", "squashed", "abandoned", "pending"] as const;
@@ -38,7 +38,7 @@ describe("what became of the runs' changes, with the scripted agent", () => {
     const now = start + 20 * DAY;
     const env = (extra: Record<string, string> = {}) => ({ ...process.env, JIG_HOME: home, JIG_NOW: String(now), PATH: `${bin}${delimiter}${process.env.PATH}`, ...extra });
     const jig = (...args: string[]) => {
-      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), ...args], { env: env() });
+      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli/cli.ts"), ...args], { env: env() });
       return { out: r.stdout.toString(), err: r.stderr.toString(), code: r.exitCode };
     };
     /** A person's git, with the commit made `days` after the runs. */

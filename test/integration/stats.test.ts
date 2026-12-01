@@ -3,12 +3,12 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { resolveFactory } from "../../src/config.ts";
-import type { Live, LiveEvent } from "../../src/live.ts";
-import { TELEMETRY, fileChanges, runWorkflow } from "../../src/run.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { renderStats, statsOf } from "../../src/stats.ts";
-import { git } from "../../src/util.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
+import type { Live, LiveEvent } from "@jig/contracts/live.ts";
+import { TELEMETRY, fileChanges, runWorkflow } from "../../src/flow/run.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { renderStats, statsOf } from "@jig/contracts/stats.ts";
+import { git } from "@jig/contracts/util.ts";
 
 
 const repo = () => {

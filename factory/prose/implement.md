@@ -1,9 +1,12 @@
 # Stage: implement (jig's own repo)
 
-You are changing jig itself. Read `AGENTS.md` first: it describes the test pyramid, the module
-layers, and the conventions (functional TypeScript, no classes, English, telemetry without content).
+You are changing jig itself. Read `AGENTS.md` first: it describes the test pyramid, the modules
+and layers, and the conventions (functional TypeScript, no classes, English, telemetry without content).
 
 - Keep the change focused on the task.
+- Put it in the module it belongs to (`src/{flow,context,trace,lab,cli}`, `packages/{contracts,ui}`);
+  a module imports only those below it. A file format that another module reads is described in
+  `docs/CONTRACTS.md`.
 - New logic goes into pure functions with unit tests in `test/unit`.
 - Use the jig tools to check your work before you finish:
   - `check__tests_unit` (fast) and `check__deterministic_types`;

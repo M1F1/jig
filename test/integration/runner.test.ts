@@ -5,11 +5,11 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { resolveFactory } from "../../src/config.ts";
-import type { Live, LiveEvent } from "../../src/live.ts";
-import { runWorkflow } from "../../src/run.ts";
-import { statsOf } from "../../src/stats.ts";
-import { git } from "../../src/util.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
+import type { Live, LiveEvent } from "@jig/contracts/live.ts";
+import { runWorkflow } from "../../src/flow/run.ts";
+import { statsOf } from "@jig/contracts/stats.ts";
+import { git } from "@jig/contracts/util.ts";
 
 const IMAGE = process.env.JIG_TEST_IMAGE ?? "oven/bun:1.4.4-debian";
 

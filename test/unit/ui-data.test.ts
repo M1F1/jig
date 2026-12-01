@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { resolveFactory } from "../../src/config.ts";
-import type { LiveEvent } from "../../src/live.ts";
-import { type RunSummary, compareRuns, factoryName, graphLayout, runSummary, taskIdOf, timelineOf } from "../../src/ui-data.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
+import type { LiveEvent } from "@jig/contracts/live.ts";
+import { compareRuns, graphLayout, timelineOf } from "../../packages/ui/src/ui-data.ts";
+import { type RunSummary, factoryName, runSummary, taskIdOf } from "@jig/contracts/summary.ts";
+import { describe as graphOf } from "../../src/flow/graph.ts";
 
 const at = { stage: "implement", visit: 1 };
 const EVENTS: LiveEvent[] = [
@@ -69,12 +71,12 @@ const cfgOf = (n: number, next: (i: number) => unknown) => {
 
 describe("graphLayout", () => {
   test("a linear flow: one row, an arrow between neighbours, then end", () => {
-    const g = graphLayout(cfgOf(3, () => undefined));
+    const g = graphLayout(graphOf(cfgOf(3, () => undefined)));
     expect(g.nodes.map((n) => n.id)).toEqual(["s0", "s1", "s2", "end"]);
     expect(g.edges.filter((e) => e.status === "pass").map((e) => `${e.from}>${e.to}`)).toEqual(["s0>s1", "s1>s2", "s2>end"]);
   });
   test("swarm agents nest inside their stage", () => {
-    const g = graphLayout(cfgOf(2, () => undefined), { s1: ["s1/a", "s1/b"] });
+    const g = graphLayout(graphOf(cfgOf(2, () => undefined)), { s1: ["s1/a", "s1/b"] });
     const n = g.nodes.find((x) => x.id === "s1")!;
     expect(n.children).toHaveLength(2);
     expect(n.children.every((c) => c.x >= n.x && c.x + c.w <= n.x + n.w && c.y >= n.y && c.y + c.h <= n.y + n.h)).toBe(true);
@@ -84,7 +86,7 @@ describe("graphLayout", () => {
     fc.assert(
       fc.property(shape, ([n, targets]) => {
         const cfg = cfgOf(n, (i) => (targets[i] === undefined ? undefined : { fail_gate: `s${targets[i]}` }));
-        const g = graphLayout(cfg);
+        const g = graphLayout(graphOf(cfg));
         const noOverlap = g.nodes.every((a, i) => g.nodes.slice(i + 1).every((b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y));
         const ids = Object.keys(cfg.workflow);
         const arrows = g.edges.every((e) => e.points.length >= 2 && g.nodes.some((x) => x.id === e.to) && g.nodes.some((x) => x.id === e.from));

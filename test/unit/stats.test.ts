@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { LiveEvent } from "../../src/live.ts";
-import { artifacts, renderStats, statsMarkdown, statsOf } from "../../src/stats.ts";
+import type { LiveEvent } from "@jig/contracts/live.ts";
+import { artifacts, renderStats, statsMarkdown, statsOf } from "@jig/contracts/stats.ts";
 
 
 const at = { stage: "implement", visit: 1 };

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { FileChange, LiveEvent } from "../../src/live.ts";
-import { type DeliveryRun, delivery, runRecord, trajectory } from "../../src/metrics.ts";
-import { runsOneOf } from "../../src/permissions.ts";
+import type { FileChange, LiveEvent } from "@jig/contracts/live.ts";
+import { type DeliveryRun, delivery, runRecord, trajectory } from "../../src/flow/metrics.ts";
+import { runsOneOf } from "../../src/flow/permissions.ts";
 
 const at = { stage: "s", visit: 1 };
 const WT = "/home/x/.jig/runs/r1/s/wt";

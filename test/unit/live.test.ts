@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { lineCounts, parseInput, reduceState } from "../../src/live.ts";
+import { lineCounts, parseInput, reduceState } from "@jig/contracts/live.ts";
 
 
 describe("input: the same commands in every adapter", () => {

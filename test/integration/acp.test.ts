@@ -5,8 +5,8 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
-import { createPeer, lineReader } from "../../src/rpc.ts";
-import { git, JIG_HOME } from "../../src/util.ts";
+import { createPeer, lineReader } from "@jig/contracts/rpc.ts";
+import { git, JIG_HOME } from "@jig/contracts/util.ts";
 
 
 const repo = () => {
@@ -28,7 +28,7 @@ const agent = { harness: "fake", prompt: "{task}", allow_kinds: ["read", "edit"]
 
 /** A minimal editor: records updates, answers permission requests with `choose`. */
 function editor(factory: string, choose: (params: any) => string | undefined) {
-  const child = spawn(process.execPath, [join(import.meta.dir, "../../src/cli.ts"), "acp", factory], { env: process.env, stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [join(import.meta.dir, "../../src/cli/cli.ts"), "acp", factory], { env: process.env, stdio: ["pipe", "pipe", "inherit"] });
   const updates: any[] = [];
   const asked: any[] = [];
   const peer = createPeer((l) => child.stdin.write(l), {

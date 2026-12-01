@@ -1,7 +1,8 @@
 # jig on jig: the factory jig uses to change its own code. Same gates as `bun run verify`, also
 # exposed to the agent as tools (check__*), so it can run them before it finishes.
-#   bun run jig run factory/factory.yaml --project . --task "..."                  a change to jig
-#   bun run jig run factory/factory.yaml --project . --variant kind/tests --task "Raise the mutation score of src/swarm.ts"
+# The code is in modules (src/{flow,context,trace,lab,cli}) and packages (packages/{contracts,ui}).
+#   bun run jig flow run factory/factory.yaml --project . --task "..."             a change to jig
+#   bun run jig flow run factory/factory.yaml --project . --variant kind/tests --task "Raise the mutation score of src/flow/swarm.ts"
 version: 1
 skeleton: sdlc@1
 workspace: {link: [node_modules]} # the worktree uses the installed dev tools (tsc, biome, depcruise, stryker)
@@ -10,12 +11,12 @@ slots:
   deterministic:
     types: {plugin: tsc, visibility: agent}
     lint: {plugin: biome, visibility: agent}
-    arch: {plugin: depcruise, visibility: agent, params: {paths: [src, plugins, test]}}
+    arch: {plugin: depcruise, visibility: agent, params: {paths: [src, packages, plugins, test]}}
   tests:
     unit: {plugin: bun-test, visibility: agent, params: {paths: [./test/unit]}} # ./: a path, not a name filter (bench/ holds hidden tests)
-    integration: {plugin: bun-test, params: {paths: [./test/integration]}}
+    integration: {plugin: bun-test, params: {paths: [./test/integration, ./packages/ui/test]}}
   quality:
-    mutation: {plugin: mutation, visibility: agent, params: {break: "75", mutate: [src/swarm.ts]}}
+    mutation: {plugin: mutation, visibility: agent, params: {break: "75", mutate: [src/flow/swarm.ts]}}
 
 workflow:
   implement:

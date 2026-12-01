@@ -4,12 +4,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadFactory } from "../../src/config.ts";
-import { loadPlugins, resolveCheck } from "../../src/plugins.ts";
-import type { ProxyConfig } from "../../src/proxy.ts";
-import { spawnRpc } from "../../src/rpc.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { JIG_ROOT, binDirs } from "../../src/util.ts";
+import { loadFactory } from "../../src/flow/config.ts";
+import { loadPlugins, resolveCheck } from "../../src/flow/plugins.ts";
+import type { ProxyConfig } from "../../src/flow/proxy.ts";
+import { spawnRpc } from "@jig/contracts/rpc.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { binDirs } from "@jig/contracts/util.ts";
+import { JIG_ROOT } from "../../src/flow/root.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "jig-proxy-test-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -29,7 +30,7 @@ const cfg: ProxyConfig = {
   budget: { tracker__get_issue: 1 },
 };
 writeFileSync(join(tmp, "proxy.json"), JSON.stringify(cfg));
-const mcp = spawnRpc(process.execPath, [join(JIG_ROOT, "src/proxy.ts")], { env: { ...(process.env as Record<string, string>), JIG_PROXY_CONFIG: join(tmp, "proxy.json") } });
+const mcp = spawnRpc(process.execPath, [join(JIG_ROOT, "src/flow/proxy.ts")], { env: { ...(process.env as Record<string, string>), JIG_PROXY_CONFIG: join(tmp, "proxy.json") } });
 
 describe("proxy", async () => {
   await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { billingFindings } from "../../src/check.ts";
-import { billingFor, resolveFactory } from "../../src/config.ts";
-import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
+import { billingFindings } from "../../src/flow/check.ts";
+import { billingFor, resolveFactory } from "../../src/flow/config.ts";
+import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/flow/harness.ts";
 
 const HOST = {
   PATH: "/bin", HOME: "/h", CLAUDE_CODE_OAUTH_TOKEN: "oauth", SECRET: "x",

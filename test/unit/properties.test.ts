@@ -2,25 +2,25 @@
 // rather than on hand-picked examples. A failure prints the smallest input that breaks it.
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { benchPlan, reliability, wilson } from "../../src/bench.ts";
-import { type Trajectory, trajectory } from "../../src/metrics.ts";
-import { holdoutIds, interfaceNames, renderInterface, taskId } from "../../src/mine.ts";
-import { resolveFactory, topology } from "../../src/config.ts";
-import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/harness.ts";
-import { finalStatus, fingerprint } from "../../src/run.ts";
-import { poolFilter } from "../../src/lessons.ts";
-import { type LiveEvent, parseInput } from "../../src/live.ts";
-import { bootstrap, mean } from "../../src/numbers.ts";
-import { DAY_MS, type Outcome, classify, isFinal, lineOutcome, outcomeMetrics, passed } from "../../src/outcome.ts";
-import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/objective.ts";
-import { decide, globToRegex, segments } from "../../src/permissions.ts";
-import { junitFailures } from "../../src/plugins.ts";
-import { type Candidate, configLacks, parsePolicy, recommend } from "../../src/policy.ts";
-import { containerMounts, dockerArgs } from "../../src/runner.ts";
-import { statsOf, totals } from "../../src/stats.ts";
-import { parseSubtasks, pool, swarmStatus } from "../../src/swarm.ts";
-import { type Team, messageRule } from "../../src/team.ts";
-import { canonical, satisfies } from "../../src/util.ts";
+import { benchPlan, reliability, wilson } from "../../src/lab/bench.ts";
+import { type Trajectory, trajectory } from "../../src/flow/metrics.ts";
+import { holdoutIds, interfaceNames, renderInterface, taskId } from "../../src/lab/mine.ts";
+import { resolveFactory, topology } from "../../src/flow/config.ts";
+import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/flow/harness.ts";
+import { finalStatus, fingerprint } from "../../src/flow/run.ts";
+import { poolFilter } from "../../src/context/lessons.ts";
+import { type LiveEvent, parseInput } from "@jig/contracts/live.ts";
+import { bootstrap, mean } from "../../src/flow/numbers.ts";
+import { DAY_MS, type Outcome, classify, isFinal, lineOutcome, outcomeMetrics, passed } from "../../src/trace/outcome.ts";
+import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/lab/objective.ts";
+import { decide, globToRegex, segments } from "../../src/flow/permissions.ts";
+import { junitFailures } from "../../src/flow/plugins.ts";
+import { type Candidate, configLacks, parsePolicy, recommend } from "../../src/lab/policy.ts";
+import { containerMounts, dockerArgs } from "../../src/flow/runner.ts";
+import { statsOf, totals } from "@jig/contracts/stats.ts";
+import { parseSubtasks, pool, swarmStatus } from "../../src/flow/swarm.ts";
+import { type Team, messageRule } from "../../src/flow/team.ts";
+import { canonical, satisfies } from "@jig/contracts/util.ts";
 
 const word = fc.stringMatching(/^[a-z][a-z0-9]{0,5}$/);
 const reversedKeys = (v: unknown): unknown =>

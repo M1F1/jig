@@ -8,6 +8,8 @@
   "files": {
     "includes": [
       "src/**",
+      "packages/**",
+      "!packages/ui/static",
       "test/**",
       "scripts/**",
       "plugins/**"
@@ -37,12 +39,12 @@
   "overrides": [
     {
       "includes": [
-        "src/rpc.ts",
-        "src/acp.ts",
-        "src/session.ts",
-        "src/live.ts",
-        "src/permissions.ts",
-        "src/run.ts",
+        "packages/contracts/rpc.ts",
+        "src/cli/acp.ts",
+        "src/flow/session.ts",
+        "packages/contracts/live.ts",
+        "src/flow/permissions.ts",
+        "src/flow/run.ts",
         "test/**"
       ],
       "linter": {

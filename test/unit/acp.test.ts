@@ -1,6 +1,6 @@
 // jig as an ACP agent, driven like an editor would: a child process, JSON-RPC over stdio.
 import { describe, expect, test } from "bun:test";
-import { emptyMap, planUpdate, toUpdates } from "../../src/acp.ts";
+import { emptyMap, planUpdate, toUpdates } from "../../src/cli/acp.ts";
 
 
 describe("events → editor updates (pure)", () => {

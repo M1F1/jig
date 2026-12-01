@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
-import { loadSuite } from "../../src/bench.ts";
-import { loadState, reportOf, resumeBench, startBench, validateSuite } from "../../src/bench-run.ts";
-import { readLive } from "../../src/live.ts";
-import { runRecord } from "../../src/metrics.ts";
-import { TELEMETRY } from "../../src/run.ts";
-import { readEvents } from "../../src/telemetry.ts";
-import { JIG_HOME, git } from "../../src/util.ts";
+import { loadSuite } from "../../src/lab/bench.ts";
+import { loadState, reportOf, resumeBench, startBench, validateSuite } from "../../src/lab/bench-run.ts";
+import { readLive } from "@jig/contracts/live.ts";
+import { runRecord } from "../../src/flow/metrics.ts";
+import { TELEMETRY } from "../../src/flow/run.ts";
+import { readEvents } from "@jig/contracts/telemetry.ts";
+import { JIG_HOME, git } from "@jig/contracts/util.ts";
 
 const write = (dir: string, files: Record<string, string>) =>
   Object.entries(files).forEach(([path, text]) => {
@@ -120,7 +120,7 @@ describe("jig bench with the scripted agent", () => {
 
   test("the command: --plan prints the plan without running; --report reads a benchmark", async () => {
     const f = fixture();
-    const cli = (...args: string[]) => Bun.spawnSync(["bun", join(import.meta.dir, "../../src/cli.ts"), "bench", ...args], { env: process.env });
+    const cli = (...args: string[]) => Bun.spawnSync(["bun", join(import.meta.dir, "../../src/cli/cli.ts"), "bench", ...args], { env: process.env });
     const plan = cli(f.factory, "ab", "--suite", f.suite, "--repeats", "2", "--tasks", "inv-2", "--plan");
     expect(plan.stdout.toString()).toContain("4 runs (1 task × 2 variants × 2 repeats)");
     expect(plan.exitCode).toBe(0);
@@ -160,7 +160,7 @@ describe("jig bench under an objective", () => {
     expect(again.objective.tasks[0].variants.map((v) => [v.mean, v.violation_rate])).toEqual([[1, 1], [1, 1]]);
     expect(readEvents(TELEMETRY)).toHaveLength(runsBefore);
 
-    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "bench", ...args], { env: process.env });
+    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli/cli.ts"), "bench", ...args], { env: process.env });
     expect(cli("--report", id, "--objective", join(f.dir, "objective.yaml")).stdout.toString()).toContain("objective: min verification.acceptance.quality (worst 1) s.t. files ≥ 100");
     write(f.dir, { "bad.yaml": stringify({ objective: { metric: "ms", goal: "min" } }) });
     expect(cli("--report", id, "--objective", join(f.dir, "bad.yaml")).stderr.toString()).toContain("needs worst");
@@ -209,7 +209,7 @@ describe("jig bench: trajectories and splits", () => {
     expect(lines().slice(before)).toEqual([{ date: expect.any(String), suite_hash: s.suite_hash, bench: id, fps: Object.values(s.fp) }]);
     expect(reportOf(id).split).toBe("holdout");
 
-    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "bench", ...args], { env: process.env });
+    const cli = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli/cli.ts"), "bench", ...args], { env: process.env });
     const plan = cli(f.factory, "ab", "--suite", f.suite, "--split", "all", "--plan").stdout.toString();
     expect(plan).toContain("split: all");
     expect(plan).toContain("(holdout)");

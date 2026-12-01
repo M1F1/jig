@@ -3,7 +3,7 @@
 //   bun scripts/demo-init.ts python   → .demo/python  from examples/python/project
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { git } from "../src/util.ts";
+import { git } from "@jig/contracts/util.ts";
 
 const root = join(import.meta.dir, "..");
 const which = process.argv[2] === "python" ? { src: "examples/python/project", dest: ".demo/python" } : { src: "examples/demo/project", dest: ".demo/project" };

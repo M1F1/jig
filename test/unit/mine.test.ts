@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { parse } from "yaml";
 import { expandCmd, isTestFile, matchingEntries, parseArgs } from "../../plugins/overlay-test/overlay.ts";
-import { parseSuite, suiteHash, taskRef } from "../../src/bench.ts";
-import { resolveFactory } from "../../src/config.ts";
+import { parseSuite, suiteHash, taskRef } from "../../src/lab/bench.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
 import {
   type Commit, DEFAULT_SRC_GLOBS, DEFAULT_TEST_CMD, DEFAULT_TEST_GLOBS, MAX_ID, chooseText, cleanText, factoryText, holdoutIds, mergesOf, messageText,
   noRunnableTest, parseLog, pathGlob, renderMined, runOf, selectCommit, specPaths, splitCommand, suiteText, taskId,
-} from "../../src/mine.ts";
+} from "../../src/lab/mine.ts";
 
 const globs = { src: DEFAULT_SRC_GLOBS, test: DEFAULT_TEST_GLOBS };
 const file = (path: string, added = 1, deleted = 0) => ({ path, added, deleted });

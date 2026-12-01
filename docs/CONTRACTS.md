@@ -1,0 +1,87 @@
+# The contracts between jig's modules
+
+jig's modules (`flow`, `context`, `trace`, `lab`, `cli`, and the UI) are joined by files, not by shared internals. This page lists each file that one module writes and another reads. The package `@jig/contracts` (`packages/contracts/`) holds the shared formats and the pure readers a UI needs.
+
+| in `@jig/contracts` | what |
+|---|---|
+| `live.ts` | the live log: events, commands, readers and writers |
+| `stats.ts` | the stats reducer over the live log |
+| `summary.ts` | the run summary: one run as a row of a history table |
+| `run-files.ts` | `factory.json`, `graph.json`, `run.json` |
+| `telemetry.ts` | the telemetry schema, sink and reader |
+| `bench-state.ts` | the benchmarks on this machine, and which runs are theirs |
+| `rpc.ts` | JSON-RPC over lines (ACP, MCP) |
+| `util.ts` | `$JIG_HOME` and small helpers |
+
+All paths are under `$JIG_HOME` (default `~/.jig`). A run's directory is `runs/<run>/`.
+
+**Privacy.** Only the telemetry file may leave the machine. Everything else here holds content or local paths.
+
+**Compatibility.** Runs and benchmarks recorded by an older jig stay on disk. A reader treats a missing file or field as unknown, and ignores fields it does not know.
+
+## The live log: `runs/<run>/live.ndjson` and `inbox.ndjson`
+
+The events of a run, and the commands that steer it. The format and its versioning are in [LIVE.md](LIVE.md).
+
+| file | written by | read by |
+|---|---|---|
+| `live.ndjson` | flow (the kernel and the MCP proxy) | flow, context (lessons), trace (outcomes), lab (benchmarks, recommendations, mining), cli (`watch`, `steer`, `stats`, `acp`), ui |
+| `inbox.ndjson` | cli (`watch`, `steer`), ui | flow |
+
+## `runs/<run>/factory.json`
+
+Written by **flow** at run start: the config the run used, resolved, with the variant applied. Type: `FactoryJson`.
+
+| field | what |
+|---|---|
+| `fp`, `topo` | the config's fingerprint and topology id |
+| `variant` | the variant that was applied |
+| `factory` | the path of the factory file |
+| `config` | the resolved config, as `factory.yaml` is written |
+
+Read by **lab** (`recommend`: the behaviour fingerprint of a run that did not record one) and **ui** (the run summary and the run's page).
+
+## `runs/<run>/graph.json`
+
+Written by **flow** at run start, beside `factory.json`: the workflow as a graph. Type: `GraphJson`. It is what `jig graph show --json` prints for the run's config.
+
+| field | what |
+|---|---|
+| `topo` | the topology id |
+| `start` | the first stage |
+| `stages` | `[{id, harness, ...}]` in declaration order; the other fields repeat the stage's settings |
+| `edges` | `[{from, status, to, explicit}]`; `to` is a stage id or `end`. Default edges to `end` for failures are left out |
+
+Read by **ui**, to draw the graph. A run recorded before jig wrote this file has none: the UI shows no graph and says why.
+
+## `runs/<run>/run.json`
+
+Written by **flow** when the run ends: `run`, `status`, `ms`, `fp`, `bfp`, `topo`, `variant`, `factory` (path), `project` (path), `base` (the commit the run started from) and `stages: [{id, visit, status, rounds, tokens, sha, branch, worktree, ...}]`. Type of the part other modules read: `RunJson`.
+
+Read by **trace** (`outcomes`: the run's commits), **context** (lessons: the diff of an older run) and **lab** (through trace's list of the project's own runs).
+
+## `runs/<run>/env.json`
+
+Written by **flow** at run start: the environment (system, tool versions) and its hash `id`. Read by **ui**.
+
+## `runs/<run>/outcome.json`
+
+Written by **trace** (`jig trace outcomes`, and what refreshes outcomes before reading them): what became of the run's change. Type: `Outcome` in `src/trace/outcome.ts`; the fields are described in [specs/outcomes.md](specs/outcomes.md). It holds `final` once nothing about it can change.
+
+Read by **trace** and **lab** (`recommend`, as evidence).
+
+## The telemetry file: `telemetry.jsonl`
+
+One record per line, numbers and identifiers only. The schema (`TelemetryEvent` in `telemetry.ts`) is strict: a record that does not fit is dropped, never written. Every record has `v`, `ts`, `run`, `source` and `span`.
+
+Written by **flow** (the kernel and the MCP proxy) and **trace** (the `outcome` span). Read by **flow** (the context guard), **trace** (`trace runs`, `trace push`) and **lab** (benchmarks, recommendations, `lab report`).
+
+## The benchmark state: `bench/<id>/state.json`
+
+Written by **lab** (`jig lab bench`), rewritten after every cell. It holds the suite and factory paths and hashes, the variants with their fingerprints, and `cells`: one per planned run, with `task`, `variant`, `repeat`, `status`, `run` (the last attempt) and `failed` (the attempts the harness failed). The full type is `BenchState` in `src/lab/bench.ts`.
+
+Read by **lab**. **trace** and **lab**'s zone report read through `bench-state.ts` only which runs belong to a benchmark (`cells[].run` and `cells[].failed`), to keep them apart from real work. `fp` and `cells` are the fields a reader outside the lab may count on.
+
+## Files one module keeps for itself
+
+`runs/<run>/diff.patch` (the run's final diff) is written and read by **context**: the kernel asks it to save the diff when a run ends.

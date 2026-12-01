@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   type BenchState, type HoldoutEntry, type RunNumbers, type StateCell, benchPlan, benchReport, cellDone, holdoutWarning, median, nextCells, parseSuite, pendingCells, planSummary,
   reliability, renderBench, resumeProblems, runNumbers, selectTasks, shouldStop, splitTasks, suiteHash, wilson,
-} from "../../src/bench.ts";
-import { resolveFactory } from "../../src/config.ts";
-import { loadPlugins, resolveCheck } from "../../src/plugins.ts";
-import { stageChecks } from "../../src/session.ts";
-import type { TelemetryEvent } from "../../src/telemetry.ts";
+} from "../../src/lab/bench.ts";
+import { resolveFactory } from "../../src/flow/config.ts";
+import { loadPlugins, resolveCheck } from "../../src/flow/plugins.ts";
+import { stageChecks } from "../../src/flow/session.ts";
+import type { TelemetryEvent } from "@jig/contracts/telemetry.ts";
 
 const suite = (tasks: unknown[]) => ({ version: 1, project: "p", tasks });
 
