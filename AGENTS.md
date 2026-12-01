@@ -54,9 +54,9 @@ used by several modules goes to the lowest one that needs it.
 ```
 adapters    cli · acp · watch · trace/report · lab/report · push · ui server    people and editors
 kernel      run · check · session · proxy · env · snapshot · judge-run ·        runs agents, git, processes
-            subtasks-check · bench-run · bench-mine · policy-run ·
+            lock-run · subtasks-check · bench-run · bench-mine · policy-run ·
             lessons-run · outcome-run
-domain      config · graph · permissions · swarm · team · plugins · harness ·   pure rules over configs and logs
+domain      config · compose · lock · graph · permissions · swarm · team · plugins · harness ·   pure rules over configs and logs
             runner · metrics · numbers · judge · review · fingerprint ·
             run-policy · root · lessons · task-text · outcome · bench · mine ·
             objective · policy · names · ui-data

@@ -2,7 +2,7 @@
 // (docs/CONTRACTS.md).
 
 /** `factory.json`: the resolved config the run used. */
-export type FactoryJson = { fp?: string; topo?: string; variant?: string; factory?: string; config?: Record<string, unknown> };
+export type FactoryJson = { fp?: string; topo?: string; variant?: string; factory?: string; config?: Record<string, unknown>; sources?: { file: string; hash: string }[] };
 
 export type GraphEdge = { from: string; status: string; to: string; explicit: boolean };
 

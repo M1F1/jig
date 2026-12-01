@@ -938,6 +938,8 @@ export type RunInput = {
   bench?: PoolContext["bench"];
   /** Whether the run keeps its full trace (`--trace`); without it the factory says, then the machine. */
   trace?: TraceMode;
+  /** The factory's lock as the caller compared it with the machine (docs/specs/compose.md); absent without a lock. */
+  lock?: { hash: string; ok: boolean };
 };
 
 /** Edge: the lesson pool of a run; empty, and nothing read, when no stage of the factory asks for lessons. */
@@ -971,7 +973,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
 
   // commands from every adapter go to the stage that is running (or wait for the next prompt)
   // the config this run used, resolved (variant applied), next to the run: what `fp` stands for
-  writeFileSync(join(runDir, "factory.json"), JSON.stringify({ fp, topo: topology(p.l.cfg), variant: p.l.variant, factory: p.l.path, config: p.l.cfg }, null, 2));
+  writeFileSync(join(runDir, "factory.json"), JSON.stringify({ fp, topo: topology(p.l.cfg), variant: p.l.variant, factory: p.l.path, config: p.l.cfg, ...(p.l.sources ? { sources: p.l.sources } : {}) }, null, 2));
   // its graph, so a reader draws it without knowing how edges follow from a config
   writeFileSync(join(runDir, "graph.json"), JSON.stringify(describe(p.l.cfg) satisfies GraphJson, null, 2));
   const live = createLive(runDir, { keepTrace: trace === "keep" });
@@ -1008,7 +1010,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
   const head = git(project, ["rev-parse", p.base ?? "HEAD"]); // where the run starts from
   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env), ...policy?.telemetry });
-  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, base: head, bfp, trace, ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
+  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, base: head, bfp, trace, ...(p.lock ? { lock: p.lock.hash, lock_ok: p.lock.ok } : {}), ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit

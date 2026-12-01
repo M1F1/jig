@@ -1,6 +1,33 @@
 # Spec: factories from modules, with priorities and a lock (`compose`)
 
-Status: draft. It builds on `docs/specs/modules.md`. The ideas come from the NixOS module system and Nix flakes; jig needs no Nix.
+Status: implemented. It builds on `docs/specs/modules.md`. The ideas come from the NixOS module system and Nix flakes; jig needs no Nix.
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Imports and merging**
+- Code: `src/flow/compose.ts` (pure: imports over a file reader, merging, origins), `src/flow/lock.ts` (pure), `src/flow/lock-run.ts` (kernel), `loadFactory` in `config.ts`. Factories without `imports` load and fingerprint as before.
+- **Paths are rewritten, not kept.** After the merge a path a module wrote is relative to the root's directory (`review.md` in `modules/review.yaml` becomes `modules/review.md`). That is what makes the same flow in other files have the same `fp`. Only the settings that name files are rewritten: `prose` (stages and swarm roles), `plugin_dirs`, a slot's `params.rubric` and `params.files`, and the same in a variant's dotted overrides. Absolute paths, `~` and `{...}` placeholders stay. `mcp` commands, `workspace.link` and `swarm.file` are not rewritten (they are not relative to the factory file).
+- Equal priority in the root and a module is a conflict like any other: the root says `!force` to override a module. `!default` is for modules that offer a fallback.
+- A value and a map below it at one path is an error, unless the value has the better priority (`!force {..}` replaces a map). `!force` and `!default` before a scalar keep its YAML type (`!force 3` is a number). `{}` makes the map exist. YAML aliases work; merge keys (`<<`) are not resolved.
+- Lists at the best priority are concatenated, in import order with the importing file last, without repeats. A scalar and a list at the same best priority are an error.
+- `imports` leaves the merged result; a module's `version` follows the scalar rule.
+- A schema error says `(from <file>)` only for a factory with imports (a single file's messages are unchanged); a value a variant sets is `(from variant exp/name)`.
+- `factory.json` gets `sources: [{file, hash}]` (file relative to the root's directory, hash the first 12 hex digits of the text's sha256, sorted by file). Contract: `docs/CONTRACTS.md`.
+
+**`jig flow explain`**
+- The value is the resolved one (schema defaults and toolsets included), so a path no file defines shows its value with "no file defines it". `--variant` adds the variant's override as a definition with priority 0 that wins.
+- A path above a definition lists every definition below it, each with its own path.
+
+**`jig graph`**
+- Each operation names the paths it touches (`touched` in `graph.ts`: `workflow.<stage>`, `workflow.<from>.next`, `slots.<g>.<n>`, `workflow.<stage>.gate`, or the dotted path). It is refused when an import defines one of them, or something above or below it, at priority 100 or better; a `!default` in an import does not stop it. `--force` writes the touched node as `!force` (a whole map for `stage add` and `edge set`). `show` and `validate` read the merged factory.
+
+**The lock**
+- The file is `<factory file>.lock` (`factory.yaml.lock`), JSON with sorted keys. Its hash in `run.start` is the first 12 hex digits of the file's sha256.
+- `adapter` is `<bin> --version` of a host harness; `agent` is read only for harnesses that print it on the command line (`versionArgs`), otherwise it is `missing`, with a hint (ACP reports it only in a live session). Stages on a docker runner have no harness entry: their image digest pins them.
+- `models` holds the configured model per stage and `reported: missing`: jig never opens a session to make a lock, so the id the harness reports is not pinned yet.
+- `images` is the repo digest of a local image, else its id; `missing` when it is not local.
+- The comparison reads the machine for the config at hand (the chosen variant). A locked harness, plugin, model or image the variant does not use is not a difference; one the lock lacks is. The jig version and the imported modules count both ways.
+- `jig flow lock` on a factory that has a lock only compares (exit 1 on a difference); `--update` rewrites. `jig flow check` prints the differences and its exit status is unchanged. `jig flow run` and `jig lab experiment` print them and record `lock` and `lock_ok`; `--locked` also refuses a factory with no lock. `jig flow acp` and benchmarks do not compare.
 
 ## Why
 

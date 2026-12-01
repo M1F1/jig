@@ -21,13 +21,13 @@ const any = (...paths) => paths.join("|");
 const UI = "packages/ui/src";
 const ADAPTERS = any(files("src/cli", "cli", "acp", "watch"), files("src/trace", "report", "push"), files("src/lab", "report"), files(UI, "cli", "ui"));
 const KERNEL = any(
-  files("src/flow", "run", "check", "session", "proxy", "env", "subtasks-check", "snapshot", "judge-run"),
+  files("src/flow", "run", "check", "session", "proxy", "env", "subtasks-check", "snapshot", "judge-run", "lock-run"),
   files("src/lab", "bench-run", "bench-mine", "policy-run"),
   files("src/context", "lessons-run"),
   files("src/trace", "outcome-run"),
 );
 const DOMAIN = any(
-  files("src/flow", "config", "graph", "permissions", "swarm", "team", "plugins", "harness", "runner", "metrics", "numbers", "judge", "review", "fingerprint", "run-policy", "root"),
+  files("src/flow", "config", "compose", "lock", "graph", "permissions", "swarm", "team", "plugins", "harness", "runner", "metrics", "numbers", "judge", "review", "fingerprint", "run-policy", "root"),
   files("src/context", "lessons", "task-text"),
   files("src/trace", "outcome"),
   files("src/lab", "bench", "mine", "objective", "policy"),
@@ -36,7 +36,7 @@ const DOMAIN = any(
 );
 const CONTRACTS = "^packages/contracts/";
 const PURE = any(
-  files("src/flow", "config", "graph", "permissions", "swarm", "team", "metrics", "numbers", "judge", "review", "run-policy", "root"),
+  files("src/flow", "config", "compose", "lock", "graph", "permissions", "swarm", "team", "metrics", "numbers", "judge", "review", "run-policy", "root"),
   files("src/context", "lessons", "task-text"),
   files("src/trace", "outcome"),
   files("src/lab", "objective", "mine", "policy"),

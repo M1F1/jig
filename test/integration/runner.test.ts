@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "yaml";
 import { resolveFactory } from "../../src/flow/config.ts";
-import type { Live, LiveEvent } from "@jig/contracts/live.ts";
+import { type Live, type LiveEvent, readLive } from "@jig/contracts/live.ts";
 import { runWorkflow } from "../../src/flow/run.ts";
 import { statsOf } from "@jig/contracts/stats.ts";
 import { git } from "@jig/contracts/util.ts";
@@ -70,7 +70,8 @@ docker("running a stage in a container", () => {
     expect(notes).toContain("PROMPT:");
     expect(notes).toContain("MCP container task");
     // the proxy ran inside the container and appended its tool call to the mounted live log
-    expect(statsOf(events).stages[0].jig.check__policy_notes).toMatchObject({ calls: 1 });
+    // read from the finished run's log, not the subscription (which polls the file and can lag under load)
+    expect(statsOf(readLive(join(process.env.JIG_HOME!, "runs", r.run))).stages[0].jig.check__policy_notes).toMatchObject({ calls: 1 });
     const env = JSON.parse(readFileSync(join(process.env.JIG_HOME!, "runs", r.run, "env.json"), "utf8"));
     expect(env).toMatchObject({ container: "docker", image: expect.any(String) });
   }, 90_000);

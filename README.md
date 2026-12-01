@@ -82,6 +82,48 @@ Each command validates the result (schema, edges, slots, plugins, every variant)
 
 **Two ids.** `topo` identifies the graph's shape: stages, edges, visit limits, gate slots, slot names. `fp` identifies the full config. Variants with the same `topo` are comparable, even when some slots are bound to `identity` or some stages are `harness: identity`. `jig report --by-variant` warns when a table mixes topologies.
 
+## Composing flows
+
+A factory can be put together from modules (`docs/specs/compose.md`). A module is a YAML file with any of a factory's keys and its own `imports`:
+
+```yaml
+# factory.yaml (the root)
+version: 1
+imports:
+  - ./modules/review.yaml        # a review stage with its rubric and gate
+  - ../shared/permissions.yaml   # a team's standard permissions
+workflow:
+  implement: {harness: claude, prompt: "{task}", allow_kinds: [read, edit]}
+```
+
+```yaml
+# modules/review.yaml
+workflow:
+  review: {harness: claude, prompt: "Review it.", prose: review-rules.md, gate: [verification.review]}
+slots:
+  verification:
+    review: {plugin: judge, params: {rubric: review-rubric.md, harness: claude}}
+```
+
+- **Paths** (`prose`, rubrics, `plugin_dirs`) are relative to the file that writes them.
+- **Order:** imports depth first, in the order listed; a file imported twice counts once; a cycle is an error that lists it.
+- **Merging:** maps merge key by key. A value has a priority: `!default x` (1000), plain (100), `!force x` (50); the lower number wins. Two different values at the same best priority are an error that names the path, both files and both values. Lists concatenate (imports first, the importing file last, no repeats); `!force [..]` replaces all other lists and `!default [..]` is used only when nothing else defines one. A map with a tag is one value.
+- **The same flow, split differently, has the same `fp`.** `factory.json` of a run is the merged factory, plus `sources`: the files and their hashes.
+- `jig flow explain factory.yaml workflow.review.gate [--variant exp/name]` prints the merged value and every definition (file, line, priority), with the winning ones marked. `jig flow plan` lists the files.
+- `jig graph` writes the root file only. A change to a path an import defines is refused (the message says where); `--force` writes it to the root as `!force`.
+
+## The lock
+
+```sh
+jig flow lock factory.yaml            # writes factory.yaml.lock from this machine
+jig flow lock factory.yaml --update   # rewrites it
+jig flow run factory.yaml --project . --task "..." --locked
+```
+
+The lock holds what the config does not pin: the jig version, per host harness the adapter's and the agent's version, per stage the configured model, per plugin its version and content hash, per imported module its content hash, per docker image its digest. jig installs and pulls nothing: what it cannot find is written as `missing`, with a hint.
+
+`jig flow check` and `jig flow run` print each difference between the machine and the lock. With `--locked`, `jig flow run` refuses to start when anything differs (or there is no lock). `run.start` in the live log gets `lock` (the lock file's hash) and `lock_ok`; telemetry is unchanged.
+
 ## Graph and permissions in `factory.yaml`
 
 ```yaml

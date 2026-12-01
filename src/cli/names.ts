@@ -3,7 +3,7 @@
 
 /** For each namespace: new command → the command it names. */
 export const NAMESPACES: Record<string, Record<string, string>> = {
-  flow: { init: "init", plan: "plan", check: "check", run: "run", graph: "graph", watch: "watch", steer: "steer", acp: "acp", plugins: "plugins" },
+  flow: { init: "init", plan: "plan", check: "check", run: "run", graph: "graph", explain: "explain", lock: "lock", watch: "watch", steer: "steer", acp: "acp", plugins: "plugins" },
   trace: { runs: "report", stats: "stats", show: "show", limits: "limits", outcomes: "outcomes", push: "push" },
   lab: { bench: "bench", experiment: "experiment", recommend: "recommend", policy: "policy", report: "report" },
 };

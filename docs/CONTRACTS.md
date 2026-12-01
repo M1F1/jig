@@ -59,7 +59,8 @@ Written by **flow** at run start: the config the run used, resolved, with the va
 | `fp`, `topo` | the config's fingerprint and topology id |
 | `variant` | the variant that was applied |
 | `factory` | the path of the factory file |
-| `config` | the resolved config, as `factory.yaml` is written |
+| `config` | the resolved config, as `factory.yaml` is written (the merge of the factory and its imports) |
+| `sources` | the files it was merged from, `[{file, hash}]` (file: relative to the root factory's directory); absent in older runs |
 
 Read by **lab** (`recommend`: the behaviour fingerprint of a run that did not record one) and **ui** (the run summary and the run's page).
 
