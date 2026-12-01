@@ -10,6 +10,7 @@ import { ALL_API_KEYS, HARNESSES, agentEnv } from "../../src/flow/harness.ts";
 import { finalStatus, fingerprint } from "../../src/flow/run.ts";
 import { poolFilter } from "../../src/context/lessons.ts";
 import { type LiveEvent, parseInput } from "@jig/contracts/live.ts";
+import { condense, mergeTrace, stepsOf } from "@jig/contracts/trace.ts";
 import { bootstrap, mean } from "../../src/flow/numbers.ts";
 import { DAY_MS, type Outcome, classify, isFinal, lineOutcome, outcomeMetrics, passed } from "../../src/trace/outcome.ts";
 import { Objective, compare, objectiveReport, paretoFront, scoreOf, violates } from "../../src/lab/objective.ts";
@@ -368,6 +369,46 @@ describe("stats", () => {
         const t = totals(statsOf(events));
         expect(t.tokens.total).toBe(turns.reduce((a, x) => a + x.tokens_in + x.tokens_out, 0));
         expect(statsOf(events).stages.map((s) => s.turns)).toEqual(["plan", "build"].map((st) => turns.filter((x) => x.stage === st).length));
+      }),
+    );
+  });
+});
+
+describe("the full trace and the condensed log", () => {
+  const SECRET = "SECRET";
+  const content = fc.string({ maxLength: 12 }).map((s) => `${SECRET}${s}`);
+  const chunk = fc.record({
+    sessionUpdate: fc.constantFrom("agent_message_chunk", "agent_thought_chunk"),
+    messageId: fc.option(fc.constantFrom("m", "n"), { nil: undefined }),
+    content: fc.record({ type: fc.constant("text"), text: content }),
+  });
+  const call = fc.record({
+    sessionUpdate: fc.constantFrom("tool_call", "tool_call_update"),
+    toolCallId: fc.constantFrom("a", "b"),
+    status: fc.option(fc.constantFrom("pending", "completed", "failed"), { nil: undefined }),
+    rawInput: fc.option(fc.record({ command: fc.constantFrom("bun test", "ls"), new_string: content }), { nil: undefined }),
+    rawOutput: fc.option(content, { nil: undefined }),
+  });
+  const events = fc.array(fc.oneof(chunk, call)).map((updates) => updates.map((update, i): LiveEvent => ({ e: "agent", ts: i, stage: "s", visit: 1, update, n: i + 1 })));
+  const condensed = (all: LiveEvent[]) => all.map((e) => (e.e === "agent" ? { ...e, update: condense(e.update) } : e));
+
+  test("the condensed log holds no content, and the trace gives every update back", () => {
+    fc.assert(
+      fc.property(events, (all) => {
+        expect(JSON.stringify(condensed(all))).not.toContain(SECRET);
+        expect(mergeTrace(condensed(all), all)).toEqual(all);
+      }),
+    );
+  });
+
+  test("both make the same steps: calls, statuses and the length of every text", () => {
+    const shape = (all: LiveEvent[]) => stepsOf(all).map((s) => (s.type === "tool" ? [s.type, s.id, s.status] : s.type === "message" || s.type === "thought" ? [s.type, s.text.length + s.omitted] : [s.type]));
+    fc.assert(
+      fc.property(events, (all) => {
+        expect(shape(condensed(all))).toEqual(shape(all));
+        expect(statsOf(condensed(all))).toEqual(statsOf(all));
+        // every event is in exactly one step
+        expect(stepsOf(all).flatMap((s) => s.events)).toHaveLength(all.length);
       }),
     );
   });

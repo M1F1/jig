@@ -1,6 +1,10 @@
 // jig ui: three views (runs, run, compare) in plain JavaScript. Every value that comes from a run
 // is put into the page as text (textContent / text nodes), never as HTML.
-import { ago, cell, distinct, feedLine, filterRuns, k, secs, tone, toolTotals, usd, waitingFor } from "/lib.js";
+import { createFeed } from "/feed.js";
+import { ago, cell, distinct, filterRuns, k, secs, tone, toolTotals, usd, waitingFor } from "/lib.js";
+// the contracts' own pure readers, as the server serves them: the page reads a run as the terminal does
+import { age, limitText } from "/contracts/limits.ts";
+import { contextCell, tokensPending, withClock } from "/contracts/stats.ts";
 
 const app = document.getElementById("app");
 let cleanup = () => {};
@@ -19,7 +23,6 @@ const make = (create) => (tag, attrs = {}, ...kids) => {
 };
 const h = make((t) => document.createElement(t));
 const s = make((t) => document.createElementNS(NS, t));
-const text = (t) => document.createTextNode(String(t));
 
 const api = async (path, init) => {
   const res = await fetch(path, init);
@@ -32,6 +35,14 @@ const pill = (status) => h("span", { class: `pill ${tone(status)}` }, tone(statu
 const chip = (label, value) => (value === undefined || value === "" ? undefined : h("span", { class: "chip" }, label, h("b", {}, value)));
 const mount = (...nodes) => app.replaceChildren(...nodes);
 const uniq = (xs) => [...new Set(xs.filter(Boolean))];
+
+/** The latest subscription limits, one line per harness; nothing while none was reported. */
+async function drawLimits(box) {
+  try {
+    const readings = await api("/api/limits");
+    box.replaceChildren(...readings.map((r) => h("div", { class: "limits small muted" }, h("b", {}, r.harness), ` ${limitText(r, Date.now())} · read ${age(r.age_ms)}`)));
+  } catch {} // the next refresh tries again
+}
 
 // ---------- runs ----------
 async function runsView() {
@@ -68,7 +79,7 @@ async function runsView() {
       h("td", {}, r.factory, h("div", { class: "faint small mono" }, r.topo)),
       h("td", { class: "hide-s" }, h("span", { class: "mono small" }, r.variant), h("div", { class: "faint small mono" }, r.fp)),
       h("td", { class: "hide-s" }, h("div", { class: "stagechips" }, r.stages.map((x) => h("span", { class: `sc ${tone(x.status)}`, title: `${x.key} · ${x.status}` }, `${x.stage}${x.visit > 1 ? `.${x.visit}` : ""} ${x.model ?? x.harness}`)))),
-      h("td", { class: "num" }, k(r.tokens.total)),
+      h("td", { class: "num" }, r.pending ? "…" : k(r.tokens.total)),
       h("td", { class: "num" }, usd(r.cost)),
       h("td", { class: "num" }, secs(r.ms)),
       h("td", { class: "num hide-s" }, r.files ? `${r.files} ` : "–", r.files ? h("span", { class: "add" }, `+${r.added}`) : undefined, r.files ? " " : undefined, r.files ? h("span", { class: "del" }, `−${r.deleted}`) : undefined),
@@ -83,7 +94,9 @@ async function runsView() {
     body.replaceChildren(...(shown.length ? shown.map(row) : [h("tr", {}, h("td", { colspan: 11, class: "empty" }, runs.length ? "No run matches these filters." : "No runs yet. Start one with jig run."))]));
     sync();
   };
+  const limitsBox = h("div");
   const load = async () => {
+    drawLimits(limitsBox);
     try {
       runs = await api("/api/runs");
       fill();
@@ -94,6 +107,7 @@ async function runsView() {
   };
 
   mount(
+    limitsBox,
     h("section", { class: "card" },
       h("div", { class: "filters" }, ...Object.values(selects), task, h("span", { class: "grow" }), hint, compare),
       h("div", { class: "scroll" },
@@ -209,8 +223,11 @@ function timelineSvg(d) {
   return h("div", {}, h("div", { class: "svgbox" }, svg), legend);
 }
 
-function statsPanel(d) {
-  const { stats, summary: sm } = d;
+function statsPanel(d, now) {
+  const sm = d.summary;
+  // what still runs is timed to now, so the panel ticks without new events
+  const stats = withClock(d.stats, now);
+  const time = sm.live ? (stats.elapsed ?? sm.ms) : sm.ms;
   const t = toolTotals(stats.stages);
   const ctx = [...stats.stages].reverse().find((x) => x.context)?.context;
   const files = new Map();
@@ -222,10 +239,10 @@ function statsPanel(d) {
   bar.firstChild.style.width = `${ctxPct}%`; // CSSOM: allowed by the CSP
   return h("section", { class: "card" },
     h("h2", {}, "Stats"),
-    kv([["tokens", k(sm.tokens.total)], ["in / out", `${k(sm.tokens.in)} / ${k(sm.tokens.out)}`], ["cached", k(sm.tokens.cached)], ["cost (API prices)", usd(sm.cost)], ["time", secs(sm.ms)], ["rounds", sm.rounds], ["gates", `${sm.gates.pass} passed · ${sm.gates.fail} failed`], ["messages between agents", sm.messages]]),
-    ctx ? section("Context", h("div", { class: "small muted" }, `${k(ctx.used)}${ctx.size ? ` of ${k(ctx.size)} (${ctxPct.toFixed(0)}%)` : ""}`), ctx.size ? bar : undefined) : undefined,
+    kv([["tokens", sm.pending ? "…" : k(sm.tokens.total)], ["in / out", sm.pending ? "…" : `${k(sm.tokens.in)} / ${k(sm.tokens.out)}`], ["cached", sm.pending ? "…" : k(sm.tokens.cached)], ["cost (API prices)", usd(sm.cost)], ["time", secs(time)], ["rounds", sm.rounds], ["gates", `${sm.gates.pass} passed · ${sm.gates.fail} failed`], ["messages between agents", sm.messages]]),
+    ctx ? section("Context", h("div", { class: "small muted" }, `${contextCell(ctx)}${ctx.size ? ` (${ctxPct.toFixed(0)}%)` : ""}`), ctx.size ? bar : undefined) : undefined,
     section("Stages", h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "stage"), h("th", {}, "status"), h("th", { class: "num" }, "rnd"), h("th", { class: "num" }, "time"), h("th", { class: "num" }, "tokens"))),
-      h("tbody", {}, stats.stages.map((x) => h("tr", {}, h("td", {}, h("div", {}, x.key), h("div", { class: "faint small" }, [x.harness, x.model].filter(Boolean).join(" · "))), h("td", {}, pill(x.status)), h("td", { class: "num" }, x.rounds), h("td", { class: "num" }, secs(x.ms)), h("td", { class: "num" }, ["human", "identity", "swarm"].includes(x.harness) ? "–" : k(x.tokens.total)))))))),
+      h("tbody", {}, stats.stages.map((x) => h("tr", {}, h("td", {}, h("div", {}, x.key), h("div", { class: "faint small" }, [x.harness, x.model, x.context ? `context ${contextCell(x.context)}` : "", x.cost ? usd(x.cost) : ""].filter(Boolean).join(" · "))), h("td", {}, pill(x.status)), h("td", { class: "num" }, x.rounds), h("td", { class: "num" }, secs(x.status === "running" ? (x.elapsed ?? x.ms) : x.ms)), h("td", { class: "num" }, ["human", "identity", "swarm"].includes(x.harness) ? "–" : tokensPending(x) ? "…" : k(x.tokens.total)))))))),
     Object.keys(t.kinds).length ? section("Tools", kv(Object.entries(t.kinds).sort((a, b) => b[1] - a[1]).map(([name, n]) => [name, n]))) : undefined,
     Object.keys(t.jig).length ? section("jig tools", kv(Object.entries(t.jig).map(([name, j]) => [name.replace(/^check__/, "check:"), `${j.calls}${j.budget !== undefined ? ` / ${j.budget}` : ""}${j.failed ? ` · ${j.failed} failed` : ""}${j.denied ? ` · ${j.denied} denied` : ""}${j.findings ? ` · ${j.findings} findings` : ""}`]))) : undefined,
     files.size ? section(`Files (${files.size})`, h("table", { class: "files" }, h("tbody", {}, [...files].sort().map(([p, f]) => h("tr", {}, h("td", {}, f.status), h("td", { class: "mono" }, p), h("td", { class: "num add" }, `+${f.added}`), h("td", { class: "num del" }, `−${f.deleted}`)))))) : undefined,
@@ -247,10 +264,10 @@ async function runView(id) {
   const graphBox = h("div");
   const timelineBox = h("div");
   const statsBox = h("div");
-  const feed = h("div", { class: "feed", role: "log" });
+  const feed = createFeed(h);
+  const limitsBox = h("div");
   const steerBox = h("div");
-  let lastLine;
-  let thoughts = false;
+  const drawStats = () => statsBox.replaceChildren(statsPanel(detail, Date.now()));
 
   const drawDetail = () => {
     const sm = detail.summary;
@@ -267,30 +284,9 @@ async function runView(id) {
     );
     graphBox.replaceChildren(graphSvg(detail));
     timelineBox.replaceChildren(timelineSvg(detail));
-    statsBox.replaceChildren(statsPanel(detail));
+    drawStats();
+    drawLimits(limitsBox);
     drawSteer();
-  };
-
-  // ----- the feed -----
-  const atBottom = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
-  const addLine = (e) => {
-    const line = feedLine(e);
-    if (!line) return;
-    if (line.kind === "thought") {
-      if (thoughts) return;
-      thoughts = true;
-    } else thoughts = false;
-    const stick = atBottom();
-    if (line.kind === "text" && lastLine?.kind === "text" && lastLine.stage === line.stage) {
-      lastLine.node.firstChild.nodeValue += line.text;
-    } else {
-      const who = line.stage && /\//.test(line.stage) ? h("span", { class: "who" }, line.stage) : undefined;
-      const node = h("div", { class: `fl ${line.kind}${line.bad ? " bad" : ""}` }, who, text(line.text), line.detail ? h("span", { class: "detail" }, line.detail) : undefined);
-      feed.append(node);
-      lastLine = { kind: line.kind, stage: line.stage, node: line.kind === "text" ? { firstChild: node.lastChild } : node };
-      if (feed.childElementCount > 4000) feed.firstElementChild.remove();
-    }
-    if (stick) feed.scrollTop = feed.scrollHeight;
   };
 
   // ----- steering -----
@@ -298,8 +294,8 @@ async function runView(id) {
   const input = h("input", { type: "text", placeholder: "message the agent, or /pause /stop /interrupt <message> …", "aria-label": "steer", autocomplete: "off" });
   const send = async (line) => {
     err.textContent = "";
-    if (/^\/(help|status|stats)\b/.test(line.trim())) {
-      err.textContent = line.trim().startsWith("/help") ? "Commands: a message · !message or /interrupt <message> · /pause · /approve [note] · /reject <what should change> · /stop" : `status: ${detail.summary.status}; ${events.length} events`;
+    if (/^\/(help|status|stats|detail)\b/.test(line.trim())) {
+      err.textContent = line.trim().startsWith("/detail") ? "Use the level switch above the feed." : line.trim().startsWith("/help") ? "Commands: a message · !message or /interrupt <message> · /pause · /approve [note] · /reject <what should change> · /stop" : `status: ${detail.summary.status}; ${events.length} events`;
       return;
     }
     try {
@@ -324,36 +320,40 @@ async function runView(id) {
 
   mount(
     headBox,
+    limitsBox,
     h("section", { class: "card" }, h("h2", {}, "Graph"), graphBox),
     h("section", { class: "card" }, h("h2", {}, "Timeline"), timelineBox),
-    h("div", { class: "grid2" }, h("section", { class: "card" }, h("h2", {}, "Live feed"), feed, steerBox), statsBox),
+    h("div", { class: "grid2" }, h("section", { class: "card" }, h("h2", {}, "Live feed"), feed.node, steerBox), statsBox),
   );
-  events.forEach(addLine);
+  feed.load(events);
   drawDetail();
-  feed.scrollTop = feed.scrollHeight;
 
   // ----- following a live run -----
   let source;
   let timer;
   let closed = false;
+  let refreshed = Date.now();
   const refresh = async () => {
+    timer = undefined;
+    refreshed = Date.now();
     try {
       detail = await api(`/api/runs/${id}`);
       drawDetail();
     } catch {}
   };
+  // any event, an agent's too, brings fresh numbers: at most every 2 s, and never starved by a stream
   const later = () => {
-    clearTimeout(timer);
-    timer = setTimeout(refresh, 700);
+    timer ??= setTimeout(refresh, Math.max(0, 2000 - (Date.now() - refreshed)));
   };
+  const tick = setInterval(() => detail.summary.live && drawStats(), 1000);
   const follow = () => {
     if (closed || !detail.summary.live) return;
     source = new EventSource(`/api/runs/${id}/stream?after=${events.length}`);
     source.onmessage = (m) => {
       const e = JSON.parse(m.data);
       events.push(e);
-      addLine(e);
-      if (e.e !== "agent") later();
+      feed.add(e);
+      later();
       if (["waiting", "steer", "answer"].includes(e.e)) drawSteer();
       if (e.e === "run.end") {
         source.close();
@@ -371,6 +371,7 @@ async function runView(id) {
     closed = true;
     source?.close();
     clearTimeout(timer);
+    clearInterval(tick);
   };
 }
 

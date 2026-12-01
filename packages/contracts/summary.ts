@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import type { LiveEvent } from "./live.ts";
 import type { FactoryJson } from "./run-files.ts";
-import { artifacts, sessionEnds, statsOf, totals } from "./stats.ts";
+import { artifacts, sessionEnds, statsOf, tokensPending, totals } from "./stats.ts";
 
 export type StageSummary = { key: string; stage: string; visit: number; harness: string; model?: string; billing?: string; status: string };
 export type RunSummary = {
@@ -11,7 +11,8 @@ export type RunSummary = {
   stages: StageSummary[];
   tokens: { in: number; out: number; cached: number; total: number };
   cost?: number; // undefined when no stage reported one (never 0 for unknown)
-  ms: number; rounds: number; files: number; added: number; deleted: number;
+  ms: number; rounds: number; files: number; added: number; deleted: number; // ms of a live run: the time so far, when the caller says what time it is
+  pending?: boolean; // an agent runs and no turn has ended: the tokens are not known yet
   gates: { pass: number; fail: number }; tools: number; messages: number;
 };
 
@@ -27,8 +28,8 @@ export const factoryName = (path: string | undefined) => {
 };
 
 /** Pure: one run in a row of the history table and a column of the comparison. */
-export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJson): RunSummary {
-  const stats = statsOf(events);
+export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJson, now?: number): RunSummary {
+  const stats = statsOf(events, now);
   const t = totals(stats);
   const start = events.find((e) => e.e === "run.start");
   const end = events.find((e) => e.e === "run.end");
@@ -53,7 +54,8 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
     })),
     tokens: t.tokens,
     cost: stats.stages.some((x) => x.cost !== undefined) ? sessionEnds(stats.stages).reduce((a, x) => a + (x.cost ?? 0), 0) : undefined,
-    ms: stats.ms ?? t.ms,
+    ms: stats.ms ?? stats.elapsed ?? t.ms,
+    ...(!t.tokens.total && stats.stages.some(tokensPending) ? { pending: true } : {}),
     rounds: t.rounds,
     files: files.length,
     added: files.reduce((a, f) => a + f.added, 0),

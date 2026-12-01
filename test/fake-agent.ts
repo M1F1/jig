@@ -12,6 +12,8 @@
 // In a swarm with `team`: TELL=<to>:<text> calls team__tell, ASK=<to>:<question> calls team__ask and
 // writes the result to its notes (ANSWER: ...); a message with an ask id is answered with
 // team__answer ("answer to #<id>"), unless DEAF. LONG works for 20 s (until cancelled).
+// RATE_LIMIT=<fraction> sends a usage_update with a context, a cost and Claude's rate limit meta before
+// it works; with LIMIT_REJECTED the limit's status is `rejected`.
 // These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
 // NOTE=<text, URI-encoded> calls handoff__note with it (several markers: several calls);
 // VERDICT=<arguments, URI-encoded JSON> calls review__verdict with them (several markers: several
@@ -231,6 +233,18 @@ const peer = createPeer((l) => process.stdout.write(l), {
       refuseResume ||= text.includes("REFUSE_RESUME");
       whoami = /WHOAMI=(\S+)/.exec(text)?.[1] ?? whoami;
       if (whoami) appendFileSync(whoami, `${JSON.stringify({ pid: process.pid, session: params.sessionId, cwd: process.cwd(), prompts, text })}\n`);
+      // RATE_LIMIT=<fraction> reports usage at once, as Claude Code does mid-turn: the context, the cost and
+      // the plan's limits (LIMIT_REJECTED: the limit refuses requests)
+      const share = /RATE_LIMIT=([\d.]+)/.exec(text)?.[1];
+      if (share) {
+        const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+        const status = text.includes("LIMIT_REJECTED") ? "rejected" : "allowed";
+        const windows = { five_hour: { utilization: Number(share), resetsAt, status }, seven_day: { utilization: 0.22, resetsAt: resetsAt + 400_000, status: "allowed" } };
+        peer.notify("session/update", {
+          sessionId: "s1",
+          update: { sessionUpdate: "usage_update", used: 500, size: 200000, cost: { amount: 0.01, currency: "USD" }, _meta: { "_claude/rateLimit": { status, rateLimitType: "five_hour", resetsAt, unifiedWindows: windows } } },
+        });
+      }
       const broken = /AGENT_ERROR=(\S+)/.exec(text)?.[1];
       if (broken && existsSync(broken)) throw new Error("the agent crashed");
       const file = /FILE=(\S+)/.exec(text)?.[1];

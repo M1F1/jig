@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stringify } from "yaml";
-import { HOLDOUT_REMINDER, SPLIT_FILTERS, renderBench } from "../lab/bench.ts";
+import { HOLDOUT_REMINDER, LIMIT_STOP, SPLIT_FILTERS, renderBench } from "../lab/bench.ts";
 import { mineSuite, refreshInterfaces } from "../lab/bench-mine.ts";
 import { calibrate, planBench, reportOf, resumeBench, startBench, validateSuite } from "../lab/bench-run.ts";
 import { JUDGE, JUDGE_PARAM_TYPES, renderCalibration } from "../flow/judge.ts";
@@ -27,11 +27,15 @@ import { TELEMETRY, fingerprint, runWorkflow } from "../flow/run.ts";
 import { stageChecks } from "../flow/session.ts";
 import { readEvents } from "@jig/contracts/telemetry.ts";
 import { serveAcp } from "./acp.ts";
-import { type Live, latestRun, parseInput, readLive, reduceState, sendCommand, statusLine } from "@jig/contracts/live.ts";
+import { type Live, followRun, latestRun, parseInput, readLive, readRun, reduceState, sendCommand, statusLine } from "@jig/contracts/live.ts";
+import { latestLimits } from "@jig/contracts/limit-readings.ts";
+import { renderLimits } from "@jig/contracts/limits.ts";
+import { sweepTraces } from "@jig/contracts/machine.ts";
+import { LEVELS, type Level, type Step, TRACE_MODES, addEvent, emptyTrace, isLevel, shows, stepsOf } from "@jig/contracts/trace.ts";
 import { JIG_HOME } from "@jig/contracts/util.ts";
 import { JIG_ROOT } from "../flow/root.ts";
 import { renderStats, statsMarkdown, statsOf } from "@jig/contracts/stats.ts";
-import { helpText, watch } from "./watch.ts";
+import { helpText, ofStage, renderTrace, styles, watch } from "./watch.ts";
 
 const HELP = `jig — software factory for CLI coding agents (ACP + MCP), tuned like an ML experiment
 
@@ -42,12 +46,14 @@ flow — workflows: compose them, check them, run them
   jig flow plan <factory.yaml> [--variant exp/name]             resolved config, gates per stage, fingerprint
   jig flow check <factory.yaml> [--project dir] [--static]      dry run on this machine, zero tokens
   jig flow run <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check] [--watch]
+            [--trace keep|live]                                 keep the agents' full trace after the run (default: only while it runs)
             under a policy: [--recommend] [--policy f] [--zone z] [--kind k] [--paths a,b] [--override-policy "reason"]
             --recommend: without --variant, the recommended setup runs
   jig flow plugins [--json]                                     available plugins: params, defaults, requirements
 
 watch and steer a run (the same commands in the terminal and in an editor):
-  jig flow watch [run | last]                                   live view; what you type goes to the agent
+  jig flow watch [run | last] [--detail status|steps|full|raw]  live view; what you type goes to the agent,
+                                                                /detail <level> changes how much it shows
   jig flow steer <run | last> "<message | /command>"            from another terminal or an agent
   jig flow acp <factory.yaml> [--variant exp/name]              jig as an ACP agent for Zed, JetBrains, ...
   commands: a plain message (mid-turn where the harness supports it), !message or /interrupt <message>,
@@ -71,6 +77,10 @@ compose the graph (every change is validated; the file is written only when the 
 trace — what happened and what became of it
   jig trace runs [--run id] [--last n]                          numbers per run and stage, from telemetry
   jig trace stats [run | last] [--json | --md]                  tokens, time, tools and files per agent (stage visit)
+  jig trace show <run | last> [--stage s] [--follow] [--detail status|steps|full|raw] [--json]
+                                                                a run's trace: its steps, and with the full trace its
+                                                                thoughts, tool inputs and outputs
+  jig trace limits [--json]                                     the latest subscription limits each harness reported
   jig trace outcomes [--project dir] [--target branch] [--horizon days] [--fix-window days] [--ci gh] [--policy f] [--json]
             what became of the changes of the project's own runs (not benchmarks), read from git: landed or abandoned,
             lines fixed and surviving, reverts, CI; lab recommend and lab report --by-zone refresh them
@@ -81,6 +91,8 @@ lab — evidence and recommendations
   jig lab bench <factory.yaml> <experiment> --suite <bench.yaml> [--repeats n] [--tasks a,b] [--seed n] [--max-runs n] [--plan]
             [--split dev|holdout|all]                           which tasks (default dev; holdout only on purpose)
   jig lab bench --resume <bench-id> [--max-runs n]              continue a benchmark
+            [--limit-stop 0.9]                                  new or resumed: stop before a run when a subscription
+                                                                limit is this full (1: never)
   jig lab bench --report <bench-id> [--json] [--objective f]    pass rates, delivery metrics, ranking by the objective
   jig lab bench --calibrate <bench-id> --labels <labels.yaml> [--slot verification.review] [--json]
                                                                 a judge check against a person's grades
@@ -188,6 +200,11 @@ const { values: o, positionals: pos } = parseArgs({
     "split-holdout": { type: "string" },
     interface: { type: "string" },
     "refresh-interface": { type: "string" },
+    detail: { type: "string" },
+    follow: { type: "boolean", default: false },
+    stage: { type: "string" },
+    trace: { type: "string" },
+    "limit-stop": { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
@@ -364,6 +381,15 @@ workflow:
     max_rounds: 3
 `;
 
+const traceFlag = () => (o.trace === undefined ? undefined : (TRACE_MODES.find((m) => m === o.trace) ?? fail(`bad --trace ${o.trace} (${TRACE_MODES.join(", ")})`)));
+const detailFlag = (): Level | undefined => (o.detail === undefined ? undefined : isLevel(o.detail) ? o.detail : fail(`bad --detail ${o.detail} (${LEVELS.join(", ")})`));
+
+/** Edge: a command that lists runs also deletes the kept traces that are too old (`trace_keep_days`). */
+function sweep() {
+  const said = sweepTraces(JIG_HOME);
+  if (said) console.error(`jig: ${said}`);
+}
+
 async function check(l: Loaded, live: boolean) {
   const f = await dryRun(l, project, { live });
   printFindings(f);
@@ -416,6 +442,7 @@ const days = (name: "horizon" | "fix-window") => {
 };
 
 function outcomesCommand() {
+  sweep();
   const path = policyPath(project, o.policy);
   const ci: CiMode | undefined = o.ci === undefined ? undefined : ((["gh", "none"] as const).find((m) => m === o.ci) ?? fail(`bad --ci ${o.ci} (gh, none)`));
   const [horizon, fixWindow] = [days("horizon"), days("fix-window")];
@@ -437,6 +464,7 @@ function outcomesCommand() {
 
 function recommendCommand() {
   if (o.factory !== undefined && o.factories !== undefined) fail("give --factory or --factories, not both");
+  sweep();
   const path = policyFile();
   const factories = o.factories === undefined ? (o.factory === undefined ? undefined : [o.factory]) : commaList(o.factories);
   const missing = factories?.find((f) => !existsSync(f));
@@ -492,6 +520,7 @@ function chosenSetup(given: string, context: PolicyContext | undefined): Loaded 
 
 async function run() {
   const given = factoryArg();
+  const trace = traceFlag();
   const context = policyOf(given);
   if (context && o.recommend) printAdvice(context.advice);
   const l = chosenSetup(given, context);
@@ -507,7 +536,7 @@ async function run() {
   const attach = o.watch
     ? (live: Live, run: string) => (watching = watch({ runDir: runDir(run), subscribe: live.subscribe, send: live.send, input: !!process.stdin.isTTY, color: !!process.stdout.isTTY }))
     : undefined;
-  const r = await runWorkflow({ l, project, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach, policy });
+  const r = await runWorkflow({ l, project, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach, policy, trace });
   await watching;
   console.log(`\n${r.status}  run=${r.run} topo=${r.topo} fp=${r.fp} ${(r.ms / 1000).toFixed(1)}s`);
   r.stages.filter((s) => s.branch).forEach((s) => console.log(`  ${s.visit > 1 ? `${s.id}.${s.visit}` : s.id}: branch ${s.branch}  worktree ${s.worktree}`));
@@ -515,6 +544,7 @@ async function run() {
 }
 
 async function experiment(path: string, name: string) {
+  const trace = traceFlag();
   const base = loadFactory(path);
   const e = base.cfg.experiments[name] ?? fail(`unknown experiment ${name}`);
   const variants = Object.keys(e.variants).flatMap((v) => Array.from({ length: e.repeats }, () => `${name}/${v}`));
@@ -532,7 +562,7 @@ async function experiment(path: string, name: string) {
   const runs = await variants.reduce<Promise<string[]>>(async (acc, v) => {
     const done = await acc;
     console.log(`\n${v}`);
-    const r = await runWorkflow({ l: loadFactory(path, v), project, task: taskText(), taskId: o["task-id"], policy: policies.get(v) });
+    const r = await runWorkflow({ l: loadFactory(path, v), project, task: taskText(), taskId: o["task-id"], policy: policies.get(v), trace });
     return [...done, r.run];
   }, Promise.resolve([]));
   console.log("");
@@ -571,6 +601,8 @@ async function bench() {
   if (pos[1] === "mine") return mine();
   const suite = () => o.suite ?? fail("missing --suite <bench.yaml>");
   const maxRuns = o["max-runs"] === undefined ? undefined : integer("max-runs", o["max-runs"], 1);
+  const share = o["limit-stop"] === undefined ? LIMIT_STOP : Number(o["limit-stop"] || Number.NaN);
+  const limitStop = share > 0 && share <= 1 ? share : fail(`bad --limit-stop ${o["limit-stop"]} (a share above 0, at most 1; 1 turns it off)`);
   const print = (id: string, objective?: string) => console.log(`\nbench ${id}\n${renderBench(reportOf(id, objective))}`);
   if (o.objective !== undefined && o.report === undefined) fail("--objective re-reads a benchmark: use it with --report <bench-id> (a suite file holds its own objective:)");
   if (o.split !== undefined && o.report !== undefined) fail("--split chooses the tasks of a new benchmark: a report covers those it ran");
@@ -593,14 +625,15 @@ async function bench() {
     if (b.holdout.length) console.log(HOLDOUT_REMINDER);
     return console.log(b.summary);
   }
-  const r = await (o.resume !== undefined ? resumeBench(o.resume, { maxRuns }) : startBench({ ...input(), maxRuns }));
+  const r = await (o.resume !== undefined ? resumeBench(o.resume, { maxRuns, limitStop }) : startBench({ ...input(), maxRuns, limitStop }));
   print(r.id);
-  // --max-runs is a planned stop; harness failures and a changed config are not
-  process.exit(r.stopped && r.stopped !== "max_runs" ? 1 : 0);
+  // --max-runs and a limit are planned stops; harness failures and a changed config are not
+  process.exit(r.stopped && r.stopped !== "max_runs" && r.stopped !== "limit" ? 1 : 0);
 }
 
 const runDir = (run: string) => join(JIG_HOME, "runs", run);
 const pickRun = (arg: string | undefined) => {
+  if (!arg || arg === "last") sweep();
   const run = !arg || arg === "last" ? latestRun(join(JIG_HOME, "runs")) : arg;
   if (!run || !existsSync(join(runDir(run), "live.ndjson"))) fail(run ? `run ${run} has no live log` : "no runs yet");
   return run!;
@@ -612,14 +645,58 @@ function steer(run: string, line: string) {
   const i = parseInput(line);
   if (i.c === "help") return console.log(helpText());
   if (i.c === "status") return console.log(statusLine(state));
-  if (i.c === "stats") return process.stdout.write(renderStats(statsOf(readLive(dir))));
+  if (i.c === "stats") return process.stdout.write(renderStats(statsOf(readLive(dir), Date.now())));
+  if (i.c === "detail") return fail("/detail changes what a viewer shows: type it in jig watch, or use jig trace show --detail");
   if (i.c === "error") fail(i.message);
   if (state.ended) fail(`run ${run} ended (${state.ended})`);
   sendCommand(dir, i as never);
   console.log(`✓ sent to ${run}${state.stage ? ` (${state.stage})` : ""}`);
 }
 
+/** Edge: `jig trace show`: a run's trace at a level, once or (with --follow) as it grows. */
+async function show(run: string) {
+  const dir = runDir(run);
+  const level = detailFlag();
+  const stage = o.stage;
+  const of = (e: Parameters<typeof ofStage>[0]) => stage === undefined || ofStage(e, stage);
+  const color = !!process.stdout.isTTY;
+  if (!o.json) {
+    if (o.follow) return void (await watch({ runDir: dir, input: false, color, level, stage }));
+    return void process.stdout.write(renderTrace(readRun(dir).filter(of), level ?? "steps", styles(color)));
+  }
+  // without --detail the JSON holds every step; the events a step was made of are shown at `raw`
+  const wanted = (step: Step) => shows(level ?? "raw", step);
+  const line = ({ events, ...step }: Step) => `${JSON.stringify(level === "raw" ? { ...step, events } : step)}\n`;
+  if (!o.follow) return void process.stdout.write(stepsOf(readRun(dir).filter(of)).filter(wanted).map(line).join(""));
+  // as it grows: a step is printed each time it changes, under the same `key`
+  let trace = emptyTrace();
+  await new Promise<void>((done) => {
+    let over = false;
+    let stop = () => {};
+    stop = followRun(dir, (e) => {
+      if (over || !of(e)) return;
+      const [next, i] = addEvent(trace, e);
+      trace = next;
+      if (wanted(next.steps[i])) process.stdout.write(line(next.steps[i]));
+      if (e.e !== "run.end") return;
+      over = true;
+      stop();
+      done();
+    });
+    if (over) stop();
+  });
+}
+
+function limits() {
+  sweep();
+  const readings = latestLimits(join(JIG_HOME, "runs"));
+  const now = Date.now();
+  if (o.json) return console.log(JSON.stringify(readings.map((r) => ({ ...r, age_ms: Math.max(0, now - r.ts) })), null, 2));
+  process.stdout.write(renderLimits(readings, now));
+}
+
 function report() {
+  sweep();
   const ev = readEvents(TELEMETRY);
   if (o["by-zone"]) {
     refreshStale(o.policy);
@@ -660,14 +737,18 @@ else if (cmd === "push") {
 else if (cmd === "plugins") plugins();
 else if (cmd === "watch") {
   const run = pickRun(pos[1]);
-  await watch({ runDir: runDir(run), send: (c) => sendCommand(runDir(run), c), input: !!process.stdin.isTTY, color: !!process.stdout.isTTY });
+  await watch({ runDir: runDir(run), send: (c) => sendCommand(runDir(run), c), input: !!process.stdin.isTTY, color: !!process.stdout.isTTY, level: detailFlag() });
   process.exit(0);
 } else if (cmd === "ui") await ui();
 else if (cmd === "stats") {
-  const s = statsOf(readLive(runDir(pickRun(pos[1]))));
+  const s = statsOf(readLive(runDir(pickRun(pos[1]))), Date.now());
   if (o.json) console.log(JSON.stringify(s, null, 2));
   else process.stdout.write(o.md ? statsMarkdown(s) : renderStats(s));
-} else if (cmd === "steer") steer(pickRun(pos[1]), pos.slice(2).join(" ") || fail("missing <message | /command>"));
+} else if (cmd === "show") {
+  await show(pickRun(pos[1] ?? fail("missing <run | last>")));
+  if (o.follow) process.exit(0);
+} else if (cmd === "limits") limits();
+else if (cmd === "steer") steer(pickRun(pos[1]), pos.slice(2).join(" ") || fail("missing <message | /command>"));
 else if (cmd === "acp") {
   const version = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;
   const file = resolve(factoryArg());

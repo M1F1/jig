@@ -5,8 +5,9 @@
 // Events carry content (agent text, tool calls, diffs, your messages). They stay on this machine,
 // in the run directory next to run.json, and never reach telemetry: telemetry only counts
 // interventions. Commands from other processes arrive through an append-only inbox file.
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type Level, type TraceMode, condense, goesToTrace, isCondensed, isLevel, mergeTrace } from "./trace-format.ts";
 
 /** A comment of a review's verdict. */
 export type ReviewComment = { file?: string; line?: number; text: string };
@@ -26,12 +27,12 @@ export type FileChange = { path: string; status: string; added: number; deleted:
  */
 export const LIVE_VERSION = 1;
 
-/** What happens in a run, as the adapters see it. `update` is an ACP session/update, as the harness sent it. */
+/** What happens in a run, as the adapters see it. `update` is an ACP session/update: as the harness sent it, or condensed (trace.ts). */
 export type LiveEvent = { ts?: number; v?: number } & (
   // base: the commit the run started from; bfp: its behaviour fingerprint (both absent in older logs)
   // origin: a run on a snapshot, the real path of the repo it came from. bench: the benchmark the run belongs to.
   // from `policy` on: a run under a company policy (docs/specs/recommend.md). `override` is a person's reason: local only
-  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string; origin?: string; bench?: string; base?: string; bfp?: string; policy?: string; zone?: string; kind?: string; recommended?: { factory: string; variant: string }; followed?: boolean; override?: string }
+  | { e: "run.start"; run: string; task: string; task_id?: string; variant: string; topo: string; stages: { id: string; harness: string }[]; project: string; origin?: string; bench?: string; base?: string; bfp?: string; policy?: string; zone?: string; kind?: string; recommended?: { factory: string; variant: string }; followed?: boolean; override?: string; trace?: TraceMode } // trace: whether the full trace stays after the run (absent in older logs, which hold full updates)
   | { e: "stage.start"; stage: string; visit: number; harness: string; tools?: string[]; model?: string; model_name?: string; billing?: string; session?: SessionStart } // session: agent stages only; billing: subscription or api; tools: what the jig MCP proxy exposes; model: the agent's model id, model_name its display name
   | { e: "turn"; stage: string; visit: number; round: number; ms: number; stop: string; tokens_in?: number; tokens_out?: number; tokens_total?: number; tokens_cached?: number; context_used?: number; context_size?: number; cost?: number; changes?: FileChange[] } // changes: the files this turn changed in the worktree
   // written by the jig MCP proxy (another process): every call the agent made through it
@@ -41,7 +42,8 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "swarm.start"; stage: string; visit: number; parallel: number; agents: { id: string; subtask: string; role: string; harness: string; model?: string; task: string; files?: string[] }[] }
   | { e: "swarm.end"; stage: string; visit: number; merged: string[]; conflicts: string[]; failed: string[]; branch: string }
   | { e: "upstream"; src: "proxy"; stage: string; visit: number; server: string; status: string; tools_exposed: number; tools_total: number; ms: number }
-  | { e: "agent"; stage: string; visit: number; update: any }
+  // n: the update's number in the run, the same in live.ndjson (condensed) and trace.ndjson (full)
+  | { e: "agent"; stage: string; visit: number; update: any; n?: number }
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
   | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; role?: string; status: string; findings: number; text?: string; metrics?: Record<string, number> }
   // one sample of a judge check: its scores (1..5) and reasons. The reasons are content: local only
@@ -80,7 +82,7 @@ export const COMMANDS: { name: string; hint?: string; description: string }[] = 
   { name: "help", description: "List the commands" },
 ];
 
-export type Input = Command | { c: "status" } | { c: "stats" } | { c: "help" } | { c: "error"; message: string };
+export type Input = Command | { c: "detail"; level: Level } | { c: "status" } | { c: "stats" } | { c: "help" } | { c: "error"; message: string };
 
 /** Pure: what a line typed by a person means. Plain text is a message for the agent. */
 export function parseInput(line: string): Input {
@@ -99,6 +101,8 @@ export function parseInput(line: string): Input {
     case "stats":
     case "help":
       return { c: name };
+    case "detail": // the viewer's own command (`jig watch`): never sent to the agent
+      return isLevel(arg) ? { c: "detail", level: arg } : { c: "error", message: "usage: /detail status|steps|full|raw" };
     case "approve":
       return arg ? { c: "approve", text: arg } : { c: "approve" };
     case "reject":
@@ -170,18 +174,29 @@ export type Live = {
 export const liveFile = (runDir: string) => join(runDir, "live.ndjson");
 export const inboxFile = (runDir: string) => join(runDir, "inbox.ndjson");
 
-/** Read the lines appended to a file since `offset`. */
-const readFrom = (file: string, offset: number): { lines: string[]; offset: number } => {
-  if (!existsSync(file)) return { lines: [], offset };
-  const size = statSync(file).size;
+/** The full agent updates of a run (docs/LIVE.md): there while it runs, and afterwards with `trace: keep`. */
+export const traceFile = (runDir: string) => join(runDir, "trace.ndjson");
+
+/** Read the lines appended to an open file since `offset`. */
+const readOpen = (fd: number, offset: number): { lines: string[]; offset: number } => {
+  const size = fstatSync(fd).size;
   if (size <= offset) return { lines: [], offset };
-  const fd = openSync(file, "r");
   const buf = Buffer.alloc(size - offset);
   readSync(fd, buf, 0, buf.length, offset);
-  closeSync(fd);
   const text = buf.toString("utf8");
   const end = text.lastIndexOf("\n") + 1; // only complete lines
   return { lines: text.slice(0, end).split("\n").filter(Boolean), offset: offset + Buffer.byteLength(text.slice(0, end)) };
+};
+
+/** Read the lines appended to a file since `offset`. */
+const readFrom = (file: string, offset: number): { lines: string[]; offset: number } => {
+  if (!existsSync(file)) return { lines: [], offset };
+  const fd = openSync(file, "r");
+  try {
+    return readOpen(fd, offset);
+  } finally {
+    closeSync(fd);
+  }
 };
 
 const parse = <T>(l: string): T[] => {
@@ -208,8 +223,13 @@ export function follow<T>(file: string, fn: (x: T) => void, opts: { from?: "star
   };
 }
 
-/** The bus of one run: events are appended to live.ndjson, commands are read from inbox.ndjson. */
-export function createLive(runDir: string): Live {
+/**
+ * The bus of one run: events are appended to live.ndjson, commands are read from inbox.ndjson. An
+ * agent update goes in full to trace.ndjson and condensed to live.ndjson; subscribers get it in full.
+ * The trace file is deleted when the bus closes, unless `keepTrace`.
+ */
+export function createLive(runDir: string, opts: { keepTrace?: boolean } = {}): Live {
+  let updates = 0;
   const subs = new Set<(e: LiveEvent) => void>();
   const handlers = new Set<(c: Command) => void>();
   writeFileSync(inboxFile(runDir), "", { flag: "a" });
@@ -219,8 +239,12 @@ export function createLive(runDir: string): Live {
   const stopForeign = follow<LiveEvent>(liveFile(runDir), (e) => "src" in e && subs.forEach((f) => f(e)), { from: "end", everyMs: 150, flushOnStop: true });
   return {
     emit: (e) => {
-      const ev = { v: LIVE_VERSION, ts: Date.now(), ...e } as LiveEvent;
-      appendFileSync(liveFile(runDir), `${JSON.stringify(ev)}\n`);
+      const stamped = { v: LIVE_VERSION, ts: Date.now(), ...e } as LiveEvent;
+      const traced = stamped.e === "agent" && goesToTrace(stamped) ? { ...stamped, n: ++updates } : undefined;
+      const ev: LiveEvent = traced ?? stamped;
+      // the full line first: a reader that sees the condensed one finds it
+      if (traced) appendFileSync(traceFile(runDir), `${JSON.stringify(ev)}\n`);
+      appendFileSync(liveFile(runDir), `${JSON.stringify(traced ? { ...traced, update: condense(traced.update) } : ev)}\n`);
       subs.forEach((f) => f(ev));
     },
     subscribe: (fn) => {
@@ -235,6 +259,7 @@ export function createLive(runDir: string): Live {
     close: () => {
       stop();
       stopForeign();
+      if (!opts.keepTrace) rmSync(traceFile(runDir), { force: true });
       subs.clear();
       handlers.clear();
     },
@@ -248,6 +273,47 @@ export const readLiveFile = (file: string): LiveEvent[] =>
   existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => parse<LiveEvent>(l)) : [];
 
 export const readLive = (runDir: string): LiveEvent[] => readLiveFile(liveFile(runDir));
+
+/** Edge: a run's events with the full agent updates, where its trace is there. */
+export const readRun = (runDir: string): LiveEvent[] => {
+  const live = readLive(runDir); // read first: the trace holds at least what these lines condense
+  return mergeTrace(live, readLiveFile(traceFile(runDir)));
+};
+
+/**
+ * Edge: follow a run's events, with the full agent updates where its trace is there. The trace file
+ * stays open once seen, so what was written before it was deleted can still be read.
+ */
+export function followRun(runDir: string, fn: (e: LiveEvent) => void, opts: { everyMs?: number } = {}) {
+  const full = new Map<number, LiveEvent>();
+  let fd: number | undefined;
+  let offset = 0;
+  const pull = () => {
+    if (fd === undefined) {
+      if (!existsSync(traceFile(runDir))) return;
+      fd = openSync(traceFile(runDir), "r");
+    }
+    const r = readOpen(fd, offset);
+    offset = r.offset;
+    r.lines.flatMap((l) => parse<LiveEvent>(l)).forEach((e) => e.e === "agent" && e.n !== undefined && full.set(e.n, e));
+  };
+  const stop = follow<LiveEvent>(
+    liveFile(runDir),
+    (e) => {
+      if (e.e !== "agent" || e.n === undefined || !isCondensed(e)) return fn(e);
+      if (!full.has(e.n)) pull();
+      const whole = full.get(e.n);
+      full.delete(e.n);
+      fn(whole ?? e);
+    },
+    opts,
+  );
+  return () => {
+    stop();
+    if (fd !== undefined) closeSync(fd);
+    fd = undefined;
+  };
+}
 
 /** The most recently started run that has a live log (for `jig watch` / `jig steer last`). */
 export function latestRun(runsDir: string): string | undefined {

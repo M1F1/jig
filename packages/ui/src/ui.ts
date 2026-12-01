@@ -3,8 +3,10 @@
 // to each run (factory.json, graph.json, env.json).
 // Everything stays on 127.0.0.1: the live log holds content (agent text, diffs, your messages).
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { type Command, type LiveEvent, follow, liveFile, parseInput, readLive, sendCommand } from "@jig/contracts/live.ts";
+import { dirname, join } from "node:path";
+import { latestLimits } from "@jig/contracts/limit-readings.ts";
+import { type Command, type LiveEvent, followRun, liveFile, parseInput, readLive, readRun, sendCommand } from "@jig/contracts/live.ts";
+import { sweepTraces } from "@jig/contracts/machine.ts";
 import type { FactoryJson, GraphJson } from "@jig/contracts/run-files.ts";
 import { statsOf } from "@jig/contracts/stats.ts";
 import { type RunSummary, runSummary } from "@jig/contracts/summary.ts";
@@ -46,13 +48,24 @@ export const sameOrigin = (host: string | null, origin: string | null, port: num
   return !!host && own.includes(host) && (origin === null || own.some((h) => origin === `http://${h}`));
 };
 
+/** The pure contracts the page runs too, so that it reads a run as the terminal does. */
+export const SHARED = ["stats.ts", "trace.ts", "trace-format.ts", "limits.ts"];
+const transpiler = new Bun.Transpiler({ loader: "ts" });
+/** Edge: a shared contract as the browser runs it: its types stripped, its relative imports as they are. */
+const browserModule = (name: string) => transpiler.transformSync(readFileSync(Bun.resolveSync(`@jig/contracts/${name}`, import.meta.dir), "utf8"));
+
 export type UiOptions = { runsDir: string; uiDir: string; port?: number };
 
 /** Edge: start the server. `port: 0` picks a free port (tests). */
 export function startUi(o: UiOptions) {
   const dirOf = (id: string) => join(o.runsDir, id);
   const ids = () => (existsSync(o.runsDir) ? readdirSync(o.runsDir).filter((r) => RUN_ID.test(r) && existsSync(liveFile(dirOf(r)))) : []);
-  const summary = (id: string): RunSummary => runSummary(id, readLive(dirOf(id)), factoryOf(dirOf(id)));
+  const summary = (id: string): RunSummary => runSummary(id, readLive(dirOf(id)), factoryOf(dirOf(id)), Date.now());
+  // listing runs also deletes the kept traces that are too old (the jig home holds the runs)
+  const sweep = () => {
+    const said = sweepTraces(dirname(o.runsDir));
+    if (said) console.log(`jig ui: ${said}`);
+  };
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -65,6 +78,12 @@ export function startUi(o: UiOptions) {
       const post = req.method === "POST";
       if (post && (req.headers.get("x-jig-ui") !== "1" || req.headers.get("origin") === null || !sameOrigin(req.headers.get("host"), req.headers.get("origin"), port))) return fail(403, "cross-origin request refused");
       if (req.method !== "GET" && !post) return fail(405, "method not allowed");
+
+      if (url.pathname === "/api/limits") {
+        if (post) return fail(405, "method not allowed");
+        const now = Date.now();
+        return json(latestLimits(o.runsDir).map((r) => ({ ...r, age_ms: Math.max(0, now - r.ts) })));
+      }
 
       if (url.pathname === "/api/compare") {
         if (post) return fail(405, "method not allowed");
@@ -79,7 +98,10 @@ export function startUi(o: UiOptions) {
       if (m) {
         const [, id, part] = m;
         if (post !== (part === "inbox")) return fail(405, "method not allowed");
-        if (!id) return json(ids().map(summary).sort((a, b) => Number(b.live) - Number(a.live) || (b.start ?? 0) - (a.start ?? 0)));
+        if (!id) {
+          sweep();
+          return json(ids().map(summary).sort((a, b) => Number(b.live) - Number(a.live) || (b.start ?? 0) - (a.start ?? 0)));
+        }
         if (!RUN_ID.test(id)) return fail(400, "bad run id");
         const dir = dirOf(id);
         if (!existsSync(liveFile(dir))) return fail(404, "no such run");
@@ -88,17 +110,22 @@ export function startUi(o: UiOptions) {
           const factory = factoryOf(dir);
           const graph = graphOf(dir);
           return json({
-            summary: runSummary(id, events, factory), stats: statsOf(events), factory, env: readJson(join(dir, "env.json")), timeline: timelineOf(events),
+            summary: runSummary(id, events, factory, Date.now()), stats: statsOf(events, Date.now()), factory, env: readJson(join(dir, "env.json")), timeline: timelineOf(events),
             ...(graph ? { graph: graphLayout(graph, swarmAgents(events)) } : { graph_missing: NO_GRAPH }),
           });
         }
         if (part === "events") {
           const after = Math.max(0, Number(url.searchParams.get("after") ?? 0) || 0);
-          const events = readLive(dir);
+          const events = readRun(dir); // with the full updates, where the trace is there
           return json({ events: events.slice(after), next: events.length });
         }
         if (part === "stream") return stream(dir, Math.max(0, Number(url.searchParams.get("after") ?? 0) || 0), req.signal);
         return inbox(dir, id, await req.text());
+      }
+
+      const shared = /^\/contracts\/([a-z-]+\.ts)$/.exec(url.pathname)?.[1];
+      if (shared !== undefined) {
+        return SHARED.includes(shared) ? new Response(browserModule(shared), { headers: { ...SECURITY, "content-type": TYPES[".js"] } }) : fail(404, "not found");
       }
 
       const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
@@ -111,7 +138,7 @@ export function startUi(o: UiOptions) {
   return { url: `http://127.0.0.1:${server.port}`, port: server.port as number, stop: () => server.stop(true) };
 }
 
-/** Edge: the run's live log as server-sent events, by tailing the file. It ends after `run.end`. */
+/** Edge: the run's events as server-sent events, by tailing its files. It ends after `run.end`. */
 function stream(dir: string, after: number, signal: AbortSignal) {
   const enc = new TextEncoder();
   let stop = () => {};
@@ -127,11 +154,12 @@ function stream(dir: string, after: number, signal: AbortSignal) {
           c.close();
         } catch {}
       };
-      stop = follow<LiveEvent>(liveFile(dir), (e) => {
+      stop = followRun(dir, (e) => {
         if (done || n++ < after) return;
         c.enqueue(enc.encode(`id: ${n}\ndata: ${JSON.stringify(e)}\n\n`));
         if (e.e === "run.end") finish();
       }, { everyMs: 100 });
+      if (done) stop(); // a run that had ended was sent at once
       signal.addEventListener("abort", finish);
     },
     cancel: () => stop(),
@@ -152,7 +180,7 @@ function inbox(dir: string, id: string, raw: string) {
   if (events.some((e) => e.e === "run.end")) return fail(409, `run ${id} has ended`);
   const i = parseInput(text);
   if (i.c === "error") return fail(400, i.message);
-  if (i.c === "help" || i.c === "status" || i.c === "stats") return fail(400, `/${i.c} is answered by the page itself`);
+  if (i.c === "help" || i.c === "status" || i.c === "stats" || i.c === "detail") return fail(400, `/${i.c} is answered by the page itself`);
   sendCommand(dir, i as Command);
   return json({ ok: true, command: i }, 202);
 }

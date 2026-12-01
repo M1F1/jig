@@ -10,7 +10,8 @@ Each run has its own directory, `$JIG_HOME/runs/<run>/` (`JIG_HOME` defaults to 
 
 | file | direction | what |
 |---|---|---|
-| `live.ndjson` | jig → you | events, one JSON object per line, append-only |
+| `live.ndjson` | jig → you | events, one JSON object per line, append-only; agent updates are condensed |
+| `trace.ndjson` | jig → you | the full agent updates ([The full trace](#the-full-trace-tracendjson)); there while the run is live, kept afterwards only with `trace: keep` |
 | `inbox.ndjson` | you → jig | commands, one JSON object per line, append-only |
 | `run.json` | jig → you | written at the end: stages, statuses, branches, worktrees |
 | `factory.json`, `graph.json`, `env.json` | jig → you | written at the start: the config, its graph and the environment ([CONTRACTS.md](CONTRACTS.md)) |
@@ -39,6 +40,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
 - Additive v1 change: the events `verdict` and `handoff`, `stage.start` gained the optional `session`, and there is a new stage status, `fail_review`. Readers must ignore the events and the field if they do not know them.
 - Additive v1 change: `run.start` gained the optional `policy`, `zone`, `kind`, `recommended`, `followed` and `override`, for a run in a project with a company policy. Readers must ignore them if they do not know them.
 - Additive v1 change: the event `lessons`, `run.start` gained the optional `origin` and `bench`, and `turn` gained the optional `changes`. Readers must ignore the event and the fields if they do not know them.
+- v1, with `trace.ndjson`: `run.start` gained the optional `trace` and `agent` the optional `n`, and the `update` of an `agent` line in `live.ndjson` is now condensed (except `usage_update`). The version stays: every reader of jig's own reads both forms. A reader that needs message text, tool inputs or outputs reads `trace.ndjson` too. Older logs hold full updates and no `trace` or `n`.
 
 ## Events
 
@@ -52,10 +54,10 @@ Common fields:
 
 | `e` | fields | when |
 |---|---|---|
-| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project`, `origin?` (a run on a snapshot: the real path of the repo it came from), `bench?` (the benchmark the run belongs to), `policy?` (the hash of the project's policy), `zone?`, `kind?`, `recommended?` (`{factory, variant}`), `followed?` (the run's fingerprint is the recommended setup's; absent without a recommendation), `override?` (a person's reason for overriding an enforced requirement; content: local only) | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
+| `run.start` | `run`, `task`, `task_id?`, `variant`, `topo`, `stages: [{id, harness}]`, `project`, `origin?` (a run on a snapshot: the real path of the repo it came from), `bench?` (the benchmark the run belongs to), `policy?` (the hash of the project's policy), `zone?`, `kind?`, `recommended?` (`{factory, variant}`), `followed?` (the run's fingerprint is the recommended setup's; absent without a recommendation), `override?` (a person's reason for overriding an enforced requirement; content: local only), `trace?` (`keep` or `live`: whether `trace.ndjson` stays after the run) | first line. `task_id` is the id telemetry uses for the task (given with `--task-id`, or derived from the text) |
 | `stage.start` | `stage`, `visit`, `harness`, `tools?` (the jig MCP tools exposed), `model?` (the id the agent runs on, read from the harness's `model` option after the stage options are applied), `model_name?` (its display name, free text), `billing?` (`subscription` or `api`), `session?` (agent stages: `fresh`, `resumed`, or `fresh_fallback` when the stage should have resumed its session and could not) | a stage starts. `harness` is `human`, `identity` or `swarm` for those stages. A resumed visit's line is written once its session has taken the prompt |
 | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
-| `agent` | `stage`, `visit`, `update` | an ACP `session/update` from the harness, unchanged (text, thoughts, tool calls, plan, usage) |
+| `agent` | `stage`, `visit`, `update`, `n?` (the update's number in the run) | an ACP `session/update` from the harness: condensed in `live.ndjson`, unchanged in `trace.ndjson`. A `usage_update` is unchanged in `live.ndjson`, has no `n` and is not in the trace |
 | `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it), `changes?: [{path, status, added, deleted}]` (what the turn changed in the worktree) | an agent turn ended |
 | `tool` | `src: "proxy"`, `stage`, `visit`, `server`, `tool`, `status`, `ms`, `bytes`, `findings?`, `calls`, `budget?`, `args?`, `summary?` | the agent called a tool through jig's MCP proxy. `server: "check"` means a check exposed as a tool |
 | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
@@ -85,9 +87,31 @@ Stage statuses:
 - `fail_merge`
 - `fail_review`
 - `stopped`
-- harness failures: `timeout`, `agent_error`, `refusal`
+- harness failures: `timeout`, `agent_error`, `refusal`, `harness_quota` (the plan's limit: the harness's reply or error says so, or its latest limit status was `rejected` when the visit failed)
 
-`jig stats --json` gives the same events reduced to stats per stage visit: tokens, time, tools and files (`packages/contracts/stats.ts`).
+`jig stats --json` gives the same events reduced to stats per stage visit: tokens, time, tools and files (`packages/contracts/stats.ts`). While a visit runs, `elapsed` is the time since its `stage.start`, and `context` and `cost` come from its latest `usage_update` (`used`, `size`, and `cost` when its currency is USD). Tokens are what ended turns reported.
+
+## The full trace: `trace.ndjson`
+
+One line per agent update, except `usage_update`: the same `e`, `v`, `ts`, `stage`, `visit` and `n` as its line in `live.ndjson`, with the `update` as the harness sent it. jig writes the trace line first, so a reader that sees a condensed line finds its full form. With `trace: live` (the default) the file is deleted when the run ends; a run whose process was killed leaves it behind until `trace_keep_days` removes it.
+
+A condensed `update` in `live.ndjson` has:
+
+| field | what |
+|---|---|
+| `sessionUpdate`, `toolCallId`, `messageId`, `title`, `kind`, `status` | as the harness sent them, when it did |
+| `omitted` | the length of every other field, by name; `text` is the length of a message or thought chunk's text. Its presence marks a condensed update |
+| `jig` | tool calls only: `input` (the `command`, `cmd`, `path`, `file_path` and `filePath` of `rawInput`) and `paths` (those of `locations` and `content`). Metrics read them after the run |
+
+`mergeTrace`, `readRun` and `followRun` in `packages/contracts` give a reader the full events where the trace is there.
+
+## Steps
+
+`packages/contracts/trace.ts` reduces events to the steps `jig watch`, `jig trace show` and the UI draw: one per tool call (all its updates merged by `toolCallId`), per message or thought (chunks joined by `messageId`), per plan, per change of the harness's limits, and per event of jig's own. It also says what each detail level (`status`, `steps`, `full`, `raw`) shows.
+
+## Subscription limits
+
+A harness may report its plan's limits in a `usage_update`: Claude Code does, in `_meta["_claude/rateLimit"]`. `packages/contracts/limits.ts` reads it as `{status, windows: [{name, utilization, resets_at}]}` (`resets_at` in ms since the epoch). The latest reading per harness is the one with the latest `ts` across the live logs under `$JIG_HOME/runs`; a stage's harness is the one in its `stage.start`.
 
 ## Commands
 
@@ -106,4 +130,5 @@ A line a person types becomes a command through `parseInput` in `packages/contra
 - plain text is `steer`;
 - `!text` is `interrupt`, and `!` alone is `pause`;
 - `/approve`, `/reject`, `/pause`, `/interrupt` and `/stop` map to those commands;
-- `/status`, `/stats` and `/help` are answered by the adapter itself.
+- `/status`, `/stats` and `/help` are answered by the adapter itself;
+- `/detail <level>` changes how much a viewer shows. It is never written to the inbox.

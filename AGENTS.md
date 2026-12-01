@@ -60,12 +60,13 @@ domain      config · graph · permissions · swarm · team · plugins · harnes
             runner · metrics · numbers · judge · review · fingerprint ·
             run-policy · root · lessons · task-text · outcome · bench · mine ·
             objective · policy · names · ui-data
-contracts   live · stats · summary · telemetry · run-files · bench-state ·      formats and small helpers
+contracts   live · stats · summary · trace · trace-format · limits ·            formats and small helpers
+            limit-readings · machine · telemetry · run-files · bench-state ·
             rpc · util
 ```
 
 A layer imports only from the layers below it (type-only imports are allowed). `jig watch` reads only
-the live contract (`docs/LIVE.md`) and the stats reducer; `packages/ui` imports nothing outside
+the live contract (`docs/LIVE.md`) and its pure readers (stats, trace, limits); `packages/ui` imports nothing outside
 itself and `@jig/contracts`, like any other UI would. A new file is added to its layer in
 `.dependency-cruiser.cjs`.
 

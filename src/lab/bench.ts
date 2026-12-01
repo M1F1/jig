@@ -7,7 +7,10 @@ import { z } from "zod";
 import { type Delivery, type RunRecord, TASK_KINDS, type TaskKind, type Trajectory, delivery } from "../flow/metrics.ts";
 import { type Interval, mean, median, optional, overlap, total, wilson } from "../flow/numbers.ts";
 import { DEFAULT_LENS, type Lens, Objective, type ObjectiveReport, type Scored, missingMetrics, objectiveReport } from "./objective.ts";
+import { type Factory, HUMAN, IDENTITY, parseHarness } from "../flow/config.ts";
+import { JUDGE } from "../flow/judge.ts";
 import type { TelemetryEvent } from "@jig/contracts/telemetry.ts";
+import { type LimitWindow, type Reading, clock } from "@jig/contracts/limits.ts";
 import { canonical, git, sha, short } from "@jig/contracts/util.ts";
 
 export { type Interval, median, wilson };
@@ -251,6 +254,38 @@ export function shouldStop(ran: CellStatus[], maxRuns?: number): Stop | undefine
   if (last.length === FAILURES_IN_A_ROW && last.every((s) => s === "harness_failure")) return "harness_failures";
   return maxRuns !== undefined && ran.length >= maxRuns ? "max_runs" : undefined;
 }
+
+/** The share of a subscription limit at which a benchmark stops before its next run (`--limit-stop`). */
+export const LIMIT_STOP = 0.9;
+
+/** Pure: the harnesses whose agents a run of this config may use: its stages', swarm roles' and judges'. */
+export function harnessesOf(cfg: Factory): string[] {
+  const stages = Object.values(cfg.workflow);
+  const agents = stages.flatMap((st) => (st.swarm ? Object.values(st.swarm.roles).map((r) => r.harness ?? st.harness) : [st.harness]));
+  const gated = new Set(stages.flatMap((st) => [...st.gate, ...Object.values(st.swarm?.roles ?? {}).flatMap((r) => r.gate)]));
+  const judges = [...gated].flatMap((path) => {
+    const [group, name] = path.split(".");
+    const ref = cfg.slots[group]?.[name];
+    return ref?.plugin === JUDGE && typeof ref.params?.harness === "string" ? [ref.params.harness] : [];
+  });
+  return [...new Set([...agents, ...judges].map((h) => parseHarness(h).id))].filter((h) => h !== HUMAN && h !== IDENTITY);
+}
+
+/**
+ * Pure: why a benchmark stops before a run that uses `harnesses`: the fullest limit window at or
+ * above `fraction` whose reset is still ahead. A fraction of 1 or more turns the rule off.
+ */
+export function limitStop(readings: Reading[], harnesses: string[], fraction: number, now: number): (LimitWindow & { harness: string }) | undefined {
+  if (fraction >= 1) return undefined;
+  return readings
+    .filter((r) => harnesses.includes(r.harness))
+    .flatMap((r) => r.windows.map((w) => ({ ...w, harness: r.harness })))
+    .filter((w) => w.utilization >= fraction && w.resets_at !== undefined && w.resets_at > now)
+    .sort((a, b) => b.utilization - a.utilization)[0];
+}
+
+export const limitMessage = (w: LimitWindow & { harness: string }, id: string, now: number) =>
+  `stopped: ${w.name} limit at ${percent(w.utilization)} for ${w.harness}${w.resets_at === undefined ? "" : ` (resets ${clock(w.resets_at, now)})`}. Resume: jig bench --resume ${id}`;
 
 /** Pure: why a benchmark cannot resume: its numbers would mix two configs. */
 export const resumeProblems = (s: BenchState, suiteHashNow: string, fpNow: Record<string, string>) => [
