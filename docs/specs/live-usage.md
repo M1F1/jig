@@ -28,6 +28,11 @@ Tokens stay what the turns report. While a visit runs and no turn has ended, the
 
 `jig stats`, `jig watch` (its status line, refreshed at least once a second while running) and the UI's run page show the elapsed time, the context as `281k/1M`, and the cost when known.
 
+**The UI's run page while a run is live** (found watching this spec's own predecessor run; today it looks frozen):
+- **Tool calls show what they do.** Claude Code first sends a `tool_call` with a generic title (`Terminal`, `Preparing file…`), and the real one (the command, `Write biome.json`) arrives in a later `tool_call_update` with the same `toolCallId`. The transcript line of the call is updated in place with the later title. Its end shows too: done, or failed, with the time it took. `jig watch` does the same.
+- **The stats panel follows agent events too,** throttled (at most every 2 s). Elapsed time ticks every second without new events.
+- **The transcript follows its end** while the person has not scrolled up. A "new activity" marker appears when they have.
+
 ## 2. Subscription limits
 
 - **A pure reader per harness adapter:** `limitsOf(update)` returns `{status, windows: [{name, utilization, resets_at}]}`, or nothing.
