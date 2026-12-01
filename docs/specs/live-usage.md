@@ -33,6 +33,20 @@ Tokens stay what the turns report. While a visit runs and no turn has ended, the
 - **The stats panel follows agent events too,** throttled (at most every 2 s). Elapsed time ticks every second without new events.
 - **The transcript follows its end** while the person has not scrolled up. A "new activity" marker appears when they have.
 
+## 1b. The full trace of an agent
+
+The live log already holds every step of an agent:
+- its thoughts and messages;
+- each tool call's input (`rawInput`: the command, the file and its new text or edit, the search);
+- each call's output (`rawOutput`, `content`) and status;
+- jig's permission decisions, gates and steering.
+
+Viewers today show a condensed line per call. A person must be able to see all of it, live and afterwards:
+- **UI:** each tool call in the transcript expands to its input and its output. An edit shows as a diff; output is cut at 200 lines with "show all". Thoughts expand to their full text. A filter toggles thoughts, tool calls, messages and jig events. A call is drawn from all its updates merged by `toolCallId`, so it is complete even when its input came only in the first update.
+- **CLI:** `jig trace show <run | last> [--stage s] [--follow] [--full] [--json]` prints the same trace in time order, one block per step. Without `--full`, each output is cut to 20 lines; with `--json`, the merged steps are printed as JSON lines. `jig watch --full` follows a live run the same way.
+- **A pure function** builds the steps from the live events (merging updates by `toolCallId`, joining message and thought chunks by `messageId`). It lives in the contracts package, so the CLI and the UI use the same one.
+- Nothing new leaves the machine: this reads the local live log only.
+
 ## 2. Subscription limits
 
 - **A pure reader per harness adapter:** `limitsOf(update)` returns `{status, windows: [{name, utilization, resets_at}]}`, or nothing.
