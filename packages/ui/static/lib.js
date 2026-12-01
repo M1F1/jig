@@ -38,7 +38,7 @@ export const filterRuns = (runs, f) =>
       (!f.topo || r.topo === f.topo) &&
       (!f.variant || r.variant === f.variant) &&
       (!f.status || r.status === f.status) &&
-      (!f.model || r.stages.some((s) => s.model === f.model)) &&
+      (!f.model || r.stages.some((s) => s.model === f.model || s.reported?.includes(f.model))) &&
       (!f.task || `${r.task_id} ${r.task}`.toLowerCase().includes(f.task.toLowerCase())),
   );
 
@@ -86,7 +86,7 @@ export function feedLine(e) {
     case "judge":
       return {
         kind: "gate", stage,
-        text: `⚖ judge ${e.slot} #${e.sample}: ${Object.entries(e.scores).map(([name, s]) => `${name} ${s}`).join(" · ")}`,
+        text: `⚖ judge ${e.slot} #${e.sample}${e.model ? ` (${e.model}${e.model_configured ? ", configured" : ""})` : ""}: ${Object.entries(e.scores).map(([name, s]) => `${name} ${s}`).join(" · ")}`,
         detail: Object.entries(e.reasons ?? {}).map(([name, why]) => `${name}: ${first(why, 300)}`).join("\n") || undefined,
       };
     case "verdict": {

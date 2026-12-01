@@ -2,6 +2,7 @@
 // scores it may give, their aggregation into metrics, and the calibration against a person's grades.
 // All of this is pure; the session that asks the judge is in judge-run.ts.
 import { z } from "zod";
+import type { ReportedModel } from "@jig/contracts/models.ts";
 import { mean, total } from "./numbers.ts";
 
 export const JUDGE = "judge";
@@ -155,7 +156,14 @@ export function judgeAllows(toolCall: { kind?: string } | undefined): boolean {
 
 // ---------- aggregation ----------
 
-export type JudgeUsage = { turned: boolean; tokens?: number; cost?: number };
+/** model: as the judge reported it, else the one it was configured with (`configured`). */
+export type JudgeUsage = { turned: boolean; tokens?: number; cost?: number; model?: { id: string; configured?: true } };
+/** Pure: the model of a judge sample: the one the harness reported most, else the configured one (marked). */
+export const judgeModel = (reported: ReportedModel[], configured?: string): JudgeUsage["model"] => {
+  const top = reported.reduce<ReportedModel | undefined>((best, m) => (best && best.updates >= m.updates ? best : m), undefined);
+  return top ? { id: top.id } : configured && /^[A-Za-z0-9_.:@+\-[\]]{1,96}$/.test(configured) ? { id: configured, configured: true } : undefined;
+};
+
 /** What one judge session gave: scores, or why it gave none. */
 export type SampleResult = JudgeUsage & ({ sample: Sample; error?: undefined } | { sample?: undefined; error: string });
 

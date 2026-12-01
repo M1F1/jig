@@ -47,7 +47,7 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
   | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; role?: string; status: string; findings: number; text?: string; metrics?: Record<string, number> }
   // one sample of a judge check: its scores (1..5) and reasons. The reasons are content: local only
-  | { e: "judge"; stage: string; visit: number; slot: string; sample: number; scores: Record<string, number>; reasons: Record<string, string> }
+  | { e: "judge"; stage: string; visit: number; slot: string; sample: number; scores: Record<string, number>; reasons: Record<string, string>; model?: string; model_configured?: boolean }
   // a review stage's verdict, and the note a stage leaves the next one. The texts are content: local only
   | { e: "verdict"; stage: string; visit: number; approve: boolean; summary?: string; comments: ReviewComment[] }
   | { e: "handoff"; stage: string; visit: number; text: string }
@@ -57,9 +57,9 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
   | { e: "answer"; stage: string; approve: boolean; text?: string }
-  | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string; changes?: FileChange[] }
+  | { e: "stage.end"; stage: string; visit: number; status: string; next: string; rounds: number; tokens: number; ms: number; files: number; added: number; deleted: number; branch: string; changes?: FileChange[]; models?: string[] } // models: the ids the harness reported for this visit
   // changes: the run's final diff (its start commit → its last commit), a rename as a delete and an add
-  | { e: "run.end"; run: string; status: string; ms: number; tokens: number; branch?: string; changes?: FileChange[] }
+  | { e: "run.end"; run: string; status: string; ms: number; tokens: number; branch?: string; changes?: FileChange[]; models?: string[] } // models: the distinct ids of the run's agents and judges
 );
 
 export type Command =

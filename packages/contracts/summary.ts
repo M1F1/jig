@@ -3,12 +3,14 @@
 import { createHash } from "node:crypto";
 import type { LiveEvent } from "./live.ts";
 import type { FactoryJson } from "./run-files.ts";
+import { modelsOf, runModels, type RunModel } from "./models.ts";
 import { artifacts, sessionEnds, statsOf, tokensPending, totals } from "./stats.ts";
 
-export type StageSummary = { key: string; stage: string; visit: number; harness: string; model?: string; billing?: string; status: string };
+export type StageSummary = { key: string; stage: string; visit: number; harness: string; model?: string; reported?: string[]; billing?: string; status: string }; // model: configured; reported: the ids the harness reported
 export type RunSummary = {
   id: string; start?: number; status: string; live: boolean; task: string; task_id: string; factory: string; topo: string; fp: string; variant: string;
   stages: StageSummary[];
+  models: RunModel[]; // the run's models: reported ids of its agents and judges; a configured one only where nothing was reported
   tokens: { in: number; out: number; cached: number; total: number };
   cost?: number; // undefined when no stage reported one (never 0 for unknown)
   ms: number; rounds: number; files: number; added: number; deleted: number; // ms of a live run: the time so far, when the caller says what time it is
@@ -50,8 +52,9 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
     variant: begin?.variant ?? factory?.variant ?? "-",
     stages: stats.stages.map((x) => ({
       key: x.key, stage: x.stage, visit: x.visit, harness: x.harness, status: x.status,
-      ...(x.model ? { model: x.model } : {}), ...(billing.get(x.key) ? { billing: billing.get(x.key) } : {}),
+      ...(x.model ? { model: x.model } : {}), ...(x.reported.length ? { reported: x.reported.map((m) => m.id) } : {}), ...(billing.get(x.key) ? { billing: billing.get(x.key) } : {}),
     })),
+    models: runModels(modelsOf(events)),
     tokens: t.tokens,
     cost: stats.stages.some((x) => x.cost !== undefined) ? sessionEnds(stats.stages).reduce((a, x) => a + (x.cost ?? 0), 0) : undefined,
     ms: stats.ms ?? stats.elapsed ?? t.ms,

@@ -14,6 +14,7 @@
 // team__answer ("answer to #<id>"), unless DEAF. LONG works for 20 s (until cancelled).
 // RATE_LIMIT=<fraction> sends a usage_update with a context, a cost and Claude's rate limit meta before
 // it works; with LIMIT_REJECTED the limit's status is `rejected`.
+// MODEL_REPORT=<id> sends a usage_update naming that model (`_meta["_claude/model"]`); MODEL_REPORT_THEN=<id> a second one.
 // These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
 // NOTE=<text, URI-encoded> calls handoff__note with it (several markers: several calls);
 // VERDICT=<arguments, URI-encoded JSON> calls review__verdict with them (several markers: several
@@ -26,7 +27,7 @@
 // As a judge (jig's judge prompt), only the rubric is read: JUDGE_SCORES=<name>:<n>,... calls
 // judge__score with them (without it the judge never calls); JUDGE_BAD_FIRST makes two invalid calls
 // before, JUDGE_NEVER_VALID four; JUDGE_EDIT tries to edit; JUDGE_HANG works for 20 s (until
-// cancelled); JUDGE_SEEN=<path> records what the judge got.
+// cancelled); JUDGE_SEEN=<path> records what the judge got; JUDGE_MODEL=<id> names the judge's model.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPeer, lineReader, spawnRpc } from "@jig/contracts/rpc.ts";
@@ -225,7 +226,9 @@ const peer = createPeer((l) => process.stdout.write(l), {
       // a judge session: only the rubric's markers count (the task and the diff carry the other agent's)
       if (text.startsWith("You are grading a change")) {
         await judge(text);
-        peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 2, cost: { amount: 0.5, currency: "USD" } } });
+        // JUDGE_MODEL=<id> in the rubric: the judge names the model it ran on
+        const reports = /JUDGE_MODEL=(\S+)/.exec(text.slice(0, text.indexOf("\n## Task\n")))?.[1];
+        peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 2, cost: { amount: 0.5, currency: "USD" }, ...(reports ? { _meta: { "_claude/model": reports } } : {}) } });
         return { stopReason: cancelled ? "cancelled" : "end_turn", usage: { inputTokens: 600, outputTokens: 100, totalTokens: 700 } };
       }
       prompts++;
@@ -244,6 +247,11 @@ const peer = createPeer((l) => process.stdout.write(l), {
           sessionId: "s1",
           update: { sessionUpdate: "usage_update", used: 500, size: 200000, cost: { amount: 0.01, currency: "USD" }, _meta: { "_claude/rateLimit": { status, rateLimitType: "five_hour", resetsAt, unifiedWindows: windows } } },
         });
+      }
+      // MODEL_REPORT=<id> names the model it runs on in a usage_update, as Claude Code does (`_claude/model`);
+      // with a second MODEL_REPORT_THEN=<id> it switches to that one for a second update
+      for (const id of [/MODEL_REPORT=(\S+)/.exec(text)?.[1], /MODEL_REPORT_THEN=(\S+)/.exec(text)?.[1]]) {
+        if (id) peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 400, size: 200000, _meta: { "_claude/model": id } } });
       }
       const broken = /AGENT_ERROR=(\S+)/.exec(text)?.[1];
       if (broken && existsSync(broken)) throw new Error("the agent crashed");

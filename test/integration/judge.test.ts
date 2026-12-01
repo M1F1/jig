@@ -54,6 +54,15 @@ async function run(f: ReturnType<typeof fixture>, task = "write the notes") {
 }
 
 describe("a judge slot in a run", () => {
+  test("a judge sample names the model it reported, else its configured one; run.end lists it", async () => {
+    const named = await run(fixture("JUDGE_MODEL=claude-opus-5-5 JUDGE_SCORES=scope:5,tests:1"));
+    expect(named.of("judge")).toMatchObject([{ model: "claude-opus-5-5" }]);
+    expect(named.of("judge")[0].model_configured).toBeUndefined();
+    expect(named.of("run.end")[0].models).toContain("claude-opus-5-5");
+    const plain = await run(fixture("JUDGE_SCORES=scope:5,tests:1"));
+    expect(plain.of("judge")).toMatchObject([{ model: "fake-large", model_configured: true }]);
+  }, 30_000);
+
   test("metrics and judge events; the judge's tokens are not the run's, its reasons not telemetry's", async () => {
     const dir = mkdtempSync(join(tmpdir(), "jig-judge-seen-"));
     const seen = join(dir, "seen");

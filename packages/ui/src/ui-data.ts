@@ -2,6 +2,7 @@
 // events and its graph.json. No I/O here; ui.ts reads the files and serves the results.
 import type { LiveEvent } from "@jig/contracts/live.ts";
 import type { GraphJson } from "@jig/contracts/run-files.ts";
+import { modelsLabel } from "@jig/contracts/models.ts";
 import type { RunSummary } from "@jig/contracts/summary.ts";
 
 // ---------- compare ----------
@@ -17,7 +18,7 @@ const ROWS: RowDef[] = [
   { key: "topo", label: "topo", get: (s) => s.topo },
   { key: "fp", label: "fp", get: (s) => s.fp },
   { key: "variant", label: "variant", get: (s) => s.variant },
-  { key: "model", label: "model", get: (s) => uniq(s.stages.map((x) => x.model)) },
+  { key: "model", label: "models", get: (s) => (s.models.length ? modelsLabel(s.models) : uniq(s.stages.map((x) => x.model))) },
   { key: "harness", label: "harness", get: (s) => uniq(s.stages.map((x) => x.harness)) },
   { key: "status", label: "status", get: (s) => s.status },
   { key: "rounds", label: "rounds", get: (s) => s.rounds, better: "lower" },

@@ -14,6 +14,7 @@ import { runJudge } from "./judge-run.ts";
 import { type PoolContext, type PoolEntry, lessonsSection } from "../context/lessons.ts";
 import { committedAt, lessonPool, saveDiff } from "../context/lessons-run.ts";
 import { type FileChange, type FileDiff, type Live, type LiveEvent, type SessionStart, createLive, lineCounts, liveFile } from "@jig/contracts/live.ts";
+import { type ReportedModel, emptyModels, modelOfUpdate, reduceModels, runModelIds, tally } from "@jig/contracts/models.ts";
 import { type Verdict, handoffText, noteBytes, resumePrompt, sections } from "./review.ts";
 import type { RpcHandlers } from "@jig/contracts/rpc.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
@@ -220,6 +221,7 @@ const emitGate = (sink: Sink, ctx: Ctx, live: Live, at: { stage: string; visit: 
 export type StageResult = {
   id: string; visit: number; status: string; rounds: number; tokens: number; ms: number; sha: string; branch: string; worktree: string; context: string; next: string;
   handoff?: string; // what the next stage is told: notes, a swarm's merge report, a review
+  models?: string[]; // the model ids the harness reported for this visit
 };
 
 /** An agent session kept open between a stage's visits (`session: resume`), with its worktree. */
@@ -344,7 +346,7 @@ function runChecks(p: Pick<StageInput, "l" | "stage" | "project" | "task" | "bas
           check: c, stage: p.stage, runner: runnerFor(p.l.cfg, p.stage), at: on.at, task: p.task, base: p.base, wt: on.wt, project: p.project, linked: on.linked, binDirs: on.dirs,
           ctx: { ...on.ctx, harness: parseHarness(c.judge.params.harness).id },
           stopped: () => p.human.stopped,
-          onSample: (sample, s) => p.human.live.emit({ e: "judge", ...on.at, slot: c.slot, sample, ...s }),
+          onSample: (sample, s, model) => p.human.live.emit({ e: "judge", ...on.at, slot: c.slot, sample, ...s, ...(model ? { model: model.id, ...(model.configured ? { model_configured: true } : {}) } : {}) }),
         })
       : runCheck(c, on.wt, on.dirs, p.start);
   return checks.reduce<Promise<{ c: Check; r: CheckResult }[]>>(async (acc, c) => [...(await acc), { c, r: await one(c) }], Promise.resolve([]));
@@ -452,6 +454,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const upstreams = upstreamsFor(l.cfg, stage, l.dir);
   const proxyTools = proxyToolNames(checks, upstreams, p.agent?.team, undefined, stage);
   const log: AgentEvent[] = []; // append-only, in memory
+  let reported: ReportedModel[] = []; // the models the harness names in this visit's usage updates
   // Edge: ACP notifications and approval requests share call IDs within this visit.
   const mcpApproval = adapter(harness).mcpApproval;
   const mcpCalls = new Map<string, McpCall>();
@@ -468,6 +471,8 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
       if (mcpCall) mcpCalls.set(mcpCall.id, mcpCall);
       if (update?.sessionUpdate === "tool_call_update" && ["completed", "failed"].includes(update.status)) mcpCalls.delete(update.toolCallId);
       log.push(...toEvents(update));
+      const model = modelOfUpdate(update);
+      if (model) reported = tally(reported, model);
       const limit = adapter(harness).limitsOf?.(update)?.status;
       if (limit) log.push({ t: "limit", status: limit });
       live.emit({ e: "agent", ...at, update });
@@ -732,11 +737,13 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   sink.emit(ctx, {
     span: "stage.end", status, rounds: g.rounds, ms, tokens_total: g.tokens, files_changed: d.files, lines_added: d.added, lines_deleted: d.deleted, context, next,
     ...(human.stage ? { interventions: human.stage } : {}),
+    ...(reported.length ? { models: reported.map((m) => m.id) } : {}),
   });
-  live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch, changes: fileChanges(wt, p.base, head) });
+  const models = reported.map((m) => m.id);
+  live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch, changes: fileChanges(wt, p.base, head), ...(models.length ? { models } : {}) });
   if (mayReturn && next !== "end") p.kept.set(id, { session: s, stageDir, wt, linked, head, to });
   const handoff = handoffText({ stage: id, visit: p.visit, note, verdict }) || undefined;
-  return { id, visit: p.visit, status, rounds: g.rounds, tokens: g.tokens, ms, sha: head, branch, worktree: wt, context, next, handoff };
+  return { id, visit: p.visit, status, rounds: g.rounds, tokens: g.tokens, ms, sha: head, branch, worktree: wt, context, next, handoff, models };
 }
 
 /**
@@ -968,6 +975,10 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   // its graph, so a reader draws it without knowing how edges follow from a config
   writeFileSync(join(runDir, "graph.json"), JSON.stringify(describe(p.l.cfg) satisfies GraphJson, null, 2));
   const live = createLive(runDir, { keepTrace: trace === "keep" });
+  let modelsSeen = emptyModels(); // what agents and judges used, for run.end
+  live.subscribe((e) => {
+    modelsSeen = reduceModels(modelsSeen, e);
+  });
   const human: Human = { live, stopped: false, notes: [], total: 0, stage: 0 };
   live.onCommand((c) => {
     if (c.c !== "approve" && c.c !== "reject") {
@@ -1015,7 +1026,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
     say(`  ${visitName(id, visit)} (${stage.harness}) ... `);
     try {
       const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff, kept, pool: lessonRuns });
-      say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}\n`);
+      say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}${r.models?.length ? `  models=${r.models.join(",")}` : ""}\n`);
       return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r], r.handoff);
     } catch (e) {
       say(`error: ${(e as Error).message}\n`);
@@ -1033,7 +1044,8 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const last = walk.results.at(-1)?.sha ?? head;
   const changes = fileChanges(project, head, last, false);
   saveDiff(runDir, project, head, last); // before run.end: a run that can be in a pool has its diff
-  live.emit({ e: "run.end", run, status, ms, tokens, ...(branch ? { branch } : {}), changes });
+  const models = runModelIds(modelsSeen);
+  live.emit({ e: "run.end", run, status, ms, tokens, ...(branch ? { branch } : {}), changes, ...(models.length ? { models } : {}) });
   live.close();
   const result = { run, status, fp, topo, stages: walk.results, ms };
   // local run record: paths and branches stay on this machine, telemetry has none of them

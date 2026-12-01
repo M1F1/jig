@@ -8,6 +8,7 @@ jig's modules (`flow`, `context`, `trace`, `lab`, `cli`, and the UI) are joined 
 | `stats.ts` | the stats reducer over the live log |
 | `trace-format.ts` | the condensed and the full agent update, merging them, and the names of the detail levels |
 | `trace.ts` | the live events as steps, and what each detail level shows |
+| `models.ts` | the models a run used: configured and reported per agent, per judge sample, per run |
 | `limits.ts`, `limit-readings.ts` | subscription limits: reading them from updates, and the latest across runs |
 | `machine.ts` | the machine's settings, and deleting old traces |
 | `summary.ts` | the run summary: one run as a row of a history table |

@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { latestLimits } from "@jig/contracts/limit-readings.ts";
 import { type Reading, latestReadings, limitText, limitsOf } from "@jig/contracts/limits.ts";
+import { modelNote } from "@jig/contracts/models.ts";
 import { COMMANDS, type Command, type LiveEvent, type LiveState, followRun, handoffLine, judgeLine, messageLine, parseInput, reduceState, statusLine, verdictLine } from "@jig/contracts/live.ts";
 import { type RunStats, contextCell, emptyStats, k, reduceStats, renderStats, secs, sessionEnds, toolsLine, withClock } from "@jig/contracts/stats.ts";
 import { type Level, NOT_KEPT, type PlanStep, type Step, type TextStep, type ToolStep, type Trace, addEvent, atLeast, cutLines, emptyTrace, isDone, isSettled, shows, stepsOf, toolEnd, toolInput, toolOutput, toolTitle } from "@jig/contracts/trace.ts";
@@ -105,7 +106,16 @@ function readingsAfter(v: View, e: LiveEvent): Reading[] {
 type Out = (s: string, more?: Partial<View>) => [View, string];
 type Quiet = (more?: Partial<View>) => [View, string];
 
+/** Pure: an event as text, and a line when it names a model its visit has not reported yet (a terminal cannot rewrite the stage's first line). */
 function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
+  const [next, text] = renderBody(v, e, st);
+  const note = v.level === "raw" || e.e !== "agent" ? undefined : modelNote(v.stats.stages.find((s) => s.key === `${e.stage}.${e.visit}`), e.update);
+  if (!note) return [next, text];
+  const lead = v.inText ? "\n" : "";
+  return [text ? next : { ...next, inText: false }, `${lead}${st.dim(`  ◈ ${note}`)}\n${text.slice(text ? lead.length : 0)}`];
+}
+
+function renderBody(v: View, e: LiveEvent, st: Style): [View, string] {
   const [trace, index] = addEvent(v.trace, e);
   const step = trace.steps[index];
   const base: View = { ...v, trace, live: reduceState(v.live, e), stats: reduceStats(v.stats, e), readings: readingsAfter({ ...v, trace }, e) };
@@ -173,7 +183,7 @@ function renderEvent(v: View, e: LiveEvent, st: Style, out: Out, quiet: Quiet): 
     case "run.start":
       return out(`${st.bold(`jig run ${e.run}`)}  ${st.dim(`${e.variant} · topo ${e.topo} · ${e.stages.map((s) => s.id).join(" → ")}`)}\n${st.dim(`task: ${first(e.task, 100)}`)}\n`);
     case "stage.start":
-      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness}${e.session === "resumed" ? " · resumed" : e.session === "fresh_fallback" ? " · fresh (could not resume)" : ""} `))}${st.cyan("─".repeat(20))}\n${e.tools?.length ? st.dim(`  jig tools: ${e.tools.join(", ")}\n`) : ""}`, { plan: "", jigTools: e.tools ?? [] });
+      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness}${e.model ? ` · ${e.model}` : ""}${e.session === "resumed" ? " · resumed" : e.session === "fresh_fallback" ? " · fresh (could not resume)" : ""} `))}${st.cyan("─".repeat(20))}\n${e.tools?.length ? st.dim(`  jig tools: ${e.tools.join(", ")}\n`) : ""}`, { plan: "", jigTools: e.tools ?? [] });
     case "turn":
       return out(st.dim(`  ⏱ round ${e.round}: ${secs(e.ms)} · ${k(e.tokens_total ?? (e.tokens_in ?? 0) + (e.tokens_out ?? 0))} tokens${e.tokens_in || e.tokens_out ? ` (${k(e.tokens_in ?? 0)} in / ${k(e.tokens_out ?? 0)} out)` : ""}${e.context_used ? ` · context ${contextCell({ used: e.context_used, size: e.context_size })}` : ""} · ${e.stop}\n`));
     case "tool": {
@@ -240,7 +250,7 @@ function renderEvent(v: View, e: LiveEvent, st: Style, out: Out, quiet: Quiet): 
       return out(`${st.cyan("──")} ${e.stage}: ${ok ? st.green(e.status) : st.red(e.status)} ${st.dim(line)}${e.next !== "end" ? `  → ${e.next}` : ""}\n${tools ? st.dim(`   tools: ${tools}\n`) : ""}${files ? `   ${st.dim("files:")} ${files}\n` : ""}`);
     }
     case "run.end":
-      return out(`\n${st.bold(`■ ${e.status === "pass" ? st.green(e.status) : st.red(e.status)}`)} ${st.dim(`· ${secs(e.ms)} · ${k(e.tokens)} tokens`)}\n\n${renderStats(v.stats).replace(/^/gm, "  ")}`);
+      return out(`\n${st.bold(`■ ${e.status === "pass" ? st.green(e.status) : st.red(e.status)}`)} ${st.dim(`· ${secs(e.ms)} · ${k(e.tokens)} tokens${e.models?.length ? ` · ${e.models.join(", ")}` : ""}`)}\n\n${renderStats(v.stats).replace(/^/gm, "  ")}`);
     default:
       return quiet();
   }

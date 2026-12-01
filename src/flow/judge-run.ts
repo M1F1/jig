@@ -6,9 +6,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { Runner, Stage } from "./config.ts";
-import { type Sample, type SampleResult, aggregate, judgeAllows, judgePrompt, parseRubric, verdictLines } from "./judge.ts";
+import { type Sample, type SampleResult, aggregate, judgeModel, judgeAllows, judgePrompt, parseRubric, verdictLines } from "./judge.ts";
 import type { Check, CheckResult } from "./plugins.ts";
 import { judgeStage, openSession } from "./session.ts";
+import { type ReportedModel, modelOfUpdate, tally } from "@jig/contracts/models.ts";
 import type { Ctx } from "@jig/contracts/telemetry.ts";
 import { addArgs } from "@jig/contracts/util.ts";
 
@@ -25,7 +26,7 @@ export type JudgeInput = {
   binDirs: string[];
   ctx: Ctx;
   stopped: () => boolean; // a person stopped the run
-  onSample: (sample: number, s: Sample) => void; // the reasons are content: local only
+  onSample: (sample: number, s: Sample, model?: { id: string; configured?: true }) => void; // the reasons are content: local only; model: as the judge reported it, else the configured one
 };
 
 /** How long a session may take to end by itself once it has scored, or after a cancel. */
@@ -67,6 +68,7 @@ async function runSample(p: JudgeInput, prompt: string, criteria: string[]): Pro
   let turned = false;
   let tokens: number | undefined;
   let cost: number | undefined;
+  let reported: ReportedModel[] = [];
   try {
     const cwd = join(tmp, "wt");
     const stageDir = join(tmp, "session");
@@ -93,6 +95,8 @@ async function runSample(p: JudgeInput, prompt: string, criteria: string[]): Pro
       handlers: {
         notification: (method, params) => {
           const u = method === "session/update" ? params?.update : undefined;
+          const named = modelOfUpdate(u);
+          if (named) reported = tally(reported, named);
           if (u?.sessionUpdate === "usage_update" && u.cost?.currency === "USD" && typeof u.cost.amount === "number") cost = u.cost.amount; // cumulative
         },
         request: (method, params) => {
@@ -126,7 +130,7 @@ async function runSample(p: JudgeInput, prompt: string, criteria: string[]): Pro
         await within(turn, GRACE_MS);
       }
       const score = readScore(out);
-      if (score.sample) return { turned, tokens, cost, sample: score.sample };
+      if (score.sample) return { turned, tokens, cost, sample: score.sample, model: judgeModel(reported, s.model?.id) };
       const error = p.stopped() ? "the run was stopped" : score.failed ? "no valid judge__score call" : (failure ?? "the judge ended without calling judge__score");
       return { turned, tokens, cost, error };
     } finally {
@@ -155,7 +159,7 @@ export async function runJudge(p: JudgeInput): Promise<CheckResult> {
       const done = await acc;
       if (p.stopped()) return done;
       const r = await runSample(p, prompt, criteria);
-      if (r.sample) p.onSample(n, r.sample);
+      if (r.sample) p.onSample(n, r.sample, r.model);
       return [...done, r];
     }, Promise.resolve([]));
     const v = aggregate(samples, criteria, params.pass_at);

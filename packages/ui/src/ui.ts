@@ -8,6 +8,7 @@ import { latestLimits } from "@jig/contracts/limit-readings.ts";
 import { type Command, type LiveEvent, followRun, liveFile, parseInput, readLive, readRun, sendCommand } from "@jig/contracts/live.ts";
 import { sweepTraces } from "@jig/contracts/machine.ts";
 import type { FactoryJson, GraphJson } from "@jig/contracts/run-files.ts";
+import { modelsOf } from "@jig/contracts/models.ts";
 import { statsOf } from "@jig/contracts/stats.ts";
 import { type RunSummary, runSummary } from "@jig/contracts/summary.ts";
 import { NO_GRAPH, compareRuns, graphLayout, timelineOf } from "./ui-data.ts";
@@ -49,7 +50,7 @@ export const sameOrigin = (host: string | null, origin: string | null, port: num
 };
 
 /** The pure contracts the page runs too, so that it reads a run as the terminal does. */
-export const SHARED = ["stats.ts", "trace.ts", "trace-format.ts", "limits.ts"];
+export const SHARED = ["stats.ts", "trace.ts", "trace-format.ts", "limits.ts", "models.ts"];
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 /** Edge: a shared contract as the browser runs it: its types stripped, its relative imports as they are. */
 const browserModule = (name: string) => transpiler.transformSync(readFileSync(Bun.resolveSync(`@jig/contracts/${name}`, import.meta.dir), "utf8"));
@@ -110,7 +111,7 @@ export function startUi(o: UiOptions) {
           const factory = factoryOf(dir);
           const graph = graphOf(dir);
           return json({
-            summary: runSummary(id, events, factory, Date.now()), stats: statsOf(events, Date.now()), factory, env: readJson(join(dir, "env.json")), timeline: timelineOf(events),
+            summary: runSummary(id, events, factory, Date.now()), stats: statsOf(events, Date.now()), models: modelsOf(events), factory, env: readJson(join(dir, "env.json")), timeline: timelineOf(events),
             ...(graph ? { graph: graphLayout(graph, swarmAgents(events)) } : { graph_missing: NO_GRAPH }),
           });
         }

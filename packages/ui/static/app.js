@@ -4,6 +4,7 @@ import { createFeed } from "/feed.js";
 import { ago, cell, distinct, filterRuns, k, secs, tone, toolTotals, usd, waitingFor } from "/lib.js";
 // the contracts' own pure readers, as the server serves them: the page reads a run as the terminal does
 import { age, limitText } from "/contracts/limits.ts";
+import { agentModelsLine, modelCell, modelsLabel } from "/contracts/models.ts";
 import { contextCell, tokensPending, withClock } from "/contracts/stats.ts";
 
 const app = document.getElementById("app");
@@ -58,7 +59,7 @@ async function runsView() {
   );
   const task = h("input", { type: "text", placeholder: "task id or text", "aria-label": "task", oninput: (e) => { filters.task = e.target.value; draw(); } });
   const options = {
-    factory: (r) => r.factory, topo: (r) => r.topo, variant: (r) => r.variant, status: (r) => r.status, model: (r) => r.stages.map((x) => x.model),
+    factory: (r) => r.factory, topo: (r) => r.topo, variant: (r) => r.variant, status: (r) => r.status, model: (r) => r.stages.flatMap((x) => [x.model, ...(x.reported ?? [])]),
   };
   const fill = () =>
     Object.entries(selects).forEach(([name, sel]) => {
@@ -79,6 +80,7 @@ async function runsView() {
       h("td", {}, r.factory, h("div", { class: "faint small mono" }, r.topo)),
       h("td", { class: "hide-s" }, h("span", { class: "mono small" }, r.variant), h("div", { class: "faint small mono" }, r.fp)),
       h("td", { class: "hide-s" }, h("div", { class: "stagechips" }, r.stages.map((x) => h("span", { class: `sc ${tone(x.status)}`, title: `${x.key} · ${x.status}` }, `${x.stage}${x.visit > 1 ? `.${x.visit}` : ""} ${x.model ?? x.harness}`)))),
+      h("td", { class: "hide-s mono small" }, modelsLabel(r.models ?? [])),
       h("td", { class: "num" }, r.pending ? "…" : k(r.tokens.total)),
       h("td", { class: "num" }, usd(r.cost)),
       h("td", { class: "num" }, secs(r.ms)),
@@ -112,7 +114,7 @@ async function runsView() {
       h("div", { class: "filters" }, ...Object.values(selects), task, h("span", { class: "grow" }), hint, compare),
       h("div", { class: "scroll" },
         h("table", {},
-          h("thead", {}, h("tr", {}, h("th", {}), h("th", {}, "status"), h("th", {}, "started"), h("th", {}, "task"), h("th", {}, "factory · topo"), h("th", { class: "hide-s" }, "variant · fp"), h("th", { class: "hide-s" }, "stages"), h("th", { class: "num" }, "tokens"), h("th", { class: "num" }, "cost"), h("th", { class: "num" }, "time"), h("th", { class: "num hide-s" }, "files"))),
+          h("thead", {}, h("tr", {}, h("th", {}), h("th", {}, "status"), h("th", {}, "started"), h("th", {}, "task"), h("th", {}, "factory · topo"), h("th", { class: "hide-s" }, "variant · fp"), h("th", { class: "hide-s" }, "stages"), h("th", { class: "hide-s" }, "models"), h("th", { class: "num" }, "tokens"), h("th", { class: "num" }, "cost"), h("th", { class: "num" }, "time"), h("th", { class: "num hide-s" }, "files"))),
           body))),
   );
   await load();
@@ -241,8 +243,14 @@ function statsPanel(d, now) {
     h("h2", {}, "Stats"),
     kv([["tokens", sm.pending ? "…" : k(sm.tokens.total)], ["in / out", sm.pending ? "…" : `${k(sm.tokens.in)} / ${k(sm.tokens.out)}`], ["cached", sm.pending ? "…" : k(sm.tokens.cached)], ["cost (API prices)", usd(sm.cost)], ["time", secs(time)], ["rounds", sm.rounds], ["gates", `${sm.gates.pass} passed · ${sm.gates.fail} failed`], ["messages between agents", sm.messages]]),
     ctx ? section("Context", h("div", { class: "small muted" }, `${contextCell(ctx)}${ctx.size ? ` (${ctxPct.toFixed(0)}%)` : ""}`), ctx.size ? bar : undefined) : undefined,
+    d.models?.agents?.length || d.models?.judges?.length
+      ? section("Models", h("table", {}, h("tbody", {}, [
+          ...d.models.agents.map((a) => h("tr", {}, h("td", {}, a.key), h("td", { class: "mono small" }, agentModelsLine(a)))),
+          ...d.models.judges.map((j) => h("tr", {}, h("td", {}, `${j.key} judge ${j.slot} #${j.sample}`), h("td", { class: "mono small" }, j.configured ? `${j.model} (configured)` : j.model))),
+        ])))
+      : undefined,
     section("Stages", h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "stage"), h("th", {}, "status"), h("th", { class: "num" }, "rnd"), h("th", { class: "num" }, "time"), h("th", { class: "num" }, "tokens"))),
-      h("tbody", {}, stats.stages.map((x) => h("tr", {}, h("td", {}, h("div", {}, x.key), h("div", { class: "faint small" }, [x.harness, x.model, x.context ? `context ${contextCell(x.context)}` : "", x.cost ? usd(x.cost) : ""].filter(Boolean).join(" · "))), h("td", {}, pill(x.status)), h("td", { class: "num" }, x.rounds), h("td", { class: "num" }, secs(x.status === "running" ? (x.elapsed ?? x.ms) : x.ms)), h("td", { class: "num" }, ["human", "identity", "swarm"].includes(x.harness) ? "–" : tokensPending(x) ? "…" : k(x.tokens.total)))))))),
+      h("tbody", {}, stats.stages.map((x) => h("tr", {}, h("td", {}, h("div", {}, x.key), h("div", { class: "faint small" }, [x.harness, modelCell(x), x.context ? `context ${contextCell(x.context)}` : "", x.cost ? usd(x.cost) : ""].filter(Boolean).join(" · "))), h("td", {}, pill(x.status)), h("td", { class: "num" }, x.rounds), h("td", { class: "num" }, secs(x.status === "running" ? (x.elapsed ?? x.ms) : x.ms)), h("td", { class: "num" }, ["human", "identity", "swarm"].includes(x.harness) ? "–" : tokensPending(x) ? "…" : k(x.tokens.total)))))))),
     Object.keys(t.kinds).length ? section("Tools", kv(Object.entries(t.kinds).sort((a, b) => b[1] - a[1]).map(([name, n]) => [name, n]))) : undefined,
     Object.keys(t.jig).length ? section("jig tools", kv(Object.entries(t.jig).map(([name, j]) => [name.replace(/^check__/, "check:"), `${j.calls}${j.budget !== undefined ? ` / ${j.budget}` : ""}${j.failed ? ` · ${j.failed} failed` : ""}${j.denied ? ` · ${j.denied} denied` : ""}${j.findings ? ` · ${j.findings} findings` : ""}`]))) : undefined,
     files.size ? section(`Files (${files.size})`, h("table", { class: "files" }, h("tbody", {}, [...files].sort().map(([p, f]) => h("tr", {}, h("td", {}, f.status), h("td", { class: "mono" }, p), h("td", { class: "num add" }, `+${f.added}`), h("td", { class: "num del" }, `−${f.deleted}`)))))) : undefined,
@@ -278,7 +286,7 @@ async function runView(id) {
       h("div", { class: "task" }, sm.task.trim()),
       h("div", { class: "chips" },
         chip("factory", sm.factory), chip("topo", sm.topo), chip("fp", sm.fp), chip("variant", sm.variant),
-        chip("model", uniq(sm.stages.map((x) => x.model)).join(", ") || undefined), chip("harness", uniq(sm.stages.map((x) => x.harness)).join(", ")),
+        chip("models", sm.models?.length ? modelsLabel(sm.models) : undefined), chip("harness", uniq(sm.stages.map((x) => x.harness)).join(", ")),
         chip("billing", uniq(sm.stages.map((x) => x.billing)).join(", ") || undefined),
         env ? chip("env", `${env.os ?? "?"} ${env.arch ?? ""}${env.container && env.container !== "none" ? ` · ${env.container}` : ""} · jig ${env.jig ?? "?"}`) : undefined),
     );

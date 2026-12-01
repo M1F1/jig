@@ -61,7 +61,7 @@ domain      config · graph · permissions · swarm · team · plugins · harnes
             run-policy · root · lessons · task-text · outcome · bench · mine ·
             objective · policy · names · ui-data
 contracts   live · stats · summary · trace · trace-format · limits ·            formats and small helpers
-            limit-readings · machine · telemetry · run-files · bench-state ·
+            limit-readings · models · machine · telemetry · run-files · bench-state ·
             rpc · util
 ```
 

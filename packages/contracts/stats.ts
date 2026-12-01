@@ -2,6 +2,7 @@
 // A pure reduction over the run's live events, shared by `jig watch`, `jig stats` and the editor
 // adapter. It reads the local live log, so it can name files; telemetry keeps only the numbers.
 import type { FileChange, LiveEvent } from "./live.ts";
+import { type ReportedModel, modelCell, modelOfUpdate, tally } from "./models.ts";
 
 export type ToolUse = { calls: number; failed: number; denied: number; ms: number; findings: number; budget?: number };
 export type Tokens = { in: number; out: number; total: number; cached: number };
@@ -15,8 +16,9 @@ export type StageStats = {
   stage: string;
   visit: number;
   harness: string;
-  model?: string; // the id the agent ran on, as the harness reported it
+  model?: string; // the model the agent was configured with (the harness option's value)
   model_name?: string;
+  reported: ReportedModel[]; // the ids the harness reported while it ran, in order of first use, with their update counts
   session?: string; // fresh, resumed or fresh_fallback (agent stages)
   status: string;
   rounds: number;
@@ -43,7 +45,7 @@ export type RunStats = { run?: string; task?: string; status?: string; ms?: numb
 export const emptyStats = (): RunStats => ({ stages: [] });
 
 const fresh = (stage: string, visit: number, harness: string): StageStats => ({
-  key: `${stage}.${visit}`, stage, visit, harness, status: "running", rounds: 0, turns: 0, ms: 0,
+  key: `${stage}.${visit}`, stage, visit, harness, status: "running", rounds: 0, turns: 0, ms: 0, reported: [],
   tokens: { in: 0, out: 0, total: 0, cached: 0 }, kinds: {}, jig: {}, gates: { pass: 0, fail: 0 }, rejected: 0, messages: 0, team: noTeam(), changes: [], branch: "",
 });
 
@@ -83,7 +85,10 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
       }));
     case "agent": {
       const u = e.update ?? {};
-      if (u.sessionUpdate === "usage_update") return onStage(s, e.stage, e.visit, (x) => ({ ...x, ...usageOf(u) }));
+      if (u.sessionUpdate === "usage_update") {
+        const id = modelOfUpdate(u);
+        return onStage(s, e.stage, e.visit, (x) => ({ ...x, ...usageOf(u), ...(id ? { reported: tally(x.reported, id) } : {}) }));
+      }
       if (u.sessionUpdate !== "tool_call") return s;
       return onStage(s, e.stage, e.visit, (x) => ({ ...x, kinds: bump(x.kinds, u.kind ?? "other") }));
     }
@@ -226,7 +231,7 @@ export function renderStats(s: RunStats): string {
   const rows = [
     ["stage", "harness", "model", "status", "rounds", "time", "tokens", "files"],
     ...s.stages.map((x) => [
-      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, x.model ?? "-", x.status, String(x.rounds), stageTime(x), stageTokens(x),
+      x.visit > 1 ? `${x.stage} (${x.visit})` : x.stage, x.harness, modelCell(x), x.status, String(x.rounds), stageTime(x), stageTokens(x),
       x.changes.length ? `${x.changes.length} +${x.changes.reduce((a, c) => a + c.added, 0)}/-${x.changes.reduce((a, c) => a + c.deleted, 0)}` : "-",
     ]),
     ["total", "", "", s.status ?? "running", String(t.rounds), totalTime(s, t.ms), totalTokens(s, t.tokens), String(artifacts(s).length)],
@@ -259,7 +264,7 @@ export function statsMarkdown(s: RunStats): string {
   const table = [
     row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "context", "tools", "cost at API prices"]),
     row(["---", "---", "---", "---", "---:", "---:", "---:", "---:", "---", "---:"]),
-    ...s.stages.map((x) => row([x.key, x.harness, x.model ?? "-", x.status, String(x.rounds), stageTime(x), stageTokens(x), x.context ? contextCell(x.context) : "-", toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
+    ...s.stages.map((x) => row([x.key, x.harness, modelCell(x), x.status, String(x.rounds), stageTime(x), stageTokens(x), x.context ? contextCell(x.context) : "-", toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
     row(["**total**", "", "", s.status ?? "running", String(t.rounds), totalTime(s, t.ms), totalTokens(s, t.tokens), "", "", ""]),
   ];
   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);
