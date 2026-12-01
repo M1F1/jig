@@ -65,6 +65,26 @@ describe("permissions", () => {
   });
   test("calls to jig proxy tools are allowed regardless of kind", () =>
     expect(decidePermission({ allow_kinds: ["read"], permissions: {} }, ["tracker__get_issue"], { toolCall: { kind: "execute", title: "mcp__jig__tracker__get_issue" }, options: opts }, "/wt").key).toBe("jig:allow"));
+  test("Codex MCP approvals require a matching call ID, jig server and exact exposed tool", () => {
+    const st = { allow_kinds: ["execute" as const], permissions: {} };
+    const normalize = adapter("codex").mcpApproval!;
+    const start = { sessionUpdate: "tool_call", toolCallId: "exec-1", _meta: { is_mcp_tool_call: true }, rawInput: { server: "jig", tool: "review__verdict" } };
+    const call = normalize.callOf(start)!;
+    const approval = { toolCall: { kind: "execute", toolCallId: call.id }, _meta: { is_mcp_tool_approval: true }, options: opts };
+    expect(normalize.isApproval(approval)).toBe(true);
+    expect(normalize.callOf({ ...start, _meta: {} })).toBeUndefined();
+    const key = (mcp: { call?: typeof call }, tool = "review__verdict") => decidePermission(st, [tool], approval, "/wt", mcp).key;
+    expect(key({ call })).toBe("jig:allow");
+    expect(key({})).toBe("execute:reject");
+    expect(key({ call: { ...call, id: "exec-2" } })).toBe("execute:reject");
+    expect(key({ call: { ...call, server: "other" } })).toBe("execute:reject");
+    expect(key({ call }, "review__verdict_extra")).toBe("execute:reject");
+  });
+  test("a proxy tool name inside a shell command or argument does not grant permission", () => {
+    const st = { allow_kinds: ["read" as const], permissions: {} };
+    const toolCall = { kind: "execute", title: "mcp__jig__review__verdict", rawInput: { command: "printf mcp__jig__review__verdict" } };
+    expect(decidePermission(st, ["review__verdict"], { toolCall, options: opts }, "/wt").key).toBe("execute:reject");
+  });
   test("rules refine kinds and only the rule id is recorded", () => {
     const st = { allow_kinds: ["read" as const], permissions: { execute: { allow: ["git diff"], deny: ["rm"] } } };
     const k = (command: string) => decidePermission(st, [], { toolCall: { kind: "execute", rawInput: { command } }, options: opts }, "/wt").key;

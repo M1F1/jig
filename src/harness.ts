@@ -19,6 +19,12 @@ export type Launch = {
 /** What a stage's isolated home must contain. Pure data; `materialize` writes it. */
 export type HomeSetup = { dirs: string[]; files: { path: string; content: string }[]; links: { target: string; path: string }[] };
 
+export type McpCall = { id: string; server: string; tool: string };
+type McpApproval = {
+  callOf: (update: { sessionUpdate?: unknown; toolCallId?: unknown; rawInput?: { server?: unknown; tool?: unknown }; _meta?: Record<string, unknown> } | undefined) => McpCall | undefined;
+  isApproval: (request: { _meta?: Record<string, unknown> } | undefined) => boolean;
+};
+
 export type HarnessAdapter = {
   id: string;
   bin: string;
@@ -29,6 +35,8 @@ export type HarnessAdapter = {
   versionArgs?: string[];
   /** false: the agent connects to MCP at session/new but lists tools only on the first prompt. */
   listsToolsAtSessionNew?: boolean;
+  /** Normalize ACP MCP calls and their separate approval requests, when the harness sends them. */
+  mcpApproval?: McpApproval;
   /**
    * Pure: classify the agent's reply text for harness-level failures that arrive as a normal
    * `end_turn` (e.g. an exhausted plan). Read in memory only; only the returned code is recorded.
@@ -88,11 +96,22 @@ const claude: HarnessAdapter = {
   },
 };
 
+const codexMcpApproval: McpApproval = {
+  callOf: (update) => {
+    const raw = update?.rawInput;
+    if (update?.sessionUpdate === "tool_call" && update._meta?.is_mcp_tool_call === true &&
+      typeof raw?.server === "string" && typeof raw.tool === "string" && typeof update.toolCallId === "string")
+      return { id: update.toolCallId, server: raw.server, tool: raw.tool };
+  },
+  isApproval: (request) => request?._meta?.is_mcp_tool_approval === true,
+};
+
 const codex: HarnessAdapter = {
   id: "codex",
   apiKeys: ["OPENAI_API_KEY", "CODEX_API_KEY"],
   bin: "codex-acp",
   hint: "bun add -d @agentclientprotocol/codex-acp@2.12.1",
+  mcpApproval: codexMcpApproval,
   plan: (home, stage, dirs) => ({
     launch: {
       cmd: which("codex-acp", dirs) ?? "codex-acp",
@@ -175,6 +194,7 @@ const fake: HarnessAdapter = {
   apiKeys: [],
   bin: "bun",
   hint: "tests only: set JIG_FAKE_AGENT",
+  mcpApproval: codexMcpApproval,
   plan: () => ({ launch: { cmd: process.execPath, args: [process.env.JIG_FAKE_AGENT ?? ""], env: {} }, home: noHome }),
 };
 

@@ -159,7 +159,23 @@ let refuseResume = false;
 
 /** The review, handoff and history markers of a prompt, and those the session remembers. */
 async function connectTools(text: string) {
-  const call = async (name: string, args: Record<string, unknown>) => appendFileSync(notes, `TOOL ${name}: ${await callProxyTool(name, args)}\n`);
+  let index = 0;
+  const call = async (name: string, args: Record<string, unknown>) => {
+    if (text.includes("ACP_APPROVAL")) {
+      const toolCallId = `exec-${prompts}-${++index}`;
+      const toolCall = { toolCallId, kind: "execute" };
+      peer.notify("session/update", {
+        sessionId: "s1",
+        update: { sessionUpdate: "tool_call", ...toolCall, _meta: { is_mcp_tool_call: true }, rawInput: { server: "jig", tool: name, arguments: args } },
+      });
+      const r = await peer.request<{ outcome: { optionId?: string } }>("session/request_permission", {
+        sessionId: "s1", toolCall, _meta: { is_mcp_tool_approval: true },
+        options: [{ kind: "allow_once", optionId: "allow" }, { kind: "reject_once", optionId: "reject" }],
+      });
+      if (r.outcome.optionId !== "allow") return;
+    }
+    appendFileSync(notes, `TOOL ${name}: ${await callProxyTool(name, args)}\n`);
+  };
   everyNote = /NOTE_ALWAYS=(\S+)/.exec(text)?.[1] ?? everyNote;
   const once = [...text.matchAll(/NOTE=(\S+)/g)].map((m) => m[1]);
   for (const n of [...once, ...(everyNote ? [everyNote] : [])]) await call("handoff__note", { text: decodeURIComponent(n) });

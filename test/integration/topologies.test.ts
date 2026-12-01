@@ -34,10 +34,10 @@ function fixture(workflow: Record<string, unknown>) {
 function pir(implement: Record<string, unknown> = {}, marks = "", plan = true) {
   const count = join(tmp(), "count");
   return fixture({
-    ...(plan ? { plan: { harness: "fake", prompt: `plan it NOTE=${enc("an earlier note")} NOTE=${enc(NOTE)}`, handoff: true } } : {}),
+    ...(plan ? { plan: { harness: "fake", prompt: `plan it ACP_APPROVAL NOTE=${enc("an earlier note")} NOTE=${enc(NOTE)}`, handoff: true } } : {}),
     implement: { harness: "fake", prompt: `{task} ${marks}`, allow_kinds: ["read", "edit"], max_visits: 2, ...implement },
     review: {
-      harness: "fake", prompt: `review it VERDICT=${enc(reject)}|${enc(approve)} VERDICT_COUNT=${count}`,
+      harness: "fake", prompt: `review it ACP_APPROVAL VERDICT=${enc(reject)}|${enc(approve)} VERDICT_COUNT=${count}`,
       verdict: true, max_visits: 2, next: { pass: "end", fail_review: "implement" },
     },
   });
@@ -83,6 +83,7 @@ describe("plan → implement → review", () => {
 
     expect(of("handoff")).toMatchObject([{ stage: "plan", visit: 1, text: NOTE }]);
     expect(of("verdict")).toMatchObject([{ stage: "review", visit: 1, ...reject }, { stage: "review", visit: 2, approve: true, comments: [] }]);
+    expect(of("permission").filter((e) => e.key === "jig:allow").map((e) => e.stage)).toEqual(["plan", "plan", "review", "review"]);
     expect(of("stage.start")[0].tools).toContain("handoff__note");
     expect(telemetry.filter((e) => e.span === "handoff")).toMatchObject([{ stage: "plan", bytes: NOTE.length }]);
     expect(telemetry.filter((e) => e.span === "verdict")).toMatchObject([{ approve: false, comments: 1 }, { approve: true, comments: 0, visit: 2 }]);

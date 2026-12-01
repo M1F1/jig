@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, lessonsMode, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
+import { type McpCall, adapter } from "./harness.ts";
 import { runJudge } from "./judge-run.ts";
 import { type PoolContext, type PoolEntry, lessonsSection } from "./lessons.ts";
 import { committedAt, lessonPool, saveDiff } from "./lessons-run.ts";
@@ -96,12 +97,19 @@ const roots = (cwd: string) => {
   }
 };
 
-export function decidePermission(stage: Pick<Stage, "allow_kinds" | "permissions">, proxyTools: string[], params: any, cwd: string) {
+export function decidePermission(stage: Pick<Stage, "allow_kinds" | "permissions">, proxyTools: string[], params: any, cwd: string, mcp?: { call?: McpCall }) {
   const tc = params?.toolCall ?? {};
   const kind: string = tc.kind ?? "other";
-  const described = JSON.stringify(tc);
-  const proxyCall = proxyTools.some((t) => described.includes(t));
-  const d = proxyCall || kind === "think" ? { allow: true, rule: "kind" } : decide(stage.permissions, stage.allow_kinds, kind, subjectOf(tc), roots(cwd));
+  const proxyCall = mcp
+    ? mcp.call?.server === "jig" && mcp.call.id === tc.toolCallId && proxyTools.includes(mcp.call.tool)
+    : proxyTools.some((t) => {
+        const name = `mcp__jig__${t}`;
+        const hasCommand = tc.rawInput?.command !== undefined || tc.rawInput?.cmd !== undefined;
+        return !hasCommand && (tc.name === name || tc.title === name || tc.title === `jig: ${t}`);
+      });
+  const d = proxyCall || mcp || kind === "think"
+    ? { allow: proxyCall || !mcp, rule: "kind" }
+    : decide(stage.permissions, stage.allow_kinds, kind, subjectOf(tc), roots(cwd));
   const opts: { kind: string; optionId: string }[] = params?.options ?? [];
   const opt = opts.find((o) => o.kind === (d.allow ? "allow_once" : "reject_once")) ?? opts.find((o) => o.kind.startsWith(d.allow ? "allow" : "reject"));
   return {
@@ -426,6 +434,9 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const upstreams = upstreamsFor(l.cfg, stage, l.dir);
   const proxyTools = proxyToolNames(checks, upstreams, p.agent?.team, undefined, stage);
   const log: AgentEvent[] = []; // append-only, in memory
+  // Edge: ACP notifications and approval requests share call IDs within this visit.
+  const mcpApproval = adapter(harness).mcpApproval;
+  const mcpCalls = new Map<string, McpCall>();
   let turnActive = false;
   // a resumed visit starts once its session has taken the prompt: until then it may still fall back
   let announce = () => {};
@@ -434,13 +445,18 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     notification: (method, params) => {
       if (method !== "session/update") return;
       if (turnActive) announce();
-      log.push(...toEvents(params?.update));
-      live.emit({ e: "agent", ...at, update: params?.update });
+      const update = params?.update;
+      const mcpCall = mcpApproval?.callOf(update);
+      if (mcpCall) mcpCalls.set(mcpCall.id, mcpCall);
+      if (update?.sessionUpdate === "tool_call_update" && ["completed", "failed"].includes(update.status)) mcpCalls.delete(update.toolCallId);
+      log.push(...toEvents(update));
+      live.emit({ e: "agent", ...at, update });
     },
     request: (method, params) => {
       if (method !== "session/request_permission") throw new Error("not supported by jig");
       announce();
-      const d = decidePermission(stage, proxyTools, params, wt);
+      const mcp = mcpApproval?.isApproval(params) ? { call: mcpCalls.get(params?.toolCall?.toolCallId) } : undefined;
+      const d = decidePermission(stage, proxyTools, params, wt, mcp);
       log.push({ t: "permission", key: d.key });
       const subject = subjectOf(params?.toolCall ?? {});
       // the command or path stays on this machine (live log, debug log), never in telemetry
