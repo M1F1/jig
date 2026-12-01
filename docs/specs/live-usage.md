@@ -47,6 +47,25 @@ Viewers today show a condensed line per call. A person must be able to see all o
 - **A pure function** builds the steps from the live events (merging updates by `toolCallId`, joining message and thought chunks by `messageId`). It lives in the contracts package, so the CLI and the UI use the same one.
 - Nothing new leaves the machine: this reads the local live log only.
 
+## 1c. Keeping the full trace is opt-in
+
+Today the live log keeps every agent update, and in a long run that is 99% of its size (4 MB for one half-hour stage). The full content (thoughts, message text, tool inputs and outputs) should be visible while a run is live, and kept afterwards only when the person asks.
+
+- **Two files per run:**
+  - `live.ndjson` stays the contract every reader uses. Each agent update is written to it condensed: its kind, `toolCallId`, `messageId`, title, tool kind, status, and the lengths of what was left out. No thought or message text, no `rawInput`, `rawOutput` or `content`.
+  - The full updates go to `trace.ndjson` in the run's directory, one per line, with the same `ts`, stage and visit.
+  - Everything else is written as today: jig's own events (prompts, permissions, gates, verdicts, handoffs, steering, team messages), and `usage_update` (it has no content).
+- **Setting `trace: keep | live`,** default `live`:
+  - **`live`:** `trace.ndjson` is deleted when the run ends, so the full view lasts while the run is live.
+  - **`keep`:** the file stays. Keep it in the factory (top level), in `$JIG_HOME/config.yaml` for every run on the machine, or as `jig flow run --trace keep`. The flag wins, then the factory, then the machine.
+  - **Retention:** `$JIG_HOME/config.yaml` may also say `trace_keep_days: n`. Any jig command that lists runs deletes kept traces older than that, and says how many it deleted.
+- **Readers:**
+  - The UI, `jig watch` and `jig trace show` merge `trace.ndjson` into the live events when it is there. Without it they show the condensed steps, and say "full trace not kept (trace: keep to keep it)".
+  - What jig itself needs after a run stays in `live.ndjson`: stats, metrics, outcomes, lessons (task, gate feedback, verdicts, notes, steering), reports and benchmarks.
+  - Check each reader of agent updates for content it needs, and say in the deviations what moved or was lost.
+- **Runs written before this change** keep their full updates in `live.ndjson`, and every reader still reads them.
+- `run.start` records `trace` (`keep` or `live`). Document both files in `docs/LIVE.md` and `docs/CONTRACTS.md`.
+
 ## 2. Subscription limits
 
 - **A pure reader per harness adapter:** `limitsOf(update)` returns `{status, windows: [{name, utilization, resets_at}]}`, or nothing.
