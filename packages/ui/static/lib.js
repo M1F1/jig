@@ -45,12 +45,13 @@ export const filterRuns = (runs, f) =>
 /** The distinct values of a column, for a filter's options. */
 export const distinct = (runs, get) => [...new Set(runs.flatMap((r) => [].concat(get(r))).filter(Boolean))].sort();
 
-const ICON = { read: "▸", search: "⌕", edit: "✎", delete: "✗", move: "↦", execute: "$", fetch: "⇣", think: "…", other: "•" };
+export const ICON = { read: "▸", search: "⌕", edit: "✎", delete: "✗", move: "↦", execute: "$", fetch: "⇣", think: "…", other: "•" };
 
 /**
- * One event as a line of the live feed, like `jig watch` prints it:
- * { kind, stage?, text, detail? } or null when the event is not shown.
- * kind: text (agent text, streamed), thought, tool, jig, gate, steer, message, stage, run, wait, warn.
+ * One of jig's own events as a line of the live feed, like `jig watch` prints it:
+ * { kind, stage?, text, detail? } or null when the event is not shown. What agents did is drawn from
+ * the trace's steps (@jig/contracts/trace.ts).
+ * kind: turn, jig, gate, steer, message, stage, run, wait, warn.
  */
 export function feedLine(e) {
   const stage = typeof e.stage === "string" ? e.stage : undefined;
@@ -76,21 +77,6 @@ export function feedLine(e) {
     }
     case "prompt":
       return e.why === "task" ? null : { kind: "steer", stage, text: `↩ jig → agent: ${e.why === "gates" ? "gate feedback" : e.why === "notes" ? "your notes" : "your message"}`, detail: first(e.text, 200) };
-    case "agent": {
-      const u = e.update ?? {};
-      switch (u.sessionUpdate) {
-        case "agent_message_chunk":
-          return typeof u.content?.text === "string" ? { kind: "text", stage, text: u.content.text } : null;
-        case "agent_thought_chunk":
-          return { kind: "thought", stage, text: `… ${first(u.content?.text ?? "", 140)}` };
-        case "tool_call":
-          return { kind: "tool", stage, text: `${ICON[u.kind ?? "other"] ?? "•"} ${u.title ?? u.kind ?? "tool"}` };
-        case "tool_call_update":
-          return u.status === "failed" ? { kind: "warn", stage, text: `✗ failed: ${u.title ?? "tool"}` } : null;
-        default:
-          return null;
-      }
-    }
     case "permission":
       return e.allow ? null : { kind: "warn", stage, text: `⛔ ${e.key}${e.subject ? `  ${first(e.subject, 80)}` : ""}` };
     case "gate": {

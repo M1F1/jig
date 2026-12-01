@@ -92,11 +92,16 @@ const visitKey = (e: { stage: string; visit: number }) => `${e.stage}.${e.visit}
 const CHANGING = new Set(["edit", "delete", "move"]);
 
 /** The parts of a tool call update that name files, as harnesses send them. */
-type Named = { rawInput?: Record<string, unknown>; locations?: ({ path?: unknown } | null)[]; content?: ({ path?: unknown } | null)[] };
+type Named = {
+  rawInput?: Record<string, unknown>; locations?: ({ path?: unknown } | null)[]; content?: ({ path?: unknown } | null)[];
+  jig?: { input?: Record<string, unknown>; paths?: unknown[] }; // what a condensed update keeps of them
+};
 
 /** Pure: the paths a tool call update names. */
-const pathsOf = ({ rawInput: raw, locations, content }: Named): string[] =>
-  [raw?.path, raw?.file_path, raw?.filePath, ...[...(locations ?? []), ...(content ?? [])].map((x) => x?.path)].filter((p): p is string => typeof p === "string");
+const pathsOf = ({ rawInput, locations, content, jig }: Named): string[] => {
+  const raw = rawInput ?? jig?.input;
+  return [raw?.path, raw?.file_path, raw?.filePath, ...[...(locations ?? []), ...(content ?? [])].map((x) => x?.path), ...(jig?.paths ?? [])].filter((p): p is string => typeof p === "string");
+};
 
 /** Pure: the agents' tool calls. A `tool_call` starts one (ids may repeat); updates complete it. */
 function callsOf(events: LiveEvent[]): Call[] {
@@ -115,7 +120,7 @@ function callsOf(events: LiveEvent[]): Call[] {
       kind: u.kind ?? c.kind,
       status: u.status ?? c.status,
       title: u.title ?? c.title,
-      rawInput: { ...c.rawInput, ...u.rawInput },
+      rawInput: { ...c.rawInput, ...u.jig?.input, ...u.rawInput },
       paths: [...c.paths, ...pathsOf(u)],
     };
   });

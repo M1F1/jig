@@ -56,7 +56,7 @@ jig is a set of modules that can be used alone or together. They are joined by d
 | module | what it is for | commands |
 |---|---|---|
 | flow | workflows: compose them, check them, run them | `jig flow init \| plan \| check \| run \| graph ... \| watch \| steer \| acp \| plugins` |
-| trace | what happened and what became of it | `jig trace runs \| stats \| outcomes \| push` |
+| trace | what happened and what became of it | `jig trace runs \| stats \| show \| limits \| outcomes \| push` |
 | lab | evidence and recommendations | `jig lab bench ... \| experiment \| recommend \| policy check \| report --by-zone \| report --by-variant` |
 | context | what agents know beyond the task | `jig context` (reserved: comes next) |
 | ui | the browser UI, a package of its own (`packages/ui`, bin `jig-ui`) | `jig ui` |
@@ -276,6 +276,7 @@ jig bench --report b-... [--json] [--objective other.yaml]
 - The plan is repeat-major. Inside each repeat the tasks, and the variants of each task, are in a seeded shuffle (`--seed`, default 1). A benchmark stopped half way has covered every variant about equally, and drift (time of day, load, quota) hits them alike.
 - Every variant gets a dry run before the first run. The state is in `$JIG_HOME/bench/<bench-id>/state.json`, written after every run.
 - A harness failure (quota, timeout, crash, or a stage jig could not run) says nothing about the variant: the run is not counted, and `--resume` tries it again. Two in a row stop the benchmark. `--max-runs` stops it after n runs, to spread it over quota windows.
+- Before each run, the benchmark reads the latest subscription limit of the harnesses that run uses. If a window is at or above `--limit-stop` (default `0.9`; `1` turns it off) and its reset is still ahead, it stops cleanly (`stopped: five_hour limit at 92% for claude (resets 16:30). Resume: jig bench --resume b-...`) and counts nothing as a failure. Only Claude Code reports limits today.
 - `--resume` refuses when the suite (project, bases, `snapshot`, task ids, texts or splits) or a variant's fingerprint changed, and every run starts from the commit `base` pointed to at the start. The files your hidden checks read are in neither hash: do not edit them during a benchmark.
 
 ### Splits: dev and holdout
@@ -642,9 +643,25 @@ jig acp factory.yaml                                      # jig as an ACP agent 
 | `/stop` | ends the run; worktrees and branches stay |
 | `@<subtask> message` | in a swarm: a message for one agent (plain text goes to all) |
 | `/status`, `/stats`, `/help` | where the run is; tokens, time, tools and files so far |
+| `/detail status\|steps\|full\|raw` | in `jig watch` only: how much it shows from here on (not sent to the agent) |
 
-**What you see.** For each stage:
-- the agent's thoughts, edits and commands;
+**Detail levels,** the same in the terminal and the browser (`jig watch --detail <level>`):
+
+| level | shows |
+|---|---|
+| `status` | stages, gates, verdicts, handoffs, steering, questions waiting for you, subscription limits |
+| `steps` (default) | plus one line per tool call (its real title, then done or failed with its time) and the agent's messages |
+| `full` | plus thoughts, each call's input (a command, an edit as a diff) and output (cut at 20 lines in the terminal, 200 in the browser) |
+| `raw` | every event of the log, as JSON |
+
+`jig trace show <run | last> [--stage s] [--follow] [--detail level] [--json]` prints a run's trace the same way, live or afterwards.
+
+**The full trace is kept only if you ask.** While a run is live, its thoughts, messages, tool inputs and outputs are in `trace.ndjson` in the run's directory, and it is deleted when the run ends. The live log keeps what jig needs afterwards. To keep the trace: `jig run ... --trace keep`, `trace: keep` in the factory, or `trace: keep` in `$JIG_HOME/config.yaml` for every run on the machine (the flag wins, then the factory). `trace_keep_days: 14` in the same file deletes kept traces older than that.
+
+**While it runs.** In a terminal, a status line at the bottom ticks every second: the stage, its time, the context, the cost when known, and your plan's limits (`implement 2m14s · context 281k/1M · $1.23 · limit 5h 30% (resets 16:30) · 7d 22%`). `jig trace limits [--json]` shows the latest limits each harness reported.
+
+**What you see** at `steps` and above. For each stage:
+- the agent's messages, edits and commands;
 - every call through jig's MCP proxy, with the exact tool, arguments, status, time, response size, findings and budget left (`⚙ tracker__get_issue {"key":"ENG-1"}  ok · 0.0s · 253B`);
 - tokens per round (in / out / cached), context fill and the stop reason;
 - the files the stage created or changed.
@@ -698,7 +715,7 @@ jig ui [--port 4600] [--open] [--home dir]    # starts jig-ui (packages/ui)
 
 A local page over `$JIG_HOME/runs` (or `--home`), with no build step. It reads only the contracts, as any other UI would. The graph of a run comes from its `graph.json`; a run recorded before jig wrote that file shows no graph and says so.
 - **Runs:** the history, with filters (factory, topo, variant, model, status, task). A live run is marked and first. Select 2 to 6 runs and press Compare.
-- **Run:** the workflow graph (a swarm shows its agents and their messages), a timeline with a lane per stage visit and agent, the live feed as `jig watch` prints it, and the stats. While the run is live, a box steers it with the same commands as `jig watch` (`/approve` and `/reject` buttons appear at a human gate).
+- **Run:** the workflow graph (a swarm shows its agents and their messages), a timeline with a lane per stage visit and agent, the live feed, and the stats (elapsed time, context, cost and your plan's limits, ticking while the run is live). The feed has a switch for the detail level and filters for thoughts, tool calls, messages and jig events; a call can be opened or folded on its own. It follows the end until you scroll up, then marks new activity. While the run is live, a box steers it with the same commands as `jig watch` (`/approve` and `/reject` buttons appear at a human gate).
 - **Compare:** one column per run; differing values are highlighted and the best number per row is marked. It warns when the runs are not the same task.
 
 It serves on `127.0.0.1` only, because the live log holds content (agent text, diffs, your messages). Commands from the page need the `x-jig-ui` header and the server's own `Origin`, so other web pages cannot steer a run. The page puts every value from a run in as text, never as HTML, under `content-security-policy: default-src 'self'`.

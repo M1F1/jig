@@ -6,6 +6,10 @@ jig's modules (`flow`, `context`, `trace`, `lab`, `cli`, and the UI) are joined 
 |---|---|
 | `live.ts` | the live log: events, commands, readers and writers |
 | `stats.ts` | the stats reducer over the live log |
+| `trace-format.ts` | the condensed and the full agent update, merging them, and the names of the detail levels |
+| `trace.ts` | the live events as steps, and what each detail level shows |
+| `limits.ts`, `limit-readings.ts` | subscription limits: reading them from updates, and the latest across runs |
+| `machine.ts` | the machine's settings, and deleting old traces |
 | `summary.ts` | the run summary: one run as a row of a history table |
 | `run-files.ts` | `factory.json`, `graph.json`, `run.json` |
 | `telemetry.ts` | the telemetry schema, sink and reader |
@@ -25,8 +29,25 @@ The events of a run, and the commands that steer it. The format and its versioni
 
 | file | written by | read by |
 |---|---|---|
-| `live.ndjson` | flow (the kernel and the MCP proxy) | flow, context (lessons), trace (outcomes), lab (benchmarks, recommendations, mining), cli (`watch`, `steer`, `stats`, `acp`), ui |
+| `live.ndjson` | flow (the kernel and the MCP proxy) | flow, context (lessons), trace (outcomes), lab (benchmarks and their limit stop, recommendations, mining), cli (`watch`, `steer`, `stats`, `show`, `limits`, `acp`), ui |
 | `inbox.ndjson` | cli (`watch`, `steer`), ui | flow |
+
+## The full trace: `runs/<run>/trace.ndjson`
+
+The agents' updates in full: thoughts, messages, tool inputs and outputs. The format is in [LIVE.md](LIVE.md#the-full-trace-tracendjson).
+
+Written by **flow** while the run is live. Deleted by **flow** when the run ends unless the run keeps it (`trace: keep`), and by **cli** and **ui** once it is older than `trace_keep_days`, when they list runs. Read by **cli** (`watch`, `trace show`) and **ui**. Nothing else may need it: what jig reads after a run is in the live log.
+
+## The machine's settings: `config.yaml`
+
+Written by a person, in `$JIG_HOME`. Optional.
+
+| field | what |
+|---|---|
+| `trace` | `keep` or `live`: the default for runs on this machine. `jig flow run --trace` wins over the factory's `trace`, which wins over this |
+| `trace_keep_days` | kept traces older than this many days (by their last write) are deleted by any command that lists runs |
+
+Read by **flow** (a run does not start with a file that has a problem), **cli** and **ui**.
 
 ## `runs/<run>/factory.json`
 

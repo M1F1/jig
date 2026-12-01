@@ -11,9 +11,9 @@ import { JIG_ROOT } from "./root.ts";
 
 const VERSION = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;
 
-/** Edge: the hash of the full config (experiments left out), its plugins, prose and rubrics. */
+/** Edge: the hash of the full config (experiments and `trace` left out), its plugins, prose and rubrics. */
 export function fingerprint(l: Loaded, plugins: Map<string, Plugin>): string {
-  const { experiments: _e, ...cfg } = l.cfg;
+  const { experiments: _e, trace: _t, ...cfg } = l.cfg;
   const used = [...new Set(Object.values(cfg.slots).flatMap((g) => Object.values(g).map((r) => r.plugin)))].sort();
   const pl = used.map((id) => (id === "identity" || id === JUDGE ? id : `${id}@${plugins.get(id)?.manifest.version}#${plugins.get(id)?.hash}`));
   // prose is part of the config: hash its content, not its path

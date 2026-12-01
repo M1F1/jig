@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Billing, Stage } from "./config.ts";
 import { denyPrefixes, native } from "./permissions.ts";
+import { type LimitsReader, claudeLimits } from "@jig/contracts/limits.ts";
 import { which } from "@jig/contracts/util.ts";
 
 export type Launch = {
@@ -42,6 +43,8 @@ export type HarnessAdapter = {
    * `end_turn` (e.g. an exhausted plan). Read in memory only; only the returned code is recorded.
    */
   replyStatus?: (reply: string) => string | undefined;
+  /** Pure: the subscription limits a session/update reports. Absent for a harness that reports none. */
+  limitsOf?: LimitsReader;
   /** Pure: how to start the agent and what its isolated home (credentials only) must contain. */
   plan: (home: string, stage: Stage, binDirs: string[]) => { launch: Launch; home: HomeSetup };
 };
@@ -70,8 +73,13 @@ const opencode: HarnessAdapter = {
   }),
 };
 
+/** Claude Code says an exhausted limit as its last line: `You've hit your 5-hour limit · resets 3:40pm`. */
+const CLAUDE_LIMIT_HIT = /(?:^|\n|: )[ \t]*You['’]ve hit your [\w -]{0,40}?limit[ \t]*[·∙•|][ \t]*resets [^\n]{1,60}$/i;
+
 const claude: HarnessAdapter = {
   id: "claude",
+  replyStatus: (reply) => (CLAUDE_LIMIT_HIT.test(reply.trimEnd()) ? "harness_quota" : undefined),
+  limitsOf: claudeLimits,
   apiKeys: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
   bin: "claude-agent-acp",
   hint: "bun add -d @agentclientprotocol/claude-agent-acp@0.113.0 (and Claude Code: `claude` on PATH)",
@@ -195,6 +203,7 @@ const fake: HarnessAdapter = {
   bin: "bun",
   hint: "tests only: set JIG_FAKE_AGENT",
   mcpApproval: codexMcpApproval,
+  limitsOf: claudeLimits, // it reports limits as Claude Code does
   plan: () => ({ launch: { cmd: process.execPath, args: [process.env.JIG_FAKE_AGENT ?? ""], env: {} }, home: noHome }),
 };
 

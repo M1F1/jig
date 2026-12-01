@@ -159,6 +159,9 @@ export const Factory = z
     skeleton: z.string().default("sdlc@1"),
     runner: Runner.optional(), // default: host; a stage may override
     billing: Billing.optional(), // default: subscription; a stage may override
+    // whether runs keep the full trace of their agents (docs/specs/live-usage.md); no default: the machine
+    // may say. Not part of fp: it changes nothing a run does
+    trace: z.enum(["keep", "live"]).optional(),
     plugin_dirs: z.array(z.string()).default([]),
     slots: z.record(z.string(), z.record(z.string(), SlotRef)).default({}),
     mcp: z.record(z.string(), McpServer).default({}),

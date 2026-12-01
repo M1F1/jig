@@ -13,7 +13,7 @@ import { COMMANDS, type Live, type LiveEvent, type LiveState, handoffLine, parse
 import { createPeer, lineReader } from "@jig/contracts/rpc.ts";
 import { runWorkflow } from "../flow/run.ts";
 import { policyRunFor } from "../lab/policy-run.ts";
-import { type RunStats, emptyStats, reduceStats, statsMarkdown, toolsLine } from "@jig/contracts/stats.ts";
+import { type RunStats, emptyStats, reduceStats, statsMarkdown, toolsLine, withClock } from "@jig/contracts/stats.ts";
 import { helpText } from "./watch.ts";
 
 type PlanEntry = { content: string; priority: "high" | "medium" | "low"; status: "pending" | "in_progress" | "completed" };
@@ -225,7 +225,8 @@ export function serveAcp(p: { factory: string; variant: string; version: string 
     if (input.c === "help") return sayDone(s, helpText());
     if (input.c === "status") return sayDone(s, s.live ? statusLine(s.state) : "No run yet: your first message is the task.");
     if (input.c === "error") return sayDone(s, input.message);
-    if (input.c === "stats") return sayDone(s, `\n${statsMarkdown(s.map.stats)}`);
+    if (input.c === "stats") return sayDone(s, `\n${statsMarkdown(withClock(s.map.stats, Date.now()))}`);
+    if (input.c === "detail") return sayDone(s, "/detail changes what jig watch shows; the editor shows everything.");
     if (!s.live) {
       if (input.c !== "steer") return sayDone(s, "No run is active: write the task to start one.");
       s.state = { stages: {} };

@@ -129,6 +129,8 @@ export function timelineOf(events: LiveEvent[]): Timeline {
     return ls;
   }, []);
   const known = new Set(lanes.map((l) => l.key));
+  // a call's real title may come only in a later update: the latest one it has names it
+  const titles = new Map(events.flatMap((e) => (e.e === "agent" && e.update?.toolCallId && e.update.title ? [[`${lane(e)}/${e.update.toolCallId}`, String(e.update.title)] as const] : [])));
   const marks = events.flatMap((e): Mark[] => {
     const t = rel(e);
     switch (e.e) {
@@ -139,7 +141,7 @@ export function timelineOf(events: LiveEvent[]): Timeline {
       case "tool":
         return known.has(lane(e)) ? [{ lane: lane(e), t, kind: "tool", label: `${e.server}__${e.tool}`, ok: e.status === "ok" && !(e.findings ?? 0), ms: e.ms }] : [];
       case "agent":
-        return e.update?.sessionUpdate === "tool_call" && known.has(lane(e)) ? [{ lane: lane(e), t, kind: "tool", label: String(e.update.title ?? e.update.kind ?? "tool"), ok: true }] : [];
+        return e.update?.sessionUpdate === "tool_call" && known.has(lane(e)) ? [{ lane: lane(e), t, kind: "tool", label: titles.get(`${lane(e)}/${e.update.toolCallId}`) ?? String(e.update.title ?? e.update.kind ?? "tool"), ok: true }] : [];
       case "permission":
         return !e.allow && known.has(lane(e)) ? [{ lane: lane(e), t, kind: "permission", label: e.key, ok: false }] : [];
       default:

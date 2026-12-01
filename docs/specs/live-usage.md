@@ -1,6 +1,50 @@
 # Spec: live time, context, cost and subscription limits (`live-usage`)
 
-Status: draft. It builds on `docs/specs/modules.md`: file names below are the modules' files, wherever that spec placed them.
+Status: implemented. It builds on `docs/specs/modules.md`: file names below are the modules' files, wherever that spec placed them.
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Placement**
+- The pure readers are in `@jig/contracts`, because the UI needs them: `trace.ts` (steps and levels), `trace-format.ts` (condensing, merging, level names), `limits.ts` (`limitsOf`, the latest reading, formatting), `limit-readings.ts` (reading the logs) and `machine.ts` (`config.yaml`, retention). An adapter's `limitsOf` in `harness.ts` is that reader. The `fake` harness reads limits as Claude does.
+- The UI page runs the contracts' own `stats.ts`, `trace.ts` and `limits.ts`: the server serves them under `/contracts/` with their types stripped. The feed is `packages/ui/static/feed.js`, which the arch check does not follow (as `app.js`).
+- The bench stop rule and the harnesses of a cell (stages, swarm roles, judges) are in `lab/bench.ts`.
+
+**Live figures**
+- `elapsed`, `started` and `ended` are new fields of a stage's stats (and of the run's). `ms` stays the kernel's measure and is 0 while a visit runs.
+- A cost known before the first turn ends now counts in the run's cost (UI list and compare).
+- The context is written `281k/1M` in `jig stats`, `jig watch` and the UI. The Markdown stats (editors) gained a context column.
+- `jig watch` has a status line only when its output is a terminal. While it shows, jig reads the keyboard itself and shows what is typed on that line. Streaming text that pauses for a second gets a line break, so the line can be drawn.
+- The status line shows a window's reset only when it is less than a day away. It shows the limits of the harnesses running now.
+
+**Steps and levels**
+- A terminal cannot rewrite earlier lines, so `jig watch` prints a call's line when its real title is there, and its end on a second line (`└ done 1.2s`, with the title again if other lines came between). A call is held back only while its input is announced as empty (Claude Code's generic first title). `jig trace show` without `--follow` and the UI show each call once.
+- A call's title is cut to its first line (120 characters) in the terminal; `full` shows the whole command as its input. At `full` the terminal cuts inputs at 20 lines too, and the UI at 200. "See all" in the terminal is `jig trace show <run> --detail raw`.
+- At `steps`, `jig watch` no longer prints the first line of each thought: thoughts are `full`'s. Calls to jig's own tools are left to the proxy's lines at `steps`, and shown at `full`.
+- `/detail` upward reprints the latest step still going on (one, also in a swarm).
+- A limit line appears when a harness's status or a window's percentage changes.
+- `jig trace show --json` prints every step unless `--detail` is given; a step's `events` are included only at `raw`. With `--follow`, a step is printed again each time it changes, under the same `key`.
+
+**The two files**
+- Agent lines carry `n`, the same in both files: `ts`, stage and visit alone do not tell two updates apart. `usage_update` has no `n` and is not written to the trace.
+- A condensed update keeps two things beyond the list in the text, under `jig`: for a tool call, the command and path fields of its input (`input`) and the paths of its locations and content (`paths`). Without them the metrics `checked_last` and `reverted_edits` would be lost. A command can therefore stay in the live log in full, as it already does in a title and in a permission's `subject`.
+- The live contract stays v1, though `agent.update` in `live.ndjson` now holds less than it did. A reader outside jig that needs content must read the trace.
+- What each reader of agent updates needs, and what moved or was lost:
+  - stats and the summary: the tool kind and `usage_update`, both kept;
+  - metrics (benchmarks, recommendations, `lab report`): kind, status, title, `jig.input` and `jig.paths`;
+  - the UI's timeline: titles, kept (it now uses a call's latest);
+  - `jig acp` and `jig flow run --watch`: they get full updates in the process, unchanged;
+  - `jig watch`, `jig trace show`, the UI: after a `live` run, message and thought text, tool inputs and outputs and plan entries are gone;
+  - lessons, outcomes, mining and the swarm's team messages read no agent updates.
+- `trace` is not part of a factory's fingerprint or topology.
+- `jig experiment` takes `--trace` too. `jig bench` follows the factory and the machine.
+- The age of a kept trace is the time of its last write. Commands that list runs are `trace runs`, `trace outcomes`, `trace limits`, `lab recommend`, `lab report --by-zone`, any command given `last`, and the UI's run list.
+- A `live` run whose process is killed leaves its trace behind; only `trace_keep_days` removes it.
+
+**Limits and quota**
+- `resets_at` is in milliseconds since the epoch, as jig's other times.
+- The quota reply is matched only as the last line of a reply (or of the turn's error), so an agent that quotes it does not fail its stage. Message chunks with different `messageId`s are read as separate lines.
+- A `rejected` status counts when it is the visit's latest.
+- A benchmark stopped by a limit exits with 0, as one stopped by `--max-runs`. `--limit-stop` is not stored in the benchmark: give it again when resuming. A window without a reset time stops nothing.
 
 ## Why
 

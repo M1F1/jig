@@ -6,8 +6,10 @@ import { join, resolve } from "node:path";
 import {
   type BenchReport, type BenchState, FAILURES_IN_A_ROW, type CellStatus, HOLDOUT_REMINDER, type HoldoutEntry, type SplitFilter, type Stop, type Suite, type Task,
   benchPlan, benchReport, cellDone, holdoutWarning, lensOf, loadSuite, nextCells, pendingCells, planSummary, resumeProblems, runNumbers, shouldStop, splitTasks, taskRef,
+  LIMIT_STOP, harnessesOf, limitMessage, limitStop,
 } from "./bench.ts";
 import { parse } from "yaml";
+import { latestLimits } from "@jig/contracts/limit-readings.ts";
 import { readLive } from "@jig/contracts/live.ts";
 import { runRecord } from "../flow/metrics.ts";
 import { type CriterionCalibration, calibration, judgedFrom, parseLabels } from "../flow/judge.ts";
@@ -110,8 +112,8 @@ export function planBench(p: BenchInput) {
   return { factory: base.path, suite, split, tasks, holdout, kinds, lens, zoning, variants, repeats, plan: benchPlan(tasks, variants, repeats, p.seed), summary: planSummary(tasks.length, variants.length, repeats) };
 }
 
-export type BenchOutcome = { id: string; stopped?: Stop | "config_changed" };
-type Options = { maxRuns?: number; say?: (line: string) => void };
+export type BenchOutcome = { id: string; stopped?: Stop | "config_changed" | "limit" };
+type Options = { maxRuns?: number; limitStop?: number; say?: (line: string) => void };
 
 /** Edge: a dry run of every variant: a run must not start on a config that cannot work here. */
 async function checkVariants(factory: string, variants: string[], project: string, say: (line: string) => void) {
@@ -162,6 +164,13 @@ async function runCells(initial: BenchState, suite: Suite, o: Options): Promise<
     if (fingerprintOf(l) !== s.fp[cell.variant]) {
       say(`\nstopped: variant ${cell.variant} changed while the benchmark ran; its numbers would mix two configs`);
       return { id: s.id, stopped: "config_changed" };
+    }
+    // before the cell: a run that hits the subscription's limit is wasted
+    const now = Date.now();
+    const full = limitStop(latestLimits(join(JIG_HOME, "runs")), harnessesOf(l.cfg), o.limitStop ?? LIMIT_STOP, now);
+    if (full) {
+      say(`\n${limitMessage(full, s.id, now)}`);
+      return { id: s.id, stopped: "limit" };
     }
     say(`\n[${index + 1}/${s.cells.length}] ${cell.task} × ${cell.variant} (repeat ${cell.repeat})`);
     const at = placeOf(s, suite.project, cell.task, l.cfg.workspace.link);

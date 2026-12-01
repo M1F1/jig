@@ -27,6 +27,8 @@ import type { RunPolicy } from "./run-policy.ts";
 import { describe } from "./graph.ts";
 import type { GraphJson } from "@jig/contracts/run-files.ts";
 import { JIG_HOME, addArgs, binDirs, git, linkWorkspace, sha } from "@jig/contracts/util.ts";
+import { readMachine, traceMode } from "@jig/contracts/machine.ts";
+import type { TraceMode } from "@jig/contracts/trace.ts";
 import { JIG_ROOT } from "./root.ts";
 import { captureEnv, envId } from "./env.ts";
 import { agentStage, orchestratorBrief, parseSubtasks, pool, subtasksCheck, swarmHandoff, swarmStatus } from "./swarm.ts";
@@ -45,7 +47,21 @@ export type AgentEvent =
   | { t: "tool_update"; id: string; status: string }
   | { t: "usage"; used?: number; size?: number; cost?: number }
   | { t: "permission"; key: string }
-  | { t: "reply"; text: string }; // agent message text: in memory only, never recorded
+  | { t: "limit"; status: string } // what the harness says about its subscription limit
+  | { t: "reply"; text: string; id?: string }; // agent message text: in memory only, never recorded
+
+/** Pure: the agent's reply: its message chunks, one message per line start. */
+export const replyOf = (events: AgentEvent[]) =>
+  events.reduce(
+    (a, e) => (e.t === "reply" ? { id: e.id, text: `${a.text}${a.text && e.id !== a.id ? "\n" : ""}${e.text}` } : a),
+    { text: "" } as { id?: string; text: string },
+  ).text;
+
+/** Pure: did the harness last say its limit refuses requests? */
+export const limitRejected = (events: AgentEvent[]) => events.flatMap((e) => (e.t === "limit" ? [e.status] : [])).at(-1) === "rejected";
+
+/** Pure: a visit that failed while the harness's limit refused requests failed for that. */
+export const quotaStatus = (status: string, rejected: boolean) => (rejected && status !== "pass" && status !== "stopped" ? "harness_quota" : status);
 
 const inc = (o: Record<string, number>, k: string) => ({ ...o, [k]: (o[k] ?? 0) + 1 });
 
@@ -71,7 +87,7 @@ const stripUndefined = <T extends object>(o: T) => Object.fromEntries(Object.ent
 export function toEvents(u: any): AgentEvent[] {
   if (u?.sessionUpdate === "tool_call") return [{ t: "tool_call", id: u.toolCallId, kind: u.kind ?? "other", status: u.status ?? "pending" }];
   if (u?.sessionUpdate === "tool_call_update" && u.status) return [{ t: "tool_update", id: u.toolCallId, status: u.status }];
-  if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") return [{ t: "reply", text: u.content.text }];
+  if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") return [{ t: "reply", text: u.content.text, ...(typeof u.messageId === "string" ? { id: u.messageId } : {}) }];
   if (u?.sessionUpdate === "usage_update")
     return [{
       t: "usage",
@@ -452,6 +468,8 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
       if (mcpCall) mcpCalls.set(mcpCall.id, mcpCall);
       if (update?.sessionUpdate === "tool_call_update" && ["completed", "failed"].includes(update.status)) mcpCalls.delete(update.toolCallId);
       log.push(...toEvents(update));
+      const limit = adapter(harness).limitsOf?.(update)?.status;
+      if (limit) log.push({ t: "limit", status: limit });
       live.emit({ e: "agent", ...at, update });
     },
     request: (method, params) => {
@@ -584,16 +602,17 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     turnActive = true;
     const r = await s.conn
       .request("session/prompt", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, stage.timeout_s * 1000)
-      .then((x: any) => ({ stop: String(x?.stopReason ?? "unknown"), usage: (x?.usage ?? {}) as Record<string, number> }))
-      .catch((e: Error) => ({ stop: /timeout/.test(e.message) ? "timeout" : "agent_error", usage: {} as Record<string, number> }))
+      .then((x: any) => ({ stop: String(x?.stopReason ?? "unknown"), usage: (x?.usage ?? {}) as Record<string, number>, error: "" }))
+      .catch((e: Error) => ({ stop: /timeout/.test(e.message) ? "timeout" : "agent_error", usage: {} as Record<string, number>, error: e.message }))
       .finally(() => (turnActive = false));
     if (r.stop === "timeout") s.conn.notify("session/cancel", { sessionId: s.sessionId });
     // a resumed session that rejects the prompt before doing anything cannot continue
     if (!announced && r.stop === "agent_error" && !human.stopped) return { stop: r.stop, tokens: 0, refused: true };
     announce();
     const events = log.slice(start);
-    const reply = events.flatMap((e) => (e.t === "reply" ? [e.text] : [])).join("");
-    const stop = s.adapter.replyStatus?.(reply) ?? r.stop;
+    // an exhausted plan is said in the reply, or in the error the turn failed with
+    const said = s.adapter.replyStatus?.(replyOf(events)) ?? s.adapter.replyStatus?.(r.error) ?? r.stop;
+    const stop = isHarnessFailure(said) ? quotaStatus(said, limitRejected(log)) : said;
     const t = summarizeTurn(events);
     const after = treeOf(wt, index, linked);
     if (round === 1) contextStart = t.start;
@@ -696,7 +715,8 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     sink.emit(ctx, { span: "verdict", approve: verdict.approve, comments: verdict.comments.length });
     live.emit({ e: "verdict", ...at, ...verdict });
   }
-  const status = g.status === "stopped" ? "stopped" : finalStatus(g.status, hidden, stage.require, usedTools, stage.verdict ? (verdict ?? null) : undefined);
+  const judged = g.status === "stopped" ? "stopped" : finalStatus(g.status, hidden, stage.require, usedTools, stage.verdict ? (verdict ?? null) : undefined);
+  const status = quotaStatus(judged, limitRejected(log));
   const guard = l.cfg.context_guard;
   const context = guard.enabled && !resumed && !lessons.shown.length
     ? contextVerdict(contextHistory(ev, { fp: ctx.fp, stage: ctx.stage!, harness }, ctx.run), contextStart, guard.tolerance, guard.min_samples)
@@ -909,6 +929,8 @@ export type RunInput = {
   origin?: { project: string; commit: string };
   /** The benchmark the run belongs to, as the lesson pool needs it: its id, start and the suite's holdout tasks. */
   bench?: PoolContext["bench"];
+  /** Whether the run keeps its full trace (`--trace`); without it the factory says, then the machine. */
+  trace?: TraceMode;
 };
 
 /** Edge: the lesson pool of a run; empty, and nothing read, when no stage of the factory asks for lessons. */
@@ -926,6 +948,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   // before anything is written: a run an enforced policy refuses never starts
   const policy = p.policy;
   if (policy?.refusal && !p.benchmark) throw new Error(policy.refusal);
+  const trace = traceMode(p.trace, p.l.cfg.trace, readMachine(JIG_HOME).trace);
   const run = `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const runDir = join(JIG_HOME, "runs", run);
   mkdirSync(runDir, { recursive: true });
@@ -944,7 +967,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   writeFileSync(join(runDir, "factory.json"), JSON.stringify({ fp, topo: topology(p.l.cfg), variant: p.l.variant, factory: p.l.path, config: p.l.cfg }, null, 2));
   // its graph, so a reader draws it without knowing how edges follow from a config
   writeFileSync(join(runDir, "graph.json"), JSON.stringify(describe(p.l.cfg) satisfies GraphJson, null, 2));
-  const live = createLive(runDir);
+  const live = createLive(runDir, { keepTrace: trace === "keep" });
   const human: Human = { live, stopped: false, notes: [], total: 0, stage: 0 };
   live.onCommand((c) => {
     if (c.c !== "approve" && c.c !== "reject") {
@@ -974,7 +997,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
   const head = git(project, ["rev-parse", p.base ?? "HEAD"]); // where the run starts from
   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env), ...policy?.telemetry });
-  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, base: head, bfp, ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
+  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, base: head, bfp, trace, ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit
