@@ -52,15 +52,17 @@ used by several modules goes to the lowest one that needs it.
 ### Layers
 
 ```
-adapters    cli · acp · watch · trace/report · lab/report · push · ui server    people and editors
+adapters    cli · wiki (cli) · acp · watch · trace/report · lab/report · push · ui server    people and editors
 kernel      run · check · session · proxy · env · snapshot · judge-run ·        runs agents, git, processes
             lock-run · subtasks-check · bench-run · bench-mine · policy-run ·
-            lessons-run · outcome-run · scan-run · workspace-run · mcp-run
+            lessons-run · outcome-run · scan-run · workspace-run · mcp-run ·
+            wiki-read · wiki-run
 domain      config · compose · lock · graph · permissions · swarm · team · plugins · harness ·   pure rules over configs and logs
             runner · metrics · numbers · judge · review · fingerprint ·
             run-policy · root · lessons · task-text · outcome · bench · mine ·
             objective · policy · names · ui-data · project · commands · markers ·
-            analysis · relations · map · insights · render · answers · gates · gitlog
+            analysis · relations · map · insights · render · answers · gates · gitlog ·
+            wiki (context) · wiki-plan
 contracts   live · stats · summary · trace · trace-format · limits ·            formats and small helpers
             limit-readings · models · machine · telemetry · run-files · bench-state ·
             rpc · util

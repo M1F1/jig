@@ -79,6 +79,7 @@ export const stageFiles = (stageDir: string) => ({
   visit: join(stageDir, "visit"),
   lessons: join(stageDir, "lessons.json"), // the pool the history__* tools serve
   context: join(stageDir, "context.json"), // the project workspace the context__* tools serve
+  proposals: join(stageDir, "proposals"), // what context__wiki_propose wrote, until the kernel files it
 });
 
 export type OpenedSession = {
@@ -193,6 +194,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     visitFile: p.stage.session === "resume" ? files.visit : undefined,
     history: lessonsMode(p.stage) ? files.lessons : undefined,
     context: p.stage.context ? files.context : undefined,
+    proposals: p.stage.context ? files.proposals : undefined,
     base: p.base,
   };
   const proxyPath = join(p.stageDir, "proxy.json");

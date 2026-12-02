@@ -431,7 +431,7 @@ describe("the tools", () => {
     expect(s).toContain("line 40");
     expect(s).not.toContain("line 41");
     expect(s).toContain(contextToolNames().join(", "));
-    expect(contextToolNames()).toEqual(["context__overview", "context__repo", "context__insights", "context__search"]);
+    expect(contextToolNames()).toEqual(["context__overview", "context__repo", "context__insights", "context__search", "context__wiki", "context__wiki_propose"]);
   });
 });
 

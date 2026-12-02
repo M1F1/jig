@@ -37,7 +37,8 @@ describe("command namespaces", () => {
     for (const argv of [["flow"], ["trace", "--help"], ["lab", "-h"], ["context"]]) expect(resolveCommand(argv)).toEqual({ do: "help" });
     expect(resolveCommand(["context", "onboard", "p", "/repo", "--gh"])).toEqual(run("context-onboard", "p", "/repo", "--gh"));
     expect(resolveCommand(["context", "show", "p", "--json"])).toEqual(run("context-show", "p", "--json"));
-    expect(resolveCommand(["context", "wiki"])).toMatchObject({ do: "fail" });
+    expect(resolveCommand(["context", "wiki", "status", "p"])).toEqual(run("context-wiki", "status", "p"));
+    expect(resolveCommand(["context", "ask"])).toMatchObject({ do: "fail" });
   });
 
   test("an unknown command of a namespace fails, a command of another one too", () => {

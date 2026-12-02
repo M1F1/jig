@@ -14,6 +14,7 @@ import { runJudge } from "./judge-run.ts";
 import { type PoolContext, type PoolEntry, lessonsSection } from "../context/lessons.ts";
 import { committedAt, lessonPool, saveDiff } from "../context/lessons-run.ts";
 import { workspaceDir } from "../context/project.ts";
+import { fileProposals } from "../context/wiki-run.ts";
 import { promptSection, workspaceCommit } from "../context/workspace-run.ts";
 import { type FileChange, type FileDiff, type Live, type LiveEvent, type SessionStart, createLive, lineCounts, liveFile } from "@jig/contracts/live.ts";
 import { type ReportedModel, emptyModels, modelOfUpdate, reduceModels, runModelIds, tally } from "@jig/contracts/models.ts";
@@ -442,6 +443,15 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const linked = resumed?.linked ?? linkWorkspace(p.project, wt, l.cfg.workspace.link);
   const files = stageFiles(stageDir);
   [files.verdict, files.note].forEach((f) => rmSync(f, { force: true }));
+  // what the agent proposed for the project's wiki goes to the workspace, however the visit ends
+  if (stage.context)
+    opened(async () => {
+      try {
+        fileProposals(workspaceDir(JIG_HOME, stage.context!), files.proposals);
+      } catch (e) {
+        p.say(`  ${id}: the wiki proposals stay in ${files.proposals}: ${(e as Error).message}\n`);
+      }
+    });
   if (stage.session === "resume") writeFileSync(files.visit, String(p.visit));
   const mode = lessonsMode(stage);
   if (mode) writeFileSync(files.lessons, JSON.stringify(p.pool));

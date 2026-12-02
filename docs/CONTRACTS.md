@@ -118,6 +118,23 @@ Written by **context** (`jig context onboard`, `jig context refresh`); a git rep
 
 The workspace stays on the machine. A run's stage reads a copy of it, `context.json` in the stage's directory (the proxy serves the `context__*` tools from it, also in a container).
 
+### The wiki: `projects/<name>/wiki/`
+
+Pages written by an agent in a run of `jig context wiki` (merged into the workspace as a `wiki:` commit with a `Jig-Run: <run>` trailer) and by `jig context wiki accept`. Written and read by **context**; served by the `context_wiki` and `context_search` tools; run by **cli** with **flow**.
+
+| path | what |
+|---|---|
+| `index.md` | every page as a relative link; no front matter |
+| `overview.md`, `repos/<repo>.md`, `parts/<repo>/<part>.md`, `concepts/`, `decisions/`, `guides/<slug>.md` | the pages |
+| `proposals/<id>.md` | a proposal waiting for a person |
+| `.factory.yaml`, `.prose.md` | the compile's factory, written anew each time; not committed |
+
+A page starts with front matter: `title`, `kind` (overview, repo, part, concept, decision, guide), `sources` (`{repo, path, blob}` or `{repo, commit}`; `blob` is the file's git object id at the scanned commit, which is how staleness is told) and `updated`. Claims cite `[repo:path:line]`, `[repo:path:line-line]` or `[repo@commit]`.
+
+A proposal's front matter is `page`, `title`, `sources`, `run`, `stage` and `created`; its body is the text. **flow**'s proxy writes it to `proposals/` in the stage's directory, and the kernel has **context** move it here and commit it.
+
+`projects/<name>/.sources/` holds copies of the repos' files for a compile (not committed).
+
 ## Files one module keeps for itself
 
 `runs/<run>/diff.patch` (the run's final diff) is written and read by **context**: the kernel asks it to save the diff when a run ends.

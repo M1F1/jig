@@ -210,7 +210,7 @@ jig context mcp acme                                           # the tools as an
 jig flow init factory.yaml --from-context acme --repo acme-cli # a factory with the repo's own commands as gates
 ```
 
-**In a flow**, a stage (or the factory, for all its agent stages) may say `context: acme`. The agent then gets the tools `context__overview`, `context__repo`, `context__insights` and `context__search`; the stage's first prompt gets `## Project context` with the first 40 lines of `MAP.md`; calls count in the metric `context_calls`; the run's `run.start` in the live log records the workspace's commit as `context_commit`. `context` is part of the fingerprint, not of the topology. Nothing of the workspace goes to telemetry: only the numbers of the tool calls.
+**In a flow**, a stage (or the factory, for all its agent stages) may say `context: acme`. The agent then gets the tools `context__overview`, `context__repo`, `context__insights`, `context__search`, `context__wiki` and `context__wiki_propose` (see the wiki below); the stage's first prompt gets `## Project context` with the first 40 lines of `MAP.md`; calls count in the metric `context_calls`; the run's `run.start` in the live log records the workspace's commit as `context_commit`. `context` is part of the fingerprint, not of the topology. Nothing of the workspace goes to telemetry: only the numbers of the tool calls.
 
 **The project's MCP servers** (an issue tracker, a database, error tracking) go in `project.yaml`:
 
@@ -222,6 +222,24 @@ mcp:
 `env` names variables, never values; the proxy reads them from your environment. A stage with `context: acme` allows a server's tools like any other: `mcp: {tracker: [get_issue]}`. `jig flow check` checks that each server starts and lists its tools. jig never installs a server's package, or `gh`.
 
 `jig flow init --from-context` writes one `implement` stage with `context` and gates from the repo's commands, in the order `lint`, `typecheck`, `arch`, `test`, as the `command` plugin. It prints which commands it chose and why, and which it found but left out (watchers, fixers, builds, formatters).
+
+## A project wiki
+
+The scan gives facts; the wiki gives explanations: what each part is for, the domain's words, why it is built this way, where to start. An agent compiles it from the repos into linked markdown pages in the workspace (`wiki/`), each claim cited, each page recording the blobs of the files it was written from.
+
+```sh
+jig context wiki acme --plan                    # the pages and what they would read; no tokens
+jig context wiki acme [--harness claude]        # compile: a jig run, gated by the wiki lint
+jig context wiki status acme                    # fresh, stale (and why), missing, proposals, last compile
+jig context wiki acme --update                  # only the stale and the missing pages
+jig context wiki lint acme                      # the same lint as the gate
+jig context wiki proposals acme                 # what agents proposed while working
+jig context wiki accept acme <id> [--compile]   # or: jig context wiki reject acme <id>
+```
+
+The agent reads copies of the repos at their scanned commits and may edit only the wiki. A pass is merged into the workspace as a `wiki:` commit; a failure merges nothing. The run is an ordinary one (`jig trace runs`, the UI). It is refused above 80% of the five-hour limit unless `--force`. `jig context refresh` says how many pages became stale and never compiles.
+
+Agents read the wiki with `context_wiki` and `context_search`. In a flow with `context:`, they may file what they learned with `context__wiki_propose`; it changes no page until you accept it.
 
 ## Lessons from earlier runs
 

@@ -1,6 +1,36 @@
 # Spec: onboarding to a project, part 2: a wiki the agents write and keep fresh (`context-wiki`)
 
-Status: draft. It builds on `docs/specs/context.md` and `docs/specs/context-tuning.md` (both implemented).
+Status: implemented. It builds on `docs/specs/context.md` and `docs/specs/context-tuning.md` (both implemented).
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Read-only repos**
+- The agent never gets the repos themselves. Before a run, jig writes the **regular files of each repo's scanned commit** to `projects/<name>/.sources/<repo>/` (links and files over 1 MB left out), with `<repo>.files` (blob, lines, path) and `<repo>.log` (the last 1000 commits with their messages). `.sources` is linked into the worktree (`workspace.link`; mounted read-only in a container). Uncommitted changes of a repo are not seen.
+- The stage has no shell, and may edit `wiki/**` only (not `wiki/proposals/` or dot files). On the host this rests on the harness asking for permission, as for any stage; a harness that wrote without asking could change the copy or the worktree, but knows no path of a repo from jig's prompt. `MAP.md`, which the agent reads, does name the repos' paths: writes there are outside the worktree and rejected.
+- A branch that changed anything but wiki pages is not merged.
+
+**The plan**
+- A part is `<container>/<name>` under `packages`, `apps`, `crates`, `services`, `libs` or `src`, else a top directory; test, docs, examples, bench, spike, fixtures and dot directories are none. Its page is `parts/<repo>/<dir with - for />.md`.
+- A decision log is each `DECISIONS.md` (any directory), and `docs/adr/` and `docs/decisions/` as one log each.
+- `--max-pages` cuts the plan (overview, repos, parts, decisions, in that order). For the agent's own pages it is only said in the prose: the lint does not count pages.
+- The estimate counts distinct source files and their bytes.
+
+**The run**
+- The factory and prose are `wiki/.factory.yaml` and `wiki/.prose.md`, ignored by the workspace's git (jig adds a `.gitignore` and commits it). The stage has `max_rounds: 3` and a timeout of an hour; its task id is `wiki`. A live dry run comes first (`--skip-check` leaves it out). The watching flags are `--watch`, `--detail` (which implies it) and `--trace`.
+- The limit check reads the latest reading of the chosen harness only; a window past its reset does not count.
+- With `--update` or `--only`, the stage may edit only the listed pages and `index.md`, and under a stale page outside the list, errors about its sources and citations only warn.
+- Before the merge, jig sets the blobs (and `updated`) of the pages the run wrote to the scanned ones, so the agent's copying cannot make a page look stale or fresh. A page the run did not change stays stale.
+- The merge commit has a `Jig-Run:` trailer, by which `wiki status` knows the last compile.
+
+**The lint**
+- `index.md` is the list of pages, not a page: no front matter, no citations. Citations and links in code (fenced or inline) do not count. A citation may be a range (`[repo:path:3-9]`). A commit must exist in the repo; it need not be an ancestor of the scanned one.
+- Orphans: links from `index.md` do not count, and `overview.md` is never one.
+
+**Proposals**
+- A page path is `overview.md`, `repos/`, `concepts/`, `decisions/`, `guides/<slug>.md` or `parts/<repo>/<slug>.md`; the text is at most 10 KB.
+- The proxy writes a proposal into the stage's directory (a container has no workspace); the kernel moves it to `wiki/proposals/` and commits it when the visit ends.
+- Accepting demotes the text's `#` and `##` headings, adds a `Sources:` line with citations when the text has none, and adds the page to `index.md`. Sources the page already had keep their blobs, so a stale page stays stale. Lint errors of the page are printed, and do not stop the accept.
+- `context__wiki_propose` is among the tools of every stage with `context`, so the list of context tools in a flow is six; `jig context mcp` has five (no proposing).
 
 ## Why
 

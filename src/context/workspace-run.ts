@@ -9,12 +9,13 @@ import { type RepoInsights, buildInsights } from "./insights.ts";
 import { type RepoMap, buildRepoMap } from "./map.ts";
 import { type ProjectMap, insightsDiff, insightsSummary, mapDiff, renderInsights, renderMap, renderMermaid } from "./render.ts";
 import { mentions, packageDeps, sameOrigin, sharedDirs } from "./relations.ts";
+import { wikiPages } from "./wiki-read.ts";
 import { factsOf, gitOut, headFiles, headOf,mentionTexts, readText, repoProblem, repoRoot, reviewComments, trackedFiles } from "./scan-run.ts";
 
 const FILES = { project: "project.yaml", map: "map.json", mapMd: "MAP.md", mermaid: "map.mmd", insights: "insights.json", insightsMd: "INSIGHTS.md" };
 
 /** Edge: the workspace's own git, with a fixed author so that a scan commits on any machine. */
-const wsGit = (dir: string, args: string[]) => spawnSync("git", ["-c", "user.name=jig", "-c", "user.email=jig@localhost", "-c", "commit.gpgsign=false", "-C", dir, ...args], { encoding: "utf8" });
+export const wsGit = (dir: string, args: string[]) => spawnSync("git", ["-c", "user.name=jig", "-c", "user.email=jig@localhost", "-c", "commit.gpgsign=false", "-C", dir, ...args], { encoding: "utf8" });
 
 type Stored = { map: ProjectMap; insights: RepoInsights[] };
 
@@ -178,7 +179,8 @@ export function loadContext(dir: string): ContextData {
         })
       : [];
   });
-  return { mapMd: readFileSync(join(dir, FILES.mapMd), "utf8"), map: s.map, insights: s.insights, docs };
+  const wiki = wikiPages(dir, project);
+  return { mapMd: readFileSync(join(dir, FILES.mapMd), "utf8"), map: s.map, insights: s.insights, docs, ...(wiki.length ? { wiki } : {}) };
 }
 
 /** Edge: the commit the workspace is at: what a run records as `context_commit`. */
@@ -190,7 +192,10 @@ export const workspaceCommit = (dir: string): string | undefined => {
 /** Edge: the section a stage's first prompt gets; undefined without a workspace. */
 export function promptSection(dir: string, name: string): string | undefined {
   const file = join(dir, FILES.mapMd);
-  return existsSync(file) ? contextSection(name, readFileSync(file, "utf8")) : undefined;
+  if (!existsSync(file)) return undefined;
+  const overview = join(dir, "wiki", "overview.md");
+  const wiki = existsSync(join(dir, "wiki", "index.md")) ? { overview: existsSync(overview) ? readFileSync(overview, "utf8") : "" } : undefined;
+  return contextSection(name, readFileSync(file, "utf8"), wiki);
 }
 
 /** Edge: the project's MCP servers (empty without a workspace). */

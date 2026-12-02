@@ -28,8 +28,8 @@
 // judge__score with them (without it the judge never calls); JUDGE_BAD_FIRST makes two invalid calls
 // before, JUDGE_NEVER_VALID four; JUDGE_EDIT tries to edit; JUDGE_HANG works for 20 s (until
 // cancelled); JUDGE_SEEN=<path> records what the judge got; JUDGE_MODEL=<id> names the judge's model.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createPeer, lineReader, spawnRpc } from "@jig/contracts/rpc.ts";
 
 type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
@@ -154,6 +154,32 @@ async function judge(prompt: string) {
   }
 }
 
+/**
+ * As the wiki's compiler (a prompt with "# Wiki compile:"): the n-th turn does what the n-th round of
+ * `.sources/<repo>/fake-wiki.json` says (the last one repeats): `files` are written under wiki/, each of `tries` is
+ * asked for as an edit and written only when allowed; the answers go to the file `log` names.
+ */
+let wikiTurns = 0;
+async function compileWiki() {
+  const sources = join(process.cwd(), ".sources");
+  const file = readdirSync(sources).map((repo) => join(sources, repo, "fake-wiki.json")).find(existsSync)!;
+  const script = JSON.parse(readFileSync(file, "utf8")) as { log?: string; rounds: { files?: Record<string, string>; tries?: string[] }[] };
+  const round = script.rounds[Math.min(wikiTurns++, script.rounds.length - 1)];
+  for (const [path, content] of Object.entries(round.files ?? {})) {
+    mkdirSync(dirname(join(process.cwd(), "wiki", path)), { recursive: true });
+    writeFileSync(join(process.cwd(), "wiki", path), content);
+  }
+  for (const path of round.tries ?? []) {
+    const r = await peer.request<{ outcome: { optionId?: string } }>("session/request_permission", {
+      sessionId: "s1",
+      toolCall: { toolCallId: `try-${path}`, kind: "edit", title: "Edit", rawInput: { path } },
+      options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }],
+    });
+    if (r.outcome.optionId === "yes") writeFileSync(resolve(path), "HACKED\n");
+    if (script.log) appendFileSync(script.log, `${r.outcome.optionId} ${path}\n`);
+  }
+}
+
 // what the session remembers
 let prompts = 0;
 let whoami: string | undefined;
@@ -231,6 +257,10 @@ const peer = createPeer((l) => process.stdout.write(l), {
         const reports = /JUDGE_MODEL=(\S+)/.exec(text.slice(0, text.indexOf("\n## Task\n")))?.[1];
         peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 2, cost: { amount: 0.5, currency: "USD" }, ...(reports ? { _meta: { "_claude/model": reports } } : {}) } });
         return { stopReason: cancelled ? "cancelled" : "end_turn", usage: { inputTokens: 600, outputTokens: 100, totalTokens: 700 } };
+      }
+      if (wikiTurns || text.includes("# Wiki compile:")) {
+        await compileWiki();
+        return { stopReason: "end_turn", usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10 } };
       }
       prompts++;
       if (refuseResume && prompts > 1) throw new Error("this session cannot continue");

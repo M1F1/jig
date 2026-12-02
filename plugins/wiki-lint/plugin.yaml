@@ -1,0 +1,16 @@
+id: wiki-lint
+version: 1
+kind: check
+description: The lint of a project's wiki (docs/specs/context-wiki.md), one finding per error. The gate of `jig context wiki`.
+determinism: deterministic
+requires:
+  - { bin: bun, hint: "https://bun.sh" }
+run:
+  cmd: [bun, "{plugin_dir}/lint.ts", "{cwd}", "{params.workspace}", "{params.scope}"]
+  timeout_ms: 120000
+output: { format: lines }
+emits: [findings]
+defaults: { role: block, visibility: agent, renderer: raw }
+params:
+  workspace: { type: string } # the project's workspace: its project.yaml says which repos the wiki cites
+  scope: { type: "string[]", default: [] } # the pages the run may write; empty: all

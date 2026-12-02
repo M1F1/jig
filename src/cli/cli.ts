@@ -26,6 +26,8 @@ import { type Advice, type PolicyContext, advise, loadPolicy, policyContext, pol
 import { reportRuns } from "../trace/report.ts";
 import { reportVariants, reportZones } from "../lab/report.ts";
 import { resolveCommand } from "./names.ts";
+import { wikiCommand } from "./wiki.ts";
+import { wikiStatus } from "../context/wiki-run.ts";
 import { chooseGates, contextFactory, proseFor } from "../context/gates.ts";
 import { serveContextMcp } from "../context/mcp-run.ts";
 import { workspaceDir } from "../context/project.ts";
@@ -130,6 +132,11 @@ context — what agents know beyond the task
   jig context show <name> [--json]                              the map and a summary of the insights
   jig context list                                              the projects, their repos and when each was scanned
   jig context mcp <name>                                        the context tools as an MCP server over stdio
+  jig context wiki <name> [--update] [--only page...] [--harness h] [--model m] [--max-pages n] [--plan] [--force] [--watch] [--detail level]
+            an agent compiles the project's wiki in a gated run; a pass is merged into the workspace as a \`wiki:\` commit
+  jig context wiki status|lint <name> [--json]                  fresh and stale pages; the lint that gates a compile
+  jig context wiki proposals <name>                             what agents proposed for the wiki
+  jig context wiki accept <name> <id> [--compile] | reject <name> <id>
   jig flow init <factory.yaml> --from-context <name> [--repo id] [--harness h]
                                                                 a factory for one repo of the project: gates from its own commands
   a stage (or the factory) with \`context: <name>\` gets the tools context__*, the map in its first prompt and the project's MCP servers
@@ -188,6 +195,10 @@ const { values: o, positionals: pos } = parseArgs({
     gh: { type: "boolean", default: false },
     repo: { type: "string" },
     "from-context": { type: "string" },
+    only: { type: "string", multiple: true },
+    model: { type: "string" },
+    "max-pages": { type: "string" },
+    compile: { type: "boolean", default: false },
     prompt: { type: "string" },
     after: { type: "string" },
     prose: { type: "string" },
@@ -621,6 +632,13 @@ function attemptValue<T>(command: () => T): T {
 async function contextCommand(sub: string) {
   const name = () => pos[1] ?? fail(`missing <name> (jig context ${sub} <name>)`);
   const say = (line: string) => console.error(line);
+  if (sub === "wiki") {
+    const flags = {
+      json: o.json, update: o.update, only: o.only, harness: o.harness, model: o.model, maxPages: o["max-pages"], plan: o.plan,
+      force: o.force, compile: o.compile, skipCheck: o["skip-check"], watch: o.watch || o.detail !== undefined, detail: detailFlag(), trace: traceFlag(),
+    };
+    process.exit(await wikiCommand(pos.slice(1), flags).catch((e: Error) => fail(e.message)));
+  }
   if (sub === "list") {
     const all = listProjects(JIG_HOME);
     if (!all.length) return console.log("no projects: jig context onboard <name> <repo-path>...");
@@ -649,9 +667,18 @@ async function contextCommand(sub: string) {
   }
   if (sub !== "refresh") fail(`unknown command context ${sub}`);
   const r = attemptValue(() => refresh(JIG_HOME, name(), options));
-  if (!r.rescanned.length) return console.log(`project ${name()}: no repo moved since its last scan`);
+  // a refresh says what became stale; it never compiles
+  const staleLine = () => {
+    const pages = wikiStatus(r.dir).pages;
+    if (pages.length) console.log(`wiki: ${pages.filter((p) => p.stale).length} page(s) stale (jig context wiki ${name()} --update)`);
+  };
+  if (!r.rescanned.length) {
+    console.log(`project ${name()}: no repo moved since its last scan`);
+    return staleLine();
+  }
   console.log(`✓ rescanned ${r.rescanned.join(", ")}`);
   r.changes.forEach((c) => console.log(`  ${c}`));
+  staleLine();
 }
 
 /** Edge: the policy in effect for the runs of this command, if there is one. */

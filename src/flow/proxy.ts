@@ -13,7 +13,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from "node:path";
 import { SCORE_RETRIES, SCORE_TOOL, scoreSchema, validateScores } from "./judge.ts";
 import { HISTORY_TOOLS, type PoolEntry, answerHistory } from "../context/lessons.ts";
-import { type ContextData, FLOW_PREFIX, answerContext, contextTools } from "../context/answers.ts";
+import { type ContextData, FLOW_PREFIX, answerContext, flowTools } from "../context/answers.ts";
+import { makeProposal, renderProposal } from "../context/wiki.ts";
 import { LIVE_VERSION,type MessageKind, readLiveFile } from "@jig/contracts/live.ts";
 import { type Check, render, runCheck } from "./plugins.ts";
 import { type Rpc, type RpcMessage, lineReader, parseMessage, spawnRpc } from "@jig/contracts/rpc.ts";
@@ -41,6 +42,7 @@ export type ProxyConfig = {
   visitFile?: string; // a session that may serve several visits: the kernel writes the current one's number here
   history?: string; // a stage with `lessons`: exposes the history__* tools over the pool in this file
   context?: string; // a stage with `context`: exposes the context__* tools over this copy of the project workspace (docs/specs/context.md)
+  proposals?: string; // with `context`: where context__wiki_propose writes; the kernel files them into the workspace
 };
 
 /** The team__* tools: arguments are checked in the call, so a harness that ignores the schema gets an error, not a crash. */
@@ -180,7 +182,7 @@ export function startProxy(cfg: ProxyConfig) {
       ? [{ name: NOTE_TOOL, description: "Leave a note for the next stage (it is not a file and is not committed). The last call counts.", inputSchema: noteSchema }]
       : [];
     const history: Tool[] = cfg.history ? HISTORY_TOOLS : [];
-    const context: Tool[] = cfg.context ? contextTools(FLOW_PREFIX) : [];
+    const context: Tool[] = cfg.context ? flowTools() : [];
     return {
       tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team, ...judge, ...review, ...note, ...history, ...context],
       routes: new Map<string, Route>([
@@ -363,10 +365,21 @@ export function startProxy(cfg: ProxyConfig) {
     return textResult(r.text, !r.ok);
   };
 
+  /** Edge: a proposal for the wiki, written beside the stage: the proxy never touches the workspace or a page. */
+  const propose = (data: ContextData, args: unknown) => {
+    const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const r = makeProposal(args, data.map.repos.map((x) => x.id), { id, run: cfg.ctx.run, stage: here().stage, created: new Date().toISOString() });
+    if (!r.proposal || !cfg.proposals) return { ok: false, text: `${r.problems.join("; ")}. Call the tool again.` };
+    mkdirSync(cfg.proposals, { recursive: true });
+    writeFileSync(join(cfg.proposals, `${id}.md`), renderProposal(r.proposal));
+    return { ok: true, text: `proposal ${id} filed: a person decides whether it goes into the wiki` };
+  };
+
   // ----- context: the kernel copied the project workspace; this only serves what the file holds -----
   const callContext = (tool: string, args: unknown) => {
     const t0 = Date.now();
-    const r = answerContext(JSON.parse(readFileSync(cfg.context!, "utf8")) as ContextData, tool, args);
+    const data = JSON.parse(readFileSync(cfg.context!, "utf8")) as ContextData;
+    const r = tool === "wiki_propose" ? propose(data, args) : answerContext(data, tool, args);
     record({ span: "tool", server: "context", tool, status: r.ok ? "ok" : "tool_error", ms: Date.now() - t0, bytes: r.text.length }, { args: argsSummary(args) });
     return textResult(r.text, !r.ok);
   };
