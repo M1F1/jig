@@ -135,6 +135,25 @@ A proposal's front matter is `page`, `title`, `sources`, `run`, `stage` and `cre
 
 `projects/<name>/.sources/` holds copies of the repos' files for a compile (not committed).
 
+### Stacks: `projects/<name>/stacks/<stack>/`
+
+Written by a person, or drafted by **context** (`jig context stack init`, committed as `stack: init <stack>`). Read by **flow** (a stage with `stack: <name>/<stack>`, `jig stack`, the fingerprint, the lock). `map.json` lists them as `stacks`.
+
+`compose.yaml` is a plain Docker Compose file. `{worktree:<repo>}` stands for the stage's worktree when the stage works on that repo, else the repo's path (then mounted read only); `{workspace}` for the project workspace. jig runs a rewritten copy: ports on `127.0.0.1` chosen by the system, no `container_name`, no fixed volume or network names, no `build:`. `include`, `extends`, `network_mode: host` and external volumes or networks are refused.
+
+`stack.yaml` (type: `StackDef` in `src/context/stack.ts`; unknown keys are refused):
+
+| field | what |
+|---|---|
+| `backend` | `compose` (default, the only one) |
+| `compose` | `{repo, path}`: use a repo's compose file instead of `compose.yaml` |
+| `services` | `<service>: {port, kind, health?, user?, database?}`: what the agent and gates may reach. `port` is the container's; `kind` is `http`, `postgres` or `tcp`; `health` an HTTP path (http only); `user`, `database` for postgres (default `postgres`) |
+| `builds` | `[{repo, image, command}]`: the project's own command that makes `image` |
+| `smoke` | `[{repo, command}]`: smoke tests, run with `JIG_STACK_<SERVICE>_URL` in the environment |
+| `up_timeout` | seconds, or `120s`, `2m` (default `120s`) |
+
+An up in progress is **flow**'s own: `stacks/<compose project>/` holds `state.json` and the rewritten `compose.yaml`, until down. Inside a stage's directory, `stack-rpc/` carries the `stack__*` calls from the proxy (`<id>.req`) to the kernel and its answers (`<id>.res`).
+
 ## Files one module keeps for itself
 
 `runs/<run>/diff.patch` (the run's final diff) is written and read by **context**: the kernel asks it to save the diff when a run ends.

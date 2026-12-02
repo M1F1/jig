@@ -19,6 +19,7 @@ import { LIVE_VERSION,type MessageKind, readLiveFile } from "@jig/contracts/live
 import { type Check, render, runCheck } from "./plugins.ts";
 import { type Rpc, type RpcMessage, lineReader, parseMessage, spawnRpc } from "@jig/contracts/rpc.ts";
 import { NOTE_TOOL, VERDICT_TOOL, noteSchema, validateNote, validateVerdict, verdictSchema } from "./review.ts";
+import { STACK_TOOLS, STACK_TOOL_PREFIX } from "./stack-plan.ts";
 import { type ProxyTeam, answerRule, askOutcome, firstLineOf, messageRule, nextMessageId, reachable, teamState, unread } from "./team.ts";
 import { type Ctx, type EventBody, createSink } from "@jig/contracts/telemetry.ts";
 
@@ -42,6 +43,7 @@ export type ProxyConfig = {
   visitFile?: string; // a session that may serve several visits: the kernel writes the current one's number here
   history?: string; // a stage with `lessons`: exposes the history__* tools over the pool in this file
   context?: string; // a stage with `context`: exposes the context__* tools over this copy of the project workspace (docs/specs/context.md)
+  stack?: string; // a stage with `stack`: exposes the stack__* tools; the kernel answers the requests written into this directory
   proposals?: string; // with `context`: where context__wiki_propose writes; the kernel files them into the workspace
 };
 
@@ -62,7 +64,7 @@ export const argsSummary = (args: unknown) => {
 };
 
 type Tool = { name: string; description?: string; inputSchema: unknown };
-type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check } | { kind: "team"; tool: string } | { kind: "judge" } | { kind: "review" } | { kind: "note" } | { kind: "history"; tool: string } | { kind: "context"; tool: string };
+type Route = { kind: "upstream"; rpc: Rpc; server: string; tool: string } | { kind: "check"; check: Check } | { kind: "team"; tool: string } | { kind: "judge" } | { kind: "review" } | { kind: "note" } | { kind: "history"; tool: string } | { kind: "context"; tool: string } | { kind: "stack"; tool: string };
 type UpstreamReport = { server: string; ok: boolean; missing: string[]; error?: string };
 type Composed = { tools: Tool[]; routes: [string, Route][]; report: UpstreamReport; event: EventBody; rpc?: Rpc };
 
@@ -183,8 +185,9 @@ export function startProxy(cfg: ProxyConfig) {
       : [];
     const history: Tool[] = cfg.history ? HISTORY_TOOLS : [];
     const context: Tool[] = cfg.context ? flowTools() : [];
+    const stack: Tool[] = cfg.stack ? STACK_TOOLS : [];
     return {
-      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team, ...judge, ...review, ...note, ...history, ...context],
+      tools: [...checks.map(([t]) => t), ...ups.flatMap((u) => u.tools), ...team, ...judge, ...review, ...note, ...history, ...context, ...stack],
       routes: new Map<string, Route>([
         ...checks.map(([, r]) => r),
         ...ups.flatMap((u) => u.routes),
@@ -194,6 +197,7 @@ export function startProxy(cfg: ProxyConfig) {
         ...note.map((t): [string, Route] => [t.name, { kind: "note" }]),
         ...history.map((t): [string, Route] => [t.name, { kind: "history", tool: t.name.slice("history__".length) }]),
         ...context.map((t): [string, Route] => [t.name, { kind: "context", tool: t.name.slice(FLOW_PREFIX.length) }]),
+        ...stack.map((t): [string, Route] => [t.name, { kind: "stack", tool: t.name.slice(STACK_TOOL_PREFIX.length) }]),
       ]),
       rpcs: ups.flatMap((u) => (u.rpc ? [u.rpc] : [])),
     };
@@ -384,6 +388,18 @@ export function startProxy(cfg: ProxyConfig) {
     return textResult(r.text, !r.ok);
   };
 
+  // ----- stack: the kernel, on the host, does what is asked (this proxy may run without docker) -----
+  const callStack = async (tool: string, args: unknown) => {
+    const t0 = Date.now();
+    const at = join(cfg.stack!, `${process.pid.toString(36)}-${t0.toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+    writeOut(`${at}.req`, { tool, args: args ?? {} });
+    const deadline = t0 + 35 * 60_000; // a rebuild runs the project's build
+    while (!existsSync(`${at}.res`) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    const r = existsSync(`${at}.res`) ? (JSON.parse(readFileSync(`${at}.res`, "utf8")) as { ok: boolean; text: string }) : { ok: false, text: "the stack did not answer" };
+    record({ span: "tool", server: "stack", tool, status: r.ok ? "ok" : "tool_error", ms: Date.now() - t0, bytes: r.text.length }, { args: argsSummary(args) });
+    return textResult(r.text, !r.ok);
+  };
+
   const callTool = async (name: string, args: unknown) => {
     const { server, tool } = splitName(name);
     const route = (await composed)?.routes.get(name);
@@ -403,6 +419,7 @@ export function startProxy(cfg: ProxyConfig) {
     if (route.kind === "note") return callNote(args);
     if (route.kind === "history") return callHistory(route.tool, args);
     if (route.kind === "context") return callContext(route.tool, args);
+    if (route.kind === "stack") return callStack(route.tool, args);
     return route.kind === "check" ? callCheck(route.check, server, tool) : callUpstream(route, args, server, tool);
   };
 

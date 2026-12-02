@@ -210,6 +210,8 @@ async function connectTools(text: string) {
   for (const n of [...once, ...(everyNote ? [everyNote] : [])]) await call("handoff__note", { text: decodeURIComponent(n) });
   for (const [, tool, args] of text.matchAll(/HISTORY=(\w+):(\S+)/g)) await call(`history__${tool}`, JSON.parse(decodeURIComponent(args)));
   for (const [, tool, args] of text.matchAll(/CONTEXT=(\w+):(\S+)/g)) await call(`context__${tool}`, JSON.parse(decodeURIComponent(args)));
+  // STACK=<tool>:<arguments> calls stack__<tool>
+  for (const [, tool, args] of text.matchAll(/STACK=(\w+):(\S+)/g)) await call(`stack__${tool}`, JSON.parse(decodeURIComponent(args)));
   const verdicts = [...text.matchAll(/VERDICT=(\S+)/g)].map((m) => m[1].split("|"));
   if (!verdicts.length) return;
   const count = /VERDICT_COUNT=(\S+)/.exec(text)?.[1];

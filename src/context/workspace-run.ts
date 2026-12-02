@@ -44,6 +44,21 @@ const stored = (dir: string): Stored | undefined => {
 
 export type ScanOptions = { gh?: boolean; say?: (line: string) => void; now?: () => number };
 
+/** Edge: the stacks of a workspace: the directories under stacks/ that have a stack.yaml. */
+export function listStacks(dir: string): string[] {
+  const root = join(dir, "stacks");
+  return existsSync(root) ? readdirSync(root).filter((s) => existsSync(join(root, s, "stack.yaml"))).sort() : [];
+}
+
+/** Edge: write the stacks into the stored map, so that it lists a new one before the next scan. */
+export function mapStacks(dir: string): void {
+  const map = readJson<ProjectMap & { v: number }>(join(dir, FILES.map));
+  if (!map) return;
+  const next = { ...map, stacks: listStacks(dir) };
+  writeFileSync(join(dir, FILES.map), `${JSON.stringify(next, null, 2)}\n`);
+  writeFileSync(join(dir, FILES.mapMd), `${renderMap(next)}\n`);
+}
+
 /** Edge: scan the repos `rescan` names, reuse the stored scan of the others, relate them all, write the workspace and commit it. */
 function scan(dir: string, project: Project, rescan: string[], o: ScanOptions): string[] {
   const say = o.say ?? (() => {});
@@ -87,6 +102,8 @@ function scan(dir: string, project: Project, rescan: string[], o: ScanOptions): 
     ),
     scanned,
   };
+  const stacks = listStacks(dir);
+  if (stacks.length) projectMap.stacks = stacks;
   const insights = results.map((r) => r.insights);
   const updated: Project = { ...project, repos: project.repos.map((r) => ({ ...r, commit: maps.find((m) => m.id === r.id)!.commit })) };
 

@@ -68,6 +68,8 @@ Common fields:
 | `verdict` | `stage`, `visit`, `approve`, `summary?`, `comments: [{file?, line?, text}]` | a stage with `verdict` ended with a valid `review__verdict` call in its last round; it comes before `stage.end`. The texts are content: local only |
 | `lessons` | `stage`, `visit`, `mode` (`tools` or `prompt`), `pool` (how many earlier runs it can learn from), `shown` (the ids of the runs its prompt shows) | a visit of a stage with `lessons` started; it follows `stage.start` |
 | `handoff` | `stage`, `visit`, `text` | a stage with `handoff` ended and its agent had left a note (`handoff__note`); it comes before `stage.end`. The text is content: local only |
+| `stack.up` | `stage`, `visit`, `stack` (`<project>/<stack>`), `services`, `ms`, `ok`, `error?` | a stage with `stack` tried to bring it up, before its agent started; with `ok: false` the stage ends as `stack_error`. The error is content: local only |
+| `stack.down` | `stage`, `visit`, `ms` | the stage's stack was taken down (absent when `--keep-stack` left it up) |
 | `permission` | `stage`, `visit`, `key`, `allow`, `subject?` (command or path) | the stage's rules decided a permission request |
 | `steer` | `stage?`, `text`, `via`: `injected`, `queued`, `resumed` or `answer`, `from?` | a message reached the run: a person's, or with `from` a team message delivered from that agent (the `message` event is the one to count) |
 | `waiting` | `stage`, `for`: `message`, `approval` or `reason`, `question?`, `diff?: [{path, oldText, newText, added, deleted}]` | jig waits for a person |
@@ -84,6 +86,7 @@ Stage statuses:
 - `fail_hidden`
 - `fail_require`
 - `gate_error`
+- `stack_error` (the stage's stack did not come up; not the agent's failure)
 - `fail_human`
 - `fail_agent`
 - `fail_merge`

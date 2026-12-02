@@ -13,6 +13,7 @@ import { type ProxyConfig, type Upstream, checkToolName } from "./proxy.ts";
 import { NOTE_TOOL, VERDICT_TOOL } from "./review.ts";
 import { ACP_CLIENT_CAPABILITIES, type Rpc, type RpcHandlers, spawnRpc } from "@jig/contracts/rpc.ts";
 import { type DockerSpec, type McpServerSpec, containerMounts, containerName, wrapLaunch } from "./runner.ts";
+import { stackToolNames } from "./stack-plan.ts";
 import { type ProxyTeam, teamToolNames } from "./team.ts";
 import type { Ctx } from "@jig/contracts/telemetry.ts";
 import { JIG_HOME, expand, expandArgs, git } from "@jig/contracts/util.ts";
@@ -61,7 +62,7 @@ export const envRefs = (ups: Upstream[]) =>
   ups.flatMap((u) => Object.values(u.env).filter((v) => v.startsWith("ref:env:")).map((v) => v.slice(8)));
 
 /** Tool names the proxy will expose for this stage. */
-export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"], stage?: Pick<Stage, "verdict" | "handoff" | "lessons" | "context">) => [
+export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"], stage?: Pick<Stage, "verdict" | "handoff" | "lessons" | "context" | "stack">) => [
   ...checks.agentTools.map(checkToolName),
   ...upstreams.flatMap((u) => u.allow.map((t) => `${u.name}__${t}`)),
   ...(team ? teamToolNames() : []),
@@ -70,6 +71,7 @@ export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?
   ...(stage?.handoff ? [NOTE_TOOL] : []),
   ...(stage && lessonsMode(stage) ? historyToolNames() : []),
   ...(stage?.context ? contextToolNames() : []),
+  ...(stage?.stack ? stackToolNames() : []),
 ];
 
 /** Pure: the files in a stage's directory through which the kernel and a session's proxy talk. */
@@ -79,6 +81,7 @@ export const stageFiles = (stageDir: string) => ({
   visit: join(stageDir, "visit"),
   lessons: join(stageDir, "lessons.json"), // the pool the history__* tools serve
   context: join(stageDir, "context.json"), // the project workspace the context__* tools serve
+  stack: join(stageDir, "stack-rpc"), // requests of the stack__* tools and the kernel's answers
   proposals: join(stageDir, "proposals"), // what context__wiki_propose wrote, until the kernel files it
 });
 
@@ -115,6 +118,8 @@ export type OpenSessionParams = {
   base?: string; // the commit the run started from: `{base}` in the agent's checks
   judge?: ProxyConfig["judge"]; // a judge session: the proxy exposes judge__score
   handlers?: RpcHandlers;
+  /** A containerised stage with a stack: the network that reaches it, instead of the runner's own. */
+  network?: string;
   /** Host targets of the worktree's links (workspace.link), mounted read-only in a container. */
   links?: string[];
 };
@@ -156,7 +161,7 @@ function dockerSpec(p: OpenSessionParams, runner: DockerRunner, launch: Launch, 
   return {
     name: containerName(p.ctx.run, p.liveAt?.stage ?? "stage"),
     image: d.image,
-    network: d.network,
+    network: p.network ?? d.network,
     uid: process.getuid?.() ?? 0,
     gid: process.getgid?.() ?? 0,
     cwd: p.cwd,
@@ -195,8 +200,10 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     history: lessonsMode(p.stage) ? files.lessons : undefined,
     context: p.stage.context ? files.context : undefined,
     proposals: p.stage.context ? files.proposals : undefined,
+    stack: p.stage.stack ? files.stack : undefined,
     base: p.base,
   };
+  if (p.stage.stack) mkdirSync(files.stack, { recursive: true });
   const proxyPath = join(p.stageDir, "proxy.json");
   writeFileSync(proxyPath, JSON.stringify(proxyCfg, null, 2));
   const mcpServers: McpServerSpec[] = [

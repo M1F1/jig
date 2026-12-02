@@ -4,7 +4,7 @@ import { type InsightKind, type RepoInsights, itemsOf } from "./insights.ts";
 import { KINDS } from "./commands.ts";
 import type { RepoMap } from "./map.ts";
 
-export type ProjectMap = { name: string; repos: RepoMap[]; sameOrigin: SameOrigin[]; shared: SharedDir[]; dependsOn: Edge[]; mentions: Edge[]; scanned?: Record<string, string> /* repo id → when it was scanned (ISO time) */ };
+export type ProjectMap = { name: string; repos: RepoMap[]; sameOrigin: SameOrigin[]; shared: SharedDir[]; dependsOn: Edge[]; mentions: Edge[]; scanned?: Record<string, string> /* repo id → when it was scanned (ISO time) */; stacks?: string[] /* docs/specs/stacks.md */ };
 
 const list = (xs: string[], none = "none") => (xs.length ? xs.map((x) => `\`${x}\``).join(", ") : none);
 
@@ -55,6 +55,7 @@ export function renderMap(m: ProjectMap): string {
     "",
     ...(rel.length ? rel : ["No relations found between the repos."]),
     "",
+    ...(m.stacks?.length ? ["## Stacks", "", ...m.stacks.map((s) => `- \`${m.name}/${s}\`: parts of the system that run locally (jig stack up ${m.name}/${s})`), ""] : []),
     ...m.repos.flatMap(renderRepo),
   ].join("\n");
 }

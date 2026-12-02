@@ -23,6 +23,8 @@ import type { RpcHandlers } from "@jig/contracts/rpc.ts";
 import { decide, permissionsProse, subjectOf } from "./permissions.ts";
 import { type Check, type CheckResult, type Plugin, loadPlugins, render, runCheck } from "./plugins.ts";
 import { runnerFor } from "./runner.ts";
+import { SMOKE_PLUGIN, addresses, stackSection } from "./stack-plan.ts";
+import { type StackState, type UpResult, downStack, keepStack, refreshStack, serveStack, stateFile, upStack } from "./stack-run.ts";
 import { type OpenedSession, openSession, proxyToolNames, stageChecks, stageFiles, upstreamsFor } from "./session.ts";
 import { type Ctx, Id, type Sink, TELEMETRY, type TelemetryEvent, createSink, readEvents } from "@jig/contracts/telemetry.ts";
 import { behaviourFingerprint, fingerprint } from "./fingerprint.ts";
@@ -280,6 +282,8 @@ type StageInput = {
   handoff?: string; // from the previous stage, added to the first prompt
   kept: Map<string, Kept>; // the run's open sessions, by stage id
   pool: PoolEntry[]; // the earlier runs stages with `lessons` learn from, chosen when the run started
+  keepStack?: boolean; // stacks stay up after their stage
+  source: string; // the repo the run's worktrees are copies of (a benchmark's snapshot: its origin)
   /** A swarm agent: telemetry names the swarm stage with an index and role; the live view uses `id` (swarm/subtask). */
   agent?: { swarm: string; index: number; role: string; name: string; notes: string[]; control: (c: Controller | undefined) => void; team?: ProxyTeam };
 };
@@ -355,6 +359,47 @@ function runChecks(p: Pick<StageInput, "l" | "stage" | "project" | "task" | "bas
   return checks.reduce<Promise<{ c: Check; r: CheckResult }[]>>(async (acc, c) => [...(await acc), { c, r: await one(c) }], Promise.resolve([]));
 }
 
+/** Edge: the checks as they run beside a stack: the smoke check learns where it is. */
+const withStack = (checks: Check[], file: string | undefined): Check[] =>
+  file ? checks.map((c) => (c.plugin === SMOKE_PLUGIN ? { ...c, env: { ...c.env, JIG_STACK_STATE: file } } : c)) : checks;
+
+/** Edge: bring the running system up to the worktree's code before a smoke check looks at it. */
+const refreshFor = async (checks: Check[], stack: StackState | undefined) => {
+  if (stack && checks.some((c) => c.plugin === SMOKE_PLUGIN)) await refreshStack(stateFile(stack));
+};
+
+/** A stage's stack: how it came up, and the one way down (a second call does nothing). */
+type Stacked = { up: UpResult; stats: { stack_up_ms: number; stack_ok: boolean }; down: () => Promise<void> };
+
+/** Edge: bring the stage's stack up from its worktree. When it does not come up, the logs stay in the stage's directory. */
+async function stackFor(p: StageInput, ref: string, at: { stage: string; visit: number }, wt: string, stageDir: string, linked: string[]): Promise<Stacked> {
+  const { live } = p.human;
+  const runner = runnerFor(p.l.cfg, p.stage);
+  const up = await upStack({
+    home: JIG_HOME, ref, by: "flow", worktree: wt, source: p.source, linked,
+    ...(runner === "host" ? {} : { agentNetwork: runner.docker.network === "none" ? ("internal" as const) : ("open" as const) }),
+  });
+  if (!up.ok) {
+    writeFileSync(join(stageDir, "stack-error.log"), `${up.error}\n\n${up.logs}\n`);
+    p.say(`\n  ${at.stage}: stack ${ref} did not come up: ${up.error.split("\n")[0]} (${join(stageDir, "stack-error.log")})\n  `);
+  }
+  live.emit({ e: "stack.up", ...at, stack: ref, services: up.ok ? Object.keys(up.state.original) : [], ms: up.ms, ok: up.ok, ...(up.ok ? {} : { error: up.error }) });
+  let gone = false;
+  const down = async () => {
+    if (gone || !up.ok) return;
+    gone = true;
+    if (p.keepStack) {
+      keepStack(up.state);
+      p.say(`\n  ${at.stage}: stack kept: jig stack down ${ref} --id ${up.state.id}\n  `);
+      return;
+    }
+    const r = await downStack(up.state);
+    if (r.error) p.say(`\n  ${at.stage}: the stack did not go down: ${r.error} (jig stack down ${ref} --id ${up.state.id})\n  `);
+    live.emit({ e: "stack.down", ...at, ms: r.ms });
+  };
+  return { up, stats: { stack_up_ms: up.ms, stack_ok: up.ok }, down };
+}
+
 /** A human stage: show the previous stage's changes and wait for approve or reject. */
 async function humanStage(p: StageInput, ctx: Ctx): Promise<StageResult> {
   const { id, human } = p;
@@ -397,14 +442,16 @@ async function humanStage(p: StageInput, ctx: Ctx): Promise<StageResult> {
 /** Edge: one visit of a stage. Whatever happens, a session it does not keep for a later visit is closed. */
 async function runStage(p: StageInput): Promise<StageResult> {
   const closers: (() => Promise<void>)[] = [];
+  const last: (() => Promise<void>)[] = []; // after the others: a stack's network is in use until the agent's container is gone
   try {
-    return await visitStage(p, (close) => closers.push(close));
+    return await visitStage(p, (close) => closers.push(close), (close) => last.push(close));
   } finally {
     await Promise.all(closers.map((close) => close()));
+    await Promise.all(last.map((close) => close()));
   }
 }
 
-async function visitStage(p: StageInput, opened: (close: () => Promise<void>) => void): Promise<StageResult> {
+async function visitStage(p: StageInput, opened: (close: () => Promise<void>) => void, afterwards: (close: () => Promise<void>) => void): Promise<StageResult> {
   const { l, id, stage, sink, human } = p;
   const { live } = human;
   const t0 = Date.now();
@@ -458,8 +505,29 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   // a resumed session has been shown them
   const lessons = mode === "prompt" && !resumed ? lessonsSection(p.task, p.pool) : { text: undefined, shown: [] };
 
+  // the running system, before the agent starts: a stack that does not come up is not the agent's failure
+  const stacked = stage.stack ? await stackFor(p, stage.stack, at, wt, stageDir, linked) : undefined;
+  if (stacked) afterwards(stacked.down);
+  if (stacked && !stacked.up.ok) {
+    if (resumed) await release(resumed);
+    const status = "stack_error";
+    const ms = Date.now() - t0;
+    sink.emit(ctx, { span: "stage.start" });
+    live.emit({ e: "stage.start", ...at, harness });
+    sink.emit(ctx, { span: "stage.end", status, rounds: 0, ms, tokens_total: 0, files_changed: 0, lines_added: 0, lines_deleted: 0, next: "end", ...stacked.stats });
+    live.emit({ e: "stage.end", ...at, status, next: "end", rounds: 0, tokens: 0, ms, files: 0, added: 0, deleted: 0, branch: "" });
+    return { id, visit: p.visit, status, rounds: 0, tokens: 0, ms, sha: p.base, branch: "", worktree: wt, context: "unknown", next: "end" };
+  }
+  const stack = stacked?.up.ok ? stacked.up.state : undefined;
+  const stackState = stack && stateFile(stack);
+  if (stackState) {
+    const stop = serveStack(files.stack, stackState, !!stack.network);
+    afterwards(async () => stop());
+  }
+
   const dirs = binDirs(wt, p.project, JIG_ROOT);
-  const own = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
+  const declared = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
+  const own = { gates: withStack(declared.gates, stackState), agentTools: withStack(declared.agentTools, stackState), hidden: withStack(declared.hidden, stackState) };
   // an orchestrator: its subtask file is checked for the swarms it feeds (a bad plan is gate feedback)
   const feeds = p.agent ? [] : swarmsFrom(l.cfg, id);
   const checks = { ...own, gates: [...own.gates, ...feeds.map((f) => subtasksCheck(f.id, l.path, l.variant))] };
@@ -508,6 +576,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const s = resumed?.session ?? (await openSession({
     stage, runner: runnerFor(l.cfg, stage), billing: billingFor(l.cfg, stage), checks, upstreams, cwd: wt, stageDir, ctx, telemetry: TELEMETRY, binDirs: dirs, applyOptions: true, live: liveFile(p.runDir), liveAt: at, team: p.agent?.team, base: p.start,
     links: linked.map((l) => join(p.project, l)),
+    network: stack?.network,
     handlers: {
       notification: (method, params) => to.current?.notification?.(method, params),
       request: (method, params) => {
@@ -672,6 +741,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
       return rounds(round + 1, msg, "message", warnUsed, total, extra + 1);
     }
     if (isHarnessFailure(r.stop)) return { status: r.stop, rounds: round, tokens: total };
+    await refreshFor(checks.gates, stack);
     const results = await runChecks(p, checks.gates, site);
     results.forEach(gate(round));
     if (human.stopped) return { status: "stopped", rounds: round, tokens: total }; // a judge takes a while
@@ -688,9 +758,10 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const projectContext = stage.context ? promptSection(workspaceDir(JIG_HOME, stage.context), stage.context) : undefined;
   const brief = feeds.map((f) => `\n\n${orchestratorBrief(f.id, f.swarm)}`).join("");
   // a resumed session has the stage's rules and the task: it is told only what is new
+  const running = stack ? `\n\n${stackSection(addresses(stack.def, stack.ports), !!stack.network)}` : "";
   const first = resumed
-    ? resumePrompt({ changed: git(wt, ["-c", "core.quotePath=false", "diff", "--name-only", resumed.head, p.base]).split("\n").filter(Boolean), handoff: p.handoff, notes })
-    : `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${lessons.text ? `\n\n${lessons.text}` : ""}${projectContext ? `\n\n${projectContext}` : ""}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
+    ? resumePrompt({ changed: git(wt, ["-c", "core.quotePath=false", "diff", "--name-only", resumed.head, p.base]).split("\n").filter(Boolean), handoff: p.handoff, notes }) + running
+    :`${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${lessons.text ? `\n\n${lessons.text}` : ""}${projectContext ? `\n\n${projectContext}` : ""}${running}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
   const g = await rounds(1, first, "task", false, 0, 0).finally(() => {
     setControl(undefined);
     if (!p.agent) human.notes.push(...queued.splice(0)); // a late note goes to the next stage
@@ -710,8 +781,10 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   if (!mayReturn) await s.conn.close(); // before the hidden checks: nothing of the agent runs beside them
 
   // hidden checks: the agent never sees their content or result
+  if (!skipChecks) await refreshFor(checks.hidden, stack);
   const hidden = skipChecks ? [] : await runChecks(p, checks.hidden, site);
   hidden.forEach(gate(g.rounds));
+  await stacked?.down(); // after the stage's gates
   const ev = readEvents(TELEMETRY);
   const usedTools = new Set(
     ev.flatMap((e) =>
@@ -751,6 +824,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     span: "stage.end", status, rounds: g.rounds, ms, tokens_total: g.tokens, files_changed: d.files, lines_added: d.added, lines_deleted: d.deleted, context, next,
     ...(human.stage ? { interventions: human.stage } : {}),
     ...(reported.length ? { models: reported.map((m) => m.id) } : {}),
+    ...stacked?.stats,
   });
   const models = reported.map((m) => m.id);
   live.emit({ e: "stage.end", ...at, status, next, rounds: g.rounds, tokens: g.tokens, ms, files: d.files, added: d.added, deleted: d.deleted, branch, changes: fileChanges(wt, p.base, head), ...(models.length ? { models } : {}) });
@@ -909,7 +983,12 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
   const dirs = binDirs(wt, p.project, JIG_ROOT);
   const checks = stageChecks(l.cfg, p.plugins, stage, l.dir, p.ctx.task);
   const anyStopped = agents.some((a) => a.status === "stopped");
-  const results = anyStopped ? [] : await runChecks(p, [...checks.gates, ...checks.hidden], { at, ctx, wt, linked, dirs });
+  const all = [...checks.gates, ...checks.hidden];
+  // the merged tree's own running system, for a smoke gate of the swarm stage
+  const stacked = stage.stack && !anyStopped && all.some((c) => c.plugin === SMOKE_PLUGIN) ? await stackFor(p, stage.stack, at, wt, stageDir, linked) : undefined;
+  const down = stacked?.up.ok === false;
+  const results = anyStopped || down ? [] : await runChecks(p, withStack(all, stacked?.up.ok ? stateFile(stacked.up.state) : undefined), { at, ctx, wt, linked, dirs });
+  await stacked?.down();
   results.forEach(emitGate(sink, ctx, live, at)(1));
   const blocking = results.filter(({ c }) => c.role === "block");
   const gateStatus = blocking.some(({ c, r }) => c.visibility !== "hidden" && r.status === "fail")
@@ -919,7 +998,7 @@ async function runSwarm(p: StageInput & { stage: Stage & { swarm: Swarm } }, ctx
       : blocking.some(({ c, r }) => c.visibility === "hidden" && r.status === "fail")
         ? "fail_hidden"
         : "pass";
-  const status = swarmStatus(agents, conflicts.length, gateStatus);
+  const status = swarmStatus(agents, conflicts.length, down ? "stack_error" : gateStatus);
   const next = status === "stopped" ? "end" : nextStage(l.cfg, id, status);
   const tokens = agents.reduce((a, r) => a + r.tokens, 0);
   const rounds = agents.reduce((a, r) => a + r.rounds, 0);
@@ -949,6 +1028,8 @@ export type RunInput = {
   origin?: { project: string; commit: string };
   /** The benchmark the run belongs to, as the lesson pool needs it: its id, start and the suite's holdout tasks. */
   bench?: PoolContext["bench"];
+  /** `--keep-stack`: stacks the stages bring up stay up after them (docs/specs/stacks.md). */
+  keepStack?: boolean;
   /** Whether the run keeps its full trace (`--trace`); without it the factory says, then the machine. */
   trace?: TraceMode;
   /** The factory's lock as the caller compared it with the machine (docs/specs/compose.md); absent without a lock. */
@@ -1043,7 +1124,7 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
     }
     say(`  ${visitName(id, visit)} (${stage.harness}) ... `);
     try {
-      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff, kept, pool: lessonRuns });
+      const r = await runStage({ l: p.l, id, visit, stage, plugins, project, runDir, base, start: head, prevBase, task: p.task, ctx, sink, human, say, handoff, kept, pool: lessonRuns, keepStack: p.keepStack, source: origin ?? project });
       say(`${r.status}  rounds=${r.rounds} tokens=${r.tokens} ${(r.ms / 1000).toFixed(1)}s${r.context === "polluted" ? "  context=polluted" : ""}${r.next !== "end" && r.status !== "pass" ? `  → ${r.next}` : ""}${r.models?.length ? `  models=${r.models.join(",")}` : ""}\n`);
       return step(r.next, r.sha, base, { ...visits, [id]: visit }, [...results, r], r.handoff);
     } catch (e) {
