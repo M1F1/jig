@@ -13,15 +13,41 @@ export function parseRemote(url: string): Remote | undefined {
   return { host: m[1].toLowerCase(), path: m[2].replace(/\/+$/, "").replace(/\.git$/, "") };
 }
 
-export type SameOrigin = { a: string; b: string; remote: string; aAhead: number; bAhead: number };
+export type NamedRemote = Remote & { name?: string };
 
-/** Pure: pairs of repos that are clones of one remote, and how far apart their histories are (commits one has and the other lacks). */
-export function sameOrigin(repos: { id: string; remote?: Remote; hashes: ReadonlySet<string> }[]): SameOrigin[] {
+/**
+ * Pure: configured remotes → the repo's remote (`origin` if it exists, else the first by name; none when that URL is
+ * no host and path, such as a local directory) and all that are, `origin` first.
+ */
+export function remotesFrom(configured: { name: string; url: string }[]): { remote?: NamedRemote; remotes: NamedRemote[] } {
+  const rank = (n: string) => (n === "origin" ? 0 : 1);
+  const sorted = [...configured].sort((a, b) => rank(a.name) - rank(b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const parsed = sorted.map((c) => {
+    const r = parseRemote(c.url);
+    return r && { ...r, name: c.name };
+  });
+  return { remote: parsed[0], remotes: parsed.flatMap((r) => r ?? []) };
+}
+
+export type SameOrigin = { a: string; b: string; remote: string; aAhead: number; bAhead: number; differ: number; drifted: string[] };
+
+const urlOf = (r: Remote) => `${r.host}/${r.path}`;
+
+/**
+ * Pure: pairs of repos that are clones of one remote (any remote of one is any remote of the other): how far apart
+ * their histories are (commits one has and the other lacks) and which files differ between their HEADs
+ * (`files`: path → blob hash; a file only one has differs too).
+ */
+export function sameOrigin(repos: { id: string; remotes?: Remote[]; hashes: ReadonlySet<string>; files?: ReadonlyMap<string, string> }[]): SameOrigin[] {
   return repos.flatMap((a, i) =>
-    repos.slice(i + 1).flatMap((b) => {
-      if (!a.remote || !b.remote || a.remote.host !== b.remote.host || a.remote.path !== b.remote.path) return [];
+    repos.slice(i + 1).flatMap((b): SameOrigin[] => {
+      const theirs = new Set((b.remotes ?? []).map(urlOf));
+      const shared = (a.remotes ?? []).map(urlOf).find((u) => theirs.has(u));
+      if (!shared) return [];
       const only = (x: ReadonlySet<string>, y: ReadonlySet<string>) => [...x].filter((h) => !y.has(h)).length;
-      return [{ a: a.id, b: b.id, remote: `${a.remote.host}/${a.remote.path}`, aAhead: only(a.hashes, b.hashes), bAhead: only(b.hashes, a.hashes) }];
+      const [fa, fb] = [a.files ?? new Map<string, string>(), b.files ?? new Map<string, string>()];
+      const differing = [...new Set([...fa.keys(), ...fb.keys()])].filter((f) => fa.get(f) !== fb.get(f)).sort();
+      return [{ a: a.id, b: b.id, remote: shared, aAhead: only(a.hashes, b.hashes), bAhead: only(b.hashes, a.hashes), differ: differing.length, drifted: differing.slice(0, 10) }];
     }),
   );
 }

@@ -1,6 +1,6 @@
 // MAP.md, INSIGHTS.md and the Mermaid diagram (docs/specs/context.md). Pure: the same data gives the same text.
 import type { Edge, SameOrigin, SharedDir } from "./relations.ts";
-import { type RepoInsights, itemsOf } from "./insights.ts";
+import { type InsightKind, type RepoInsights, itemsOf } from "./insights.ts";
 import { KINDS } from "./commands.ts";
 import type { RepoMap } from "./map.ts";
 
@@ -18,10 +18,10 @@ export function renderRepo(r: RepoMap): string[] {
     `## ${r.id}`,
     "",
     `- path: \`${r.path}\` at \`${r.commit.slice(0, 10)}\`${r.branch ? ` (${r.branch})` : ""}`,
-    ...(r.remote ? [`- remote: ${r.remote.host}/${r.remote.path}`] : []),
+    ...(r.remote ? [`- remote: ${r.remote.host}/${r.remote.path}${r.remote.name ? ` (${r.remote.name})` : ""}`] : []),
     `- languages: ${r.languages.slice(0, 5).map((l) => `${l.language} ${l.files}`).join(", ") || "none"}`,
     `- manifests: ${r.manifests.map((m) => `\`${m.file}\` (${m.manager})`).join(", ") || "none"}`,
-    `- activity: ${r.activity.commits} commits${r.activity.first ? `, ${r.activity.first} to ${r.activity.last}` : ""}, ${r.activity.active90 ? "active in the last 90 days" : "not active in the last 90 days"}`,
+    `- activity: ${r.activity.commits} commits${r.activity.releases === undefined ? "" : ` (${r.activity.releases} release commit${r.activity.releases === 1 ? "" : "s"})`}${r.activity.first ? `, ${r.activity.first} to ${r.activity.last}` : ""}, ${r.activity.active90 ? "active in the last 90 days" : "not active in the last 90 days"}`,
     `- agent and contributor docs: ${list(r.docs)}`,
     `- architecture rules: ${list(r.archRules)}`,
     `- CI: ${r.ci.length ? r.ci.map((c) => `\`${c.file}\` (${c.triggers.join(", ") || "no triggers"}; jobs: ${c.jobs.join(", ") || "none"})`).join("; ") : "none"}`,
@@ -37,7 +37,9 @@ export function renderRepo(r: RepoMap): string[] {
 /** Pure: MAP.md: the repos, then how they relate. */
 export function renderMap(m: ProjectMap): string {
   const rel = [
-    ...m.sameOrigin.map((s) => `- **same origin**: \`${s.a}\` and \`${s.b}\` are clones of ${s.remote}; \`${s.a}\` is ${s.aAhead} commit(s) ahead, \`${s.b}\` ${s.bAhead}`),
+    ...m.sameOrigin.map(
+      (s) => `- **same origin**: \`${s.a}\` and \`${s.b}\` are clones of ${s.remote}; \`${s.a}\` is ${s.aAhead} commit(s) ahead, \`${s.b}\` ${s.bAhead}; ${s.differ} file(s) differ between their HEADs${s.drifted.length ? ` (${s.drifted.map((f) => `\`${f}\``).join(", ")}${s.differ > s.drifted.length ? `, and ${s.differ - s.drifted.length} more` : ""})` : ""}`,
+    ),
     ...m.shared.map(
       (s) => `- **shared directory** \`${s.dir}/\` in \`${s.a}\` and \`${s.b}\`: ${s.identical} identical, ${s.differ} differ${s.drifted.length ? ` (${s.drifted.map((f) => `\`${f}\``).join(", ")})` : ""}, ${s.onlyA} only in \`${s.a}\`, ${s.onlyB} only in \`${s.b}\``,
     ),
@@ -72,9 +74,25 @@ export function renderMermaid(m: ProjectMap): string {
   ].join("\n");
 }
 
-const TITLES: Record<string, string> = {
-  marker: "Marker comments", hotspot: "Hotspots", cochange: "Co-change", revert: "Reverts", fix: "Fixes by directory", people: "People (counts only)", stale: "Stale docs", review: "Review comments",
+const TITLES: Record<InsightKind, string> = {
+  marker: "Marker comments", hotspot: "Hotspots (code)", dochotspot: "Hotspots (docs)", cochange: "Co-change", docpair: "Docs changed together", revert: "Reverts", fix: "Fixes by directory", people: "People (counts only)", stale: "Stale docs", review: "Review comments",
 };
+
+/** Why a heading has nothing under it. */
+const EMPTY: Record<InsightKind, string> = {
+  marker: "No marker comments: the scan looked for tagged comments in the tracked source files and found none.",
+  hotspot: "None: no commit outside releases touched a tracked code file.",
+  dochotspot: "None: no commit outside releases touched a tracked doc.",
+  cochange: "None: no pair with code in it changed together in 5 or more commits outside releases.",
+  docpair: "None: no two docs changed together in 5 or more commits outside releases.",
+  revert: "None: no commit subject starts with `revert`.",
+  fix: "None: no commit with `fix` in its subject changed a file.",
+  people: "None: no commit in the history changed a file.",
+  stale: "None: no doc older than 90 days has code beside it that changed since.",
+  review: "None: no review comments were read from merged pull requests.",
+};
+
+const FEW_MARKERS = 5;
 
 /** Pure: INSIGHTS.md, per repo and kind (marker comments cut at 40 each: the full list is in insights.json). */
 export function renderInsights(all: RepoInsights[]): string {
@@ -83,10 +101,19 @@ export function renderInsights(all: RepoInsights[]): string {
     return [
       `## ${i.id}`,
       "",
-      ...Object.keys(TITLES).flatMap((kind) => {
+      ...(Object.keys(TITLES) as InsightKind[]).flatMap((kind) => {
+        if (kind === "review" && !i.reviews) return []; // not asked for (no --gh)
         const of = items.filter((x) => x.kind === kind);
         const shown = kind === "marker" || kind === "review" ? 40 : of.length;
-        return of.length ? [`### ${TITLES[kind]}`, "", ...of.slice(0, shown).map((x) => `- ${x.text} — ${x.source}`), ...(of.length > shown ? [`- and ${of.length - shown} more, in insights.json`] : []), ""] : [];
+        const few = kind === "marker" && of.length > 0 && of.length < FEW_MARKERS;
+        return [
+          `### ${TITLES[kind]}`,
+          "",
+          ...(few ? [`Only ${of.length} marker comment(s): the scan looked at all the tracked source files.`, ""] : []),
+          ...(of.length ? of.slice(0, shown).map((x) => `- ${x.text} — ${x.source}`) : [EMPTY[kind]]),
+          ...(of.length > shown ? [`- and ${of.length - shown} more, in insights.json`] : []),
+          "",
+        ];
       }),
     ];
   });

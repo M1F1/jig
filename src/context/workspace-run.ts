@@ -9,7 +9,7 @@ import { type RepoInsights, buildInsights } from "./insights.ts";
 import { type RepoMap, buildRepoMap } from "./map.ts";
 import { type ProjectMap, insightsDiff, insightsSummary, mapDiff, renderInsights, renderMap, renderMermaid } from "./render.ts";
 import { mentions, packageDeps, sameOrigin, sharedDirs } from "./relations.ts";
-import { factsOf, gitOut, headOf, mentionTexts, readText, repoProblem, repoRoot, reviewComments, trackedFiles } from "./scan-run.ts";
+import { factsOf, gitOut, headFiles, headOf,mentionTexts, readText, repoProblem, repoRoot, reviewComments, trackedFiles } from "./scan-run.ts";
 
 const FILES = { project: "project.yaml", map: "map.json", mapMd: "MAP.md", mermaid: "map.mmd", insights: "insights.json", insightsMd: "INSIGHTS.md" };
 
@@ -67,9 +67,9 @@ function scan(dir: string, project: Project, rescan: string[], o: ScanOptions): 
   const maps = results.map((r) => r.map);
   const info = project.repos.map((r) => {
     const map = maps.find((m) => m.id === r.id)!;
-    return { id: r.id, map, remote: map.remote, files: trackedFiles(r.path), hashes: new Set((gitOut(r.path, ["rev-list", "HEAD"]) ?? "").split("\n").filter(Boolean)) };
+    return { id: r.id, map, remotes: map.remotes ?? (map.remote ? [map.remote] : []), files: trackedFiles(r.path), hashes: new Set((gitOut(r.path, ["rev-list", "HEAD"]) ?? "").split("\n").filter(Boolean)) };
   });
-  const same = sameOrigin(info);
+  const same = sameOrigin(project.repos.map((r) => ({ ...info.find((i) => i.id === r.id)!, files: headFiles(r.path) })));
   const dependsOn = packageDeps(maps);
   const scanned = Object.fromEntries(
     results.map((r) => [r.id, r.fresh ? new Date(now * 1000).toISOString() : (prev?.map.scanned?.[r.id] ?? new Date(now * 1000).toISOString())]),
@@ -131,8 +131,9 @@ export function refresh(home: string, name: string, o: ScanOptions = {}): { dir:
   const bad = project.repos.flatMap((r) => repoProblem(r.path) ?? []);
   if (bad.length) throw new Error(bad.join("; "));
   const moved = project.repos.filter((r) => r.commit !== headOf(r.path)).map((r) => r.id);
-  // a stored scan that is gone is a scan to do again
-  const missing = stored(dir) ? [] : project.repos.map((r) => r.id);
+  // a stored scan that is gone, or of an older shape, is a scan to do again
+  const s = stored(dir);
+  const missing = project.repos.filter((r) => !s?.insights.find((i) => i.id === r.id)?.docHotspots).map((r) => r.id);
   const rescanned = [...new Set([...moved, ...missing])];
   return { dir, rescanned, changes: rescanned.length ? scan(dir, project, rescanned, o) : [] };
 }

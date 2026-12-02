@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { Commit } from "./analysis.ts";
-import { LOG_ARGS, REVIEW_LIMIT, REVIEW_PRS, parseLog, parseLsFiles, parseReviewComments } from "./gitlog.ts";
+import { LOG_ARGS, REVIEW_LIMIT, REVIEW_PRS, VERSION_LOG_ARGS, VERSION_PATHSPECS, parseLog, parseLsFiles, parseLsTree, parseReviewComments, parseVersionLog } from "./gitlog.ts";
 import type { ReviewComment } from "./insights.ts";
 import { AGENT_DOC_PATTERNS, type Facts } from "./map.ts";
 import { which } from "@jig/contracts/util.ts";
@@ -33,8 +33,24 @@ export const headOf = (repo: string) => gitOut(repo, ["rev-parse", "HEAD"])!.tri
 /** Edge: a repo's tracked files with their blob hashes. */
 export const trackedFiles = (repo: string) => parseLsFiles(gitOut(repo, ["ls-files", "-s", "-z"]) ?? "");
 
-/** Edge: every commit of HEAD (at most 50,000), newest first. */
-export const commitsOf = (repo: string): Commit[] => parseLog(gitOut(repo, [...LOG_ARGS, `--max-count=${MAX_COMMITS}`]) ?? "");
+/** Edge: the files of HEAD's tree with their blob hashes. */
+export const headFiles = (repo: string) => parseLsTree(gitOut(repo, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"]) ?? "");
+
+/** Edge: every commit of HEAD (at most 50,000), newest first, with the version-only changes of each. */
+export function commitsOf(repo: string): Commit[] {
+  const versions = parseVersionLog(gitOut(repo, [...VERSION_LOG_ARGS, `--max-count=${MAX_COMMITS}`, "--", ...VERSION_PATHSPECS]) ?? "");
+  return parseLog(gitOut(repo, [...LOG_ARGS, `--max-count=${MAX_COMMITS}`]) ?? "").map((c) => {
+    const versionOnly = versions.get(c.hash);
+    return versionOnly ? { ...c, versionOnly } : c;
+  });
+}
+
+/** Edge: the configured remotes: name and URL (the first URL of each). */
+export const remotesOf = (repo: string): { name: string; url: string }[] =>
+  (gitOut(repo, ["config", "--get-regexp", "^remote\\..*\\.url$"]) ?? "").split("\n").reduce<{ name: string; url: string }[]>((all, line) => {
+    const m = /^remote\.(.+)\.url (.+)$/.exec(line);
+    return m && !all.some((r) => r.name === m[1]) ? [...all, { name: m[1], url: m[2].trim() }] : all;
+  }, []);
 
 /** Edge: a tracked text file of the working tree; nothing for a missing, linked, large or binary one. */
 export function readText(repo: string, path: string): string | undefined {
@@ -64,7 +80,7 @@ export function factsOf(repo: string): Facts {
         return undefined;
       }
     },
-    remote: gitOut(repo, ["config", "--get", "remote.origin.url"])?.trim() || undefined,
+    remotes: remotesOf(repo),
     commits: commitsOf(repo),
   };
 }

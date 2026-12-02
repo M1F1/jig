@@ -198,8 +198,8 @@ The metrics `review_rejections`, `review_comments` and `resumed_visits` count wh
 | file | what |
 |---|---|
 | `project.yaml` | the name, the repos (path, id, the commit scanned) and the project's MCP servers; edit it |
-| `MAP.md`, `map.json`, `map.mmd` | per repo: languages, manifests, commands (Makefile, `package.json`, justfile, pyproject, CI `run:` steps, each classified as build, test, lint, typecheck, format, arch or other), agent docs, architecture rules, CI, containers, dev environment, remote, activity; between repos: same origin (how far apart), shared directories that drifted, package dependencies, mentions; a Mermaid diagram |
-| `INSIGHTS.md`, `insights.json` | marker comments (`NOTE`, `HACK`, `FIXME`, `TODO`, `XXX`, `WARNING`, `IMPORTANT`, `WHY`, "don't"), hotspots, co-change, fixes and reverts, people counts (no names), stale docs; with `--gh`, the review comments of the last 50 merged pull requests. Each with its source |
+| `MAP.md`, `map.json`, `map.mmd` | per repo: languages, manifests, commands (Makefile, `package.json`, justfile, pyproject, CI `run:` steps, each classified as build, test, lint, typecheck, format, arch or other), agent docs, architecture rules, CI, containers, dev environment, remote, activity; between repos: same origin (how far apart, and which files differ), shared directories that drifted, package dependencies, mentions; a Mermaid diagram |
+| `INSIGHTS.md`, `insights.json` | marker comments (those starting with `NOTE`, `HACK`, `FIXME`, `TODO`, `XXX`, `WARNING`, `IMPORTANT`, `WHY`, `SAFETY`, `INVARIANT` or "Do not"), hotspots of code and of docs, co-change (both without release commits, changelogs, lock and generated files), fixes and reverts, people counts (no names), stale docs; with `--gh`, the review comments of the last 50 merged pull requests. Each with its source |
 
 ```sh
 jig context onboard acme ~/code/acme-cli ~/code/acme-server   # make the workspace

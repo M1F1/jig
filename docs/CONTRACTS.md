@@ -112,8 +112,8 @@ Written by **context** (`jig context onboard`, `jig context refresh`); a git rep
 | file | what |
 |---|---|
 | `project.yaml` | `name`, `repos: [{id, path, commit}]` (the commit scanned) and `mcp: {<server>: {command, args, env}}`. `env` lists variable names, never values. A person may edit it |
-| `map.json` | `{v: 1, name, repos, sameOrigin, shared, dependsOn, mentions, scanned}`; per repo: `languages`, `manifests`, `commands` (`{name, run, kind, found}`; kind is build, test, lint, typecheck, format, arch or other), `docs`, `archRules`, `ci`, `containers`, `devEnv`, `remote` (host and path), `activity`, `publishes`, `depends`. Type: `ProjectMap` in `src/context/render.ts` |
-| `insights.json` | `{v: 1, repos: [{id, commit, markers, hotspots, cochange, fixes, people, stale, reviews?}]}`. Every marker and review has a `source`. People are counts only. Type: `RepoInsights` in `src/context/insights.ts` |
+| `map.json` | `{v: 1, name, repos, sameOrigin, shared, dependsOn, mentions, scanned}`; per repo: `languages`, `manifests`, `commands` (`{name, run, kind, found}`; kind is build, test, lint, typecheck, format, arch or other), `docs`, `archRules`, `ci`, `containers`, `devEnv`, `remote` (host, path and name: `origin`, else the first) and `remotes` (all of them), `activity` (with the count of release commits, `releases`), `publishes`, `depends`. Type: `ProjectMap` in `src/context/render.ts` |
+| `insights.json` | `{v: 1, repos: [{id, commit, markers, hotspots, docHotspots, cochange, docCochange, fixes, people, stale, reviews?}]}` (`hotspots` are code; `cochange` pairs have code in them; release commits and bookkeeping files are left out of all four). Every marker and review has a `source`. People are counts only. Type: `RepoInsights` in `src/context/insights.ts` |
 | `MAP.md`, `INSIGHTS.md`, `map.mmd` | the same for people and agents; `map.mmd` is a Mermaid diagram |
 
 The workspace stays on the machine. A run's stage reads a copy of it, `context.json` in the stage's directory (the proxy serves the `context__*` tools from it, also in a container).

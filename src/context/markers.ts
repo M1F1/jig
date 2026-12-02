@@ -23,19 +23,23 @@ export const syntaxOf = (path: string): Syntax | undefined => {
 };
 
 /** One comment, one line of it: the line number (1-based) and the text without its opening. */
-export type Comment = { line: number; text: string };
+export type Comment = { line: number; text: string; doc?: number /* a line of a Python docstring: which one */ };
 
-/** Pure: the comments of a text, split into lines. Strings (and Python's triple-quoted ones) are skipped; `$#` and `${#x}` of shell are no comment. */
+/** Pure: the comments of a text, split into lines, and the lines of Python docstrings. Other strings are skipped; `$#` and `${#x}` of shell are no comment. */
 export function commentsOf(text: string, s: Syntax): Comment[] {
   const out: Comment[] = [];
   let i = 0;
   let line = 1;
+  let code = ""; // the last character of code seen, comments aside
+  let before = ""; // the same, as the current line began
+  let docs = 0;
   while (i < text.length) {
     const rest = text.slice(i, i + 3);
     const ch = text[i];
     if (ch === "\n") {
       line++;
       i++;
+      before = code;
       continue;
     }
     const block = s.block.find(([open]) => text.startsWith(open, i));
@@ -58,6 +62,9 @@ export function commentsOf(text: string, s: Syntax): Comment[] {
     if (q) {
       const triple = s.triple && (rest === `${q}${q}${q}`);
       const close = triple ? rest : q;
+      // a docstring: a triple quote that starts its line, opening the module or a block
+      const opens = triple && (before === "" || before === ":") && /^[ \t]*[rRuU]?$/.test(text.slice(text.lastIndexOf("\n", i) + 1, i));
+      const start = line;
       let j = i + close.length;
       while (j < text.length && !text.startsWith(close, j)) {
         if (text[j] === "\\") j++;
@@ -67,26 +74,55 @@ export function commentsOf(text: string, s: Syntax): Comment[] {
         }
         j++;
       }
+      if (opens) {
+        docs++;
+        text.slice(i + close.length, j).split("\n").forEach((t, k) => out.push({ line: start + k, text: t, doc: docs }));
+      }
+      code = q;
       i = j + close.length;
       continue;
     }
+    if (!/\s/.test(ch)) code = ch;
     i++;
   }
   return out;
 }
 
-export const MARKERS = ["NOTE", "HACK", "FIXME", "TODO", "XXX", "WARNING", "IMPORTANT", "WHY"] as const;
+export const MARKERS = ["NOTE", "HACK", "FIXME", "TODO", "XXX", "WARNING", "IMPORTANT", "WHY", "SAFETY", "INVARIANT"] as const;
 export type Marker = { line: number; tag: string; text: string };
 
-const TAG = new RegExp(`\\b(${MARKERS.join("|")})\\b`);
+// a tag word that opens the text; an `(name)` and a `:` may follow
+const TAG = new RegExp(`^(${MARKERS.join("|")})(?![\\w'-])`);
+const DONT = /^(Do not|Don['’]t|Never|Must not|DO NOT|DON['’]T|NEVER|MUST NOT)(?![\w-])/;
 
-/** Pure: the marker comments of a file: those with a marker word, or a "do not / don't" warning (tag `DONT`). */
+const strip = (text: string) => text.replace(/^[\s*/#!:;.,|>=~–—-]+/, "").replace(/\s+$/, "");
+
+/** The paragraphs of the docstrings: the runs of non-blank lines of each. */
+const paragraphs = (lines: Comment[]): Comment[][] =>
+  lines.reduce<Comment[][]>((all, c, i) => {
+    if (!c.text.trim()) return all;
+    const prev = lines[i - 1];
+    if (prev && prev.doc === c.doc && prev.text.trim()) all[all.length - 1].push(c);
+    else all.push([c]);
+    return all;
+  }, []);
+
+/**
+ * Pure: the marker comments of a file: those that start with a tag word, and those that start with a "do not" warning
+ * (tag `DONT`). A docstring paragraph counts only when it starts with a tag word.
+ */
 export function markersOf(path: string, text: string): Marker[] {
   const s = syntaxOf(path);
   if (!s) return [];
-  return commentsOf(text, s).flatMap((c) => {
-    const body = c.text.replace(/^[\s*/#!-]+/, "").replace(/\s+$/, "");
-    const tag = TAG.exec(body)?.[1] ?? (/\b(do not|don't|dont)\b/i.test(body) ? "DONT" : undefined);
-    return tag ? [{ line: c.line, tag, text: body.slice(0, 300) }] : [];
+  const comments = commentsOf(text, s);
+  const marker = (line: number, body: string, tag: string | undefined): Marker[] => (tag ? [{ line, tag, text: body.slice(0, 300) }] : []);
+  const plain = comments.filter((c) => c.doc === undefined).flatMap((c) => {
+    const body = strip(c.text);
+    return marker(c.line, body, TAG.exec(body)?.[1] ?? (DONT.test(body) ? "DONT" : undefined));
   });
+  const inDocstrings = paragraphs(comments.filter((c) => c.doc !== undefined)).flatMap((p) => {
+    const body = strip(p.map((c) => c.text.trim()).join(" "));
+    return marker(p[0].line, body, TAG.exec(body)?.[1]);
+  });
+  return [...plain, ...inDocstrings].sort((a, b) => a.line - b.line);
 }

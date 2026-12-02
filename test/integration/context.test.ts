@@ -108,8 +108,8 @@ describe("onboard", () => {
     );
     expect(cli.docs).toEqual(["AGENTS.md"]);
     expect(cli.ci[0].jobs).toEqual(["check"]);
-    expect(map.repos.find((x) => x.id === "server")?.remote).toEqual({ host: "github.com", path: "acme/server" }); // no credentials
-    expect(map.sameOrigin).toEqual([{ a: "server", b: "server2", remote: "github.com/acme/server", aAhead: 0, bAhead: 1 }]);
+    expect(map.repos.find((x) => x.id === "server")?.remote).toEqual({ host: "github.com", path: "acme/server", name: "origin" }); // no credentials
+    expect(map.sameOrigin).toEqual([{ a: "server", b: "server2", remote: "github.com/acme/server", aAhead: 0, bAhead: 1, differ: 1, drifted: ["server/extra.py"] }]);
     const shared = map.shared.filter((s) => s.dir === "contract");
     expect(shared.map((s) => [s.a, s.b, s.identical, s.differ])).toEqual([["cli", "server", 1, 1], ["cli", "server2", 1, 1]]);
     expect(map.dependsOn).toEqual([{ from: "cli", to: "server", via: "acme-server" }, { from: "cli", to: "server2", via: "acme-server" }]);
@@ -281,4 +281,40 @@ describe("a run with context", () => {
     const unknown = setup({ context: NAME, mcp: { nope: ["x"] } });
     expect((await dryRun(loadFactory(unknown.file), work)).some((f) => !f.ok)).toBe(true);
   }, 120_000);
+});
+
+describe("a cleaner scan (context-tuning)", () => {
+  test("a clone with only `upstream` is a clone; releases stay out of hotspots and co-change", () => {
+    const app = join(tmp, "tuned");
+    mkdirSync(app);
+    git(app, ["init", "-q", "-b", "main"]);
+    const manifest = (v: string) => `[project]\nname = "tuned"\nversion = "${v}"\n`;
+    write(app, { "CHANGELOG.md": "# 0\n", "pyproject.toml": manifest("0.0.0"), "src/ui.py": "x = 0\n", "src/view.py": "y = 0\n" });
+    commit(app, "init");
+    [1, 2, 3, 4, 5, 6].forEach((n) => {
+      write(app, { "src/ui.py": `x = ${n}\n`, "src/view.py": `y = ${n}\n`, "CHANGELOG.md": `# ${n}\n` });
+      commit(app, `feat: ${n}`);
+      // a release no subject names: only a changelog and a version
+      write(app, { "CHANGELOG.md": `# 0.${n}.0\n`, "pyproject.toml": manifest(`0.${n}.0`) });
+      commit(app, `0.${n}.0`);
+    });
+    git(app, ["remote", "add", "origin", "https://github.com/acme/tuned.git"]);
+    const clone = join(tmp, "tuned2");
+    git(tmp, ["clone", "-q", app, clone]);
+    git(clone, ["remote", "rename", "origin", "upstream"]);
+    git(clone, ["remote", "set-url", "upstream", "git@github.com:acme/tuned.git"]);
+
+    const { dir: ws } = onboard(JIG_HOME, "tuned", [app, clone]);
+    const read = (f: string) => readFileSync(join(ws, f), "utf8");
+    const md = read("MAP.md");
+    expect(md).toContain("remote: github.com/acme/tuned (upstream)");
+    expect(md).toContain("clones of github.com/acme/tuned");
+    expect(md).toContain("0 file(s) differ between their HEADs");
+    expect(md).toContain("13 commits (6 release commits)");
+    expect(md).not.toContain("shared directory");
+    const [first] = (JSON.parse(read("insights.json")) as { repos: { hotspots: { path: string }[]; cochange: { a: string; b: string }[] }[] }).repos;
+    expect(first.hotspots[0].path).toBe("src/ui.py");
+    expect(first.cochange.map((p) => [p.a, p.b])).toEqual([["src/ui.py", "src/view.py"]]);
+    expect(read("INSIGHTS.md")).toContain("No marker comments");
+  });
 });

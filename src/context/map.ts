@@ -1,8 +1,8 @@
 // The map of one repo (docs/specs/context.md, section 2), built from facts the kernel read: tracked
 // files, a way to read one, the remote and the commits. Pure: the same facts give the same map.
 import { type Ci, type Command, type Kind, nodeManager, parseGitlabCi, parseJustfile, parseMakefile, parsePackageJson, parsePyproject, parseWorkflow } from "./commands.ts";
-import { type Commit, activity } from "./analysis.ts";
-import { type Remote, parseRemote } from "./relations.ts";
+import { type Bookkeeping, type Commit, activity, isBookkeepingPath, isGeneratedText, isReleaseCommit } from "./analysis.ts";
+import { type NamedRemote, remotesFrom } from "./relations.ts";
 
 export type Facts = {
   head: string;
@@ -10,7 +10,7 @@ export type Facts = {
   files: string[]; // tracked, relative
   read: (path: string) => string | undefined; // a tracked text file, from the working tree
   toml: (text: string) => Record<string, unknown> | undefined;
-  remote?: string; // origin's URL as configured
+  remotes?: { name: string; url: string }[]; // as configured
   commits: Commit[];
 };
 
@@ -27,8 +27,9 @@ export type RepoMap = {
   ci: Ci[];
   containers: string[];
   devEnv: string[];
-  remote?: Remote;
-  activity: { commits: number; first?: string; last?: string; active90: boolean };
+  remote?: NamedRemote; // origin, else the first by name
+  remotes?: NamedRemote[]; // all of them, origin first
+  activity: { commits: number; releases?: number; first?: string; last?: string; active90: boolean };
   publishes: string[];
   depends: string[];
 };
@@ -67,6 +68,12 @@ const GO_MANIFESTS: [RegExp, string][] = [
 
 /** Pure: the ISO date (UTC) of a time in seconds. */
 export const isoDate = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
+
+/** Pure: which paths of a repo are bookkeeping: by name, or a tracked file whose first line names it generated. */
+export function bookkeepingOf(facts: Pick<Facts, "files" | "read">): Bookkeeping {
+  const generated = new Set(facts.files.filter((f) => !isBookkeepingPath(f) && isGeneratedText(facts.read(f) ?? "")));
+  return (path) => generated.has(path) || isBookkeepingPath(path);
+}
 
 /** Pure: the whole map of one repo. */
 export function buildRepoMap(id: string, path: string, facts: Facts, now: number): RepoMap {
@@ -113,6 +120,9 @@ export function buildRepoMap(id: string, path: string, facts: Facts, now: number
   commands.push(...ci.flatMap((c) => c.commands));
 
   const dates = activity(facts.commits, now);
+  const book = bookkeepingOf(facts);
+  const releases = facts.commits.filter((c) => isReleaseCommit(c, book)).length;
+  const { remote, remotes } = remotesFrom(facts.remotes ?? []);
   return {
     id,
     path,
@@ -126,8 +136,9 @@ export function buildRepoMap(id: string, path: string, facts: Facts, now: number
     ci: ci.map((c) => c.ci),
     containers: files.filter(CONTAINER).sort(),
     devEnv: files.filter(DEV_ENV).sort(),
-    ...(facts.remote ? (() => { const r = parseRemote(facts.remote); return r ? { remote: r } : {}; })() : {}),
-    activity: { commits: dates.commits, ...(dates.first !== undefined ? { first: isoDate(dates.first) } : {}), ...(dates.last !== undefined ? { last: isoDate(dates.last) } : {}), active90: dates.active90 },
+    ...(remote ? { remote } : {}),
+    ...(remotes.length ? { remotes } : {}),
+    activity: { commits: dates.commits, releases,...(dates.first !== undefined ? { first: isoDate(dates.first) } : {}), ...(dates.last !== undefined ? { last: isoDate(dates.last) } : {}), active90: dates.active90 },
     publishes: [...new Set(publishes)],
     depends: [...new Set(depends)],
   };

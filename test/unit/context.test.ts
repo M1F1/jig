@@ -51,7 +51,7 @@ describe("command parsers", () => {
     const p = parsePackageJson(text, nodeManager(["bun.lock", "package.json"]));
     expect(p.name).toBe("@acme/web");
     expect(p.depends).toEqual(["react", "vitest"]);
-    expect(p.commands.map((c) => [c.run, c.kind])).toEqual([["bun run test", "test"], ["bun run lint", "lint"], ["bun run typecheck", "typecheck"], ["bun run ci", "lint"], ["bun run dev", "other"]]);
+    expect(p.commands.map((c) => [c.run, c.kind])).toEqual([["bun run test", "test"], ["bun run lint", "lint"], ["bun run typecheck", "typecheck"], ["bun run ci", "other"], ["bun run dev", "other"]]);
     expect(nodeManager(["pnpm-lock.yaml"])).toBe("pnpm");
     expect(nodeManager(["yarn.lock"])).toBe("yarn");
     expect(nodeManager([])).toBe("npm");
@@ -149,16 +149,16 @@ describe("classification", () => {
 
 describe("marker comments", () => {
   test("Python: a comment, not a string or a docstring", () => {
-    const text = ['x = "# TODO not a comment"', "y = 1  # FIXME real one", '"""', "NOTE: in a docstring", '"""', "# don't remove this", "z = '#HACK'"].join("\n");
+    const text = ['x = "# TODO not a comment"', "y = 1  # FIXME real one", '"""', "NOTE: in a docstring", '"""', "# Don't remove this", "z = '#HACK'"].join("\n");
     expect(markersOf("a.py", text)).toEqual([
-      { line: 1 + 0 + 1, tag: "FIXME", text: "FIXME real one" },
-      { line: 6, tag: "DONT", text: "don't remove this" },
+      { line: 2, tag: "FIXME", text: "FIXME real one" },
+      { line: 6, tag: "DONT", text: "Don't remove this" },
     ]);
   });
 
   test("TypeScript: line and block comments, not strings or template literals", () => {
     const text = ["const a = 'x // TODO nope';", "// NOTE: keeps order", "/* WARNING: slow", " * and IMPORTANT too */", `const t = \`// XXX $\{1}\`;`, "const r = /a/; // HACK for r"].join("\n");
-    expect(markersOf("a.ts", text).map((m) => [m.line, m.tag])).toEqual([[2, "NOTE"], [3, "WARNING"], [4, "IMPORTANT"], [6, "HACK"]]);
+    expect(markersOf("a.ts", text).map((m) => [m.line, m.tag])).toEqual([[2, "NOTE"], [3, "WARNING"], [6, "HACK"]]); // "and IMPORTANT" does not start its line
   });
 
   test("shell: # starts a comment only after whitespace; $# is not one", () => {
@@ -169,7 +169,7 @@ describe("marker comments", () => {
   test("other files give nothing, and a marker must be a whole word", () => {
     expect(markersOf("a.bin", "// TODO x")).toEqual([]);
     expect(markersOf("a.ts", "// NOTES and TODOS are not markers")).toEqual([]);
-    expect(markersOf("Makefile", "# do not run in CI")[0]?.tag).toBe("DONT");
+    expect(markersOf("Makefile", "# Do not run in CI")[0]?.tag).toBe("DONT");
   });
 
   test("property: a marker is never found inside a string", () => {
@@ -195,18 +195,18 @@ describe("analyses over commits", () => {
   ];
 
   test("hotspots count recent and all commits, most recent first", () => {
-    const h = hotspots(commits, NOW);
+    const h = hotspots(commits, NOW).code;
     expect(h[0]).toEqual({ path: "src/a.py", recent: 6, total: 6 });
     expect(h.find((x) => x.path === "src/c.py")).toEqual({ path: "src/c.py", recent: 2, total: 3 });
     expect(h.map((x) => x.path).indexOf("src/b.py")).toBe(1);
-    expect(h.length).toBeLessThanOrEqual(30);
-    expect(hotspots(commits, NOW, new Set(["src/a.py"])).map((x) => x.path)).toEqual(["src/a.py"]);
+    expect(h.length).toBeLessThanOrEqual(20);
+    expect(hotspots(commits, NOW, new Set(["src/a.py"])).code.map((x) => x.path)).toEqual(["src/a.py"]);
   });
 
   test("co-change: pairs in 5 or more commits, with how often each moves alone; a huge commit says nothing", () => {
-    expect(cochange(commits)).toEqual([{ a: "src/a.py", b: "src/b.py", together: 5, aAlone: 1, bAlone: 0 }]);
-    expect(cochange(commits.slice(0, 4))).toEqual([]);
-    expect(cochange(commits, undefined, 1).some((p) => p.a.startsWith("gen/"))).toBe(false);
+    expect(cochange(commits).code).toEqual([{ a: "src/a.py", b: "src/b.py", together: 5, aAlone: 1, bAlone: 0 }]);
+    expect(cochange(commits.slice(0, 4)).code).toEqual([]);
+    expect(cochange(commits, undefined, 1).code.some((p) => p.a.startsWith("gen/"))).toBe(false);
   });
 
   test("fixes and reverts, by top-level directory", () => {
@@ -228,14 +228,14 @@ describe("analyses over commits", () => {
     expect(staleDocs([commit("d", 20, "a", "docs", "pkg/README.md"), commit("c", 10, "a", "code", "pkg/x.py")], NOW)).toEqual([]);
   });
 
-  test("property: hotspots never exceed 30, are sorted, and co-change counts fit the commit counts", () => {
+  test("property: hotspots never exceed 20, are sorted, and co-change counts fit the commit counts", () => {
     const files = ["a", "b", "c", "d", "e"];
     fc.assert(
       fc.property(fc.array(fc.record({ d: fc.integer({ min: 0, max: 900 }), fs: fc.subarray(files, { minLength: 1 }) }), { maxLength: 40 }), (rows) => {
         const cs = rows.map((r, i) => commit(`h${i}`, r.d, "x", "s", ...r.fs));
-        const h = hotspots(cs, NOW);
+        const h = hotspots(cs, NOW).code;
         h.forEach((x, i) => i && expect([h[i - 1].recent >= x.recent]).toEqual([true]));
-        cochange(cs, undefined, 1).forEach((c) => {
+        cochange(cs, undefined, 1).code.forEach((c) => {
           expect(c.together + c.aAlone).toBe(cs.filter((x) => x.files.includes(c.a)).length);
           expect(c.together + c.bAlone).toBe(cs.filter((x) => x.files.includes(c.b)).length);
         });
@@ -255,12 +255,12 @@ describe("relations", () => {
   test("same origin: clones of one remote, and how far apart", () => {
     const remote = { host: "h", path: "a/b" };
     const s = sameOrigin([
-      { id: "one", remote, hashes: new Set(["1", "2", "3"]) },
-      { id: "two", remote, hashes: new Set(["1", "2", "3", "4", "5"]) },
-      { id: "other", remote: { host: "h", path: "a/c" }, hashes: new Set(["1"]) },
+      { id: "one", remotes: [remote], hashes: new Set(["1", "2", "3"]) },
+      { id: "two", remotes: [remote], hashes: new Set(["1", "2", "3", "4", "5"]) },
+      { id: "other", remotes: [{ host: "h", path: "a/c" }], hashes: new Set(["1"]) },
       { id: "none", hashes: new Set(["1"]) },
     ]);
-    expect(s).toEqual([{ a: "one", b: "two", remote: "h/a/b", aAhead: 0, bAhead: 2 }]);
+    expect(s).toEqual([{ a: "one", b: "two", remote: "h/a/b", aAhead: 0, bAhead: 2, differ: 0, drifted: [] }]);
   });
 
   test("shared directories: identical, differing and one-sided files; common names are descended", () => {
@@ -315,7 +315,7 @@ const facts = (files: Record<string, string>, extra: Partial<Facts> = {}): Facts
   files: Object.keys(files),
   read: (p) => files[p],
   toml: (t) => Bun.TOML.parse(t) as Record<string, any>,
-  remote: "git@github.com:acme/cli.git",
+  remotes: [{ name: "origin", url: "git@github.com:acme/cli.git" }],
   commits: [commit("c1", 5, "ann", "init", ...Object.keys(files))],
   ...extra,
 });
@@ -341,8 +341,8 @@ describe("the map and the insights", () => {
     expect(m.ci).toEqual([{ file: ".github/workflows/ci.yml", triggers: ["push"], jobs: ["t"] }]);
     expect(m.containers).toEqual(["Dockerfile"]);
     expect(m.devEnv).toEqual([".python-version"]);
-    expect(m.remote).toEqual({ host: "github.com", path: "acme/cli" });
-    expect(m.activity).toEqual({ commits: 1, first: "2027-01-10", last: "2027-01-10", active90: true });
+    expect(m.remote).toEqual({ host: "github.com", path: "acme/cli", name: "origin" });
+    expect(m.activity).toEqual({ commits: 1, releases: 0,first: "2027-01-10", last: "2027-01-10", active90: true });
     expect(m.publishes).toEqual(["acme-cli"]);
     expect(m.depends).toEqual(["acme-server-client"]);
     expect(m.commands.map((c) => `${c.kind}:${c.run}`)).toEqual([
@@ -362,7 +362,7 @@ describe("the map and the insights", () => {
   });
 
   test("MAP.md and the diagram name the repos and their relations", () => {
-    const pm: ProjectMap = { name: "acme", repos: [m], sameOrigin: [{ a: "cli", b: "cli-2", remote: "github.com/acme/cli", aAhead: 0, bAhead: 2 }], shared: [], dependsOn: [{ from: "cli", to: "srv", via: "acme-server-client" }], mentions: [] };
+    const pm: ProjectMap = { name: "acme", repos: [m], sameOrigin: [{ a: "cli", b: "cli-2", remote: "github.com/acme/cli", aAhead: 0, bAhead: 2, differ: 0, drifted: [] }], shared: [], dependsOn: [{ from: "cli", to: "srv", via: "acme-server-client" }], mentions: [] };
     const md = renderMap(pm);
     expect(md).toContain("# Project acme");
     expect(md).toContain("clones of github.com/acme/cli");

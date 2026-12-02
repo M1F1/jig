@@ -13,20 +13,58 @@ const RULES: [Kind, RegExp][] = [
   ["typecheck", /\b(typecheck|type-check|types|tsc|mypy|pyright|pytype)\b/i],
   ["format", /\b(format|fmt|prettier|black|isort|gofmt|rustfmt)\b/i],
   ["lint", /\b(lint|ruff|eslint|flake8|pylint|biome|clippy|golangci-lint)\b/i],
-  ["test", /\b(tests?|pytest|jest|vitest|unittest|mocha|nose2?|rspec)\b/i],
+  ["test", /\b(tests?|unit|pytest|jest|vitest|unittest|mocha|nose2?|rspec)\b/i],
   ["build", /\b(build|compile|bundle|webpack|rollup|package|dist)\b/i],
 ];
 
-/** Pure: a command's kind, from its name where that is clear, else from its text. */
-export function classify(name: string, run: string): Kind {
-  const by = (s: string) => RULES.find(([, re]) => re.test(s))?.[0];
-  return by(name.replace(/[:_./]/g, " ")) ?? by(run) ?? "other";
+const NEVER = new Set(["clean", "distclean", "reset"]);
+const JOINED = ["type-check", "lint-imports", "import-linter", "dependency-cruiser", "golangci-lint"]; // one word in two parts
+
+// a word that says a kind: all of it matches a rule
+const wordKind = (word: string): Kind | undefined => RULES.find(([, re]) => re.exec(word)?.[0].length === word.length)?.[0];
+
+/** A name's kind by its first part (split on `-`, `_`, `:`; `check-x` is judged by `x`); nothing for an unknown word. */
+function nameKind(name: string): Kind | undefined {
+  const parts = name.toLowerCase().split(/[-_: ]+/).filter(Boolean);
+  if (NEVER.has(parts[0])) return "other";
+  const i = parts[0] === "check" && parts.length > 1 ? 1 : 0;
+  const two = `${parts[i]}-${parts[i + 1]}`;
+  return wordKind(JOINED.includes(two) ? two : (parts[i] ?? ""));
 }
 
-const make = (name: string, run: string, found: string, text = ""): Command => {
-  const byName = classify(name, "");
-  return { name, run, kind: byName !== "other" || !text ? byName : classify("", text), found };
-};
+const TOOLS: [Kind, RegExp][] = [
+  ["arch", /^(tach check|lint-imports|depcruise|dependency-cruiser)(\s|$)/],
+  ["format", /^(ruff format|biome format|black|prettier|isort|gofmt|rustfmt|cargo fmt)(\s|$)/],
+  ["lint", /^(ruff|eslint|biome (check|lint|ci)|flake8|pylint|golangci-lint|cargo clippy)(\s|$)/],
+  ["typecheck", /^(mypy|pyright|pytype|tsc)(\s|$)/],
+  ["test", /^(pytest|jest|vitest|mocha|rspec|go test|cargo test)(\s|$)/],
+];
+const RUNNER = /^((poetry|uv|pdm|hatch|pipenv) run|npx|bunx|bun x|pnpm exec|yarn exec|python3? -m|\$\((PYTHON|PY)\) -m)\s+/;
+
+/** The kind of a command line that runs one known tool; nothing for several commands or another program. */
+function toolKind(run: string): Kind | undefined {
+  const line = run.trim();
+  if (/&&|\|\||;|\||\n/.test(line)) return undefined;
+  const bare = line.replace(/^([A-Za-z_]\w*=\S*\s+)+/, "").replace(RUNNER, "");
+  return TOOLS.find(([, re]) => re.test(bare))?.[0];
+}
+
+/**
+ * Pure: a command's kind. The one known tool it runs decides, else the first part of its name; `clean` and `reset`
+ * are `other` whatever they run. A line without a name (a CI step) goes by the task it calls, else by its words.
+ */
+export function classify(name: string, run: string): Kind {
+  if (name) {
+    const byName = nameKind(name);
+    // a name that is a command line (`ruff format`, as a pyproject's tools are named) is read as one
+    return NEVER.has(name.toLowerCase().split(/[-_: ]+/)[0]) ? "other" : (toolKind(run) ?? (name.includes(" ") ? toolKind(name) : undefined) ?? byName ?? "other");
+  }
+  const task = /^(?:make|just|(?:npm|pnpm|yarn|bun) run|poe)\s+(\w[\w:.-]*)$/.exec(run.trim())?.[1];
+  if (task) return nameKind(task) ?? "other";
+  return toolKind(run) ?? RULES.find(([, re]) => re.test(run))?.[0] ?? "other";
+}
+
+const make = (name: string, run: string, found: string, text = ""): Command => ({ name, run, kind: classify(name, text), found });
 
 // ---------- Makefile ----------
 
@@ -45,9 +83,22 @@ export function parseMakefile(text: string, read: (path: string) => string | und
     if (line.startsWith("\t") || /^[\w.]+\s*[:?+]?=/.test(line)) return [];
     const m = /^([A-Za-z0-9][\w./-]*)\s*:(?![=:])/.exec(line);
     if (!m) return [];
-    const recipe = lines.slice(i + 1).find((l) => l.startsWith("\t"))?.trim().replace(/^[@-]+/, "");
-    return [make(m[1], `make ${m[1]}`, `${file}:${i + 1}`, recipe)];
+    return [make(m[1], `make ${m[1]}`, `${file}:${i + 1}`, recipeOf(lines.slice(i + 1)))];
   });
+}
+
+/** The commands of the recipe that follows a target, echoes and comments aside, joined by `;`. */
+function recipeOf(rest: string[]): string {
+  const end = rest.findIndex((l) => l.trim() !== "" && !l.startsWith("\t") && !l.startsWith("#"));
+  return rest
+    .slice(0, end === -1 ? rest.length : end)
+    .filter((l) => l.startsWith("\t"))
+    .join("\n")
+    .replace(/\\\n\s*/g, " ")
+    .split("\n")
+    .map((l) => l.trim().replace(/^[@+-]+\s*/, ""))
+    .filter((l) => l && !/^(echo\b|#)/.test(l))
+    .join(" ; ");
 }
 
 // ---------- justfile ----------
