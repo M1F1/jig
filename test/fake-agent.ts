@@ -20,7 +20,7 @@
 // VERDICT=<arguments, URI-encoded JSON> calls review__verdict with them (several markers: several
 // calls); with VERDICT=<a>|<b> and VERDICT_COUNT=<path>, the n-th turn that sees it uses the n-th set
 // (the last one repeats). HISTORY=<tool>:<arguments, URI-encoded JSON> calls history__<tool>
-// (several markers: several calls). The answers go to the notes (TOOL ...).
+// (several markers: several calls); CONTEXT=<tool>:<arguments> the same for context__<tool>. The answers go to the notes (TOOL ...).
 // These stay in force for the session once seen, as an agent remembers its task: WHOAMI=<path>
 // appends {pid, session, prompts, text} to it on every prompt; NOTE_ALWAYS=<text> leaves the note on
 // every turn; REFUSE_RESUME rejects every prompt after the first. DIE ends the process after the reply.
@@ -183,6 +183,7 @@ async function connectTools(text: string) {
   const once = [...text.matchAll(/NOTE=(\S+)/g)].map((m) => m[1]);
   for (const n of [...once, ...(everyNote ? [everyNote] : [])]) await call("handoff__note", { text: decodeURIComponent(n) });
   for (const [, tool, args] of text.matchAll(/HISTORY=(\w+):(\S+)/g)) await call(`history__${tool}`, JSON.parse(decodeURIComponent(args)));
+  for (const [, tool, args] of text.matchAll(/CONTEXT=(\w+):(\S+)/g)) await call(`context__${tool}`, JSON.parse(decodeURIComponent(args)));
   const verdicts = [...text.matchAll(/VERDICT=(\S+)/g)].map((m) => m[1].split("|"));
   if (!verdicts.length) return;
   const count = /VERDICT_COUNT=(\S+)/.exec(text)?.[1];

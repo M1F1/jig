@@ -44,7 +44,7 @@ describe("the metrics of a run", () => {
         escaped: 0, first_try: 1, "v.tests.size": 4, "v.acceptance.quality": 0.75,
         protected_changed: 0, protected_deleted_lines: 0, checked_last: 0, denied: 0, edits: 1, // no final diff: reverted_edits unknown
         review_rejections: 0, review_comments: 0, resumed_visits: 0,
-        lessons_pool: 0, lessons_shown: 0, history_calls: 0,
+        lessons_pool: 0, lessons_shown: 0, history_calls: 0, context_calls: 0,
       },
     });
   });

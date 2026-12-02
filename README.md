@@ -58,7 +58,7 @@ jig is a set of modules that can be used alone or together. They are joined by d
 | flow | workflows: compose them, check them, run them | `jig flow init \| plan \| check \| run \| graph ... \| watch \| steer \| acp \| plugins` |
 | trace | what happened and what became of it | `jig trace runs \| stats \| show \| limits \| outcomes \| push` |
 | lab | evidence and recommendations | `jig lab bench ... \| experiment \| recommend \| policy check \| report --by-zone \| report --by-variant` |
-| context | what agents know beyond the task | `jig context` (reserved: comes next) |
+| context | what agents know beyond the task | `jig context onboard \| refresh \| show \| list \| mcp` |
 | ui | the browser UI, a package of its own (`packages/ui`, bin `jig-ui`) | `jig ui` |
 
 Every command also works under its old name, without the module: `jig run` is `jig flow run`, `jig report` is `jig trace runs`, and `jig report --by-zone` or `--by-variant` is `jig lab report`. The examples here use both.
@@ -190,6 +190,38 @@ workflow:
 ```
 
 The metrics `review_rejections`, `review_comments` and `resumed_visits` count what happened, and the report's delivery section has `approved at first review`. Telemetry gets only whether a verdict approved, the number of comments and a note's length in bytes. `bench/jig-history` has an experiment, `topology`, that compares one stage with this flow, fresh and resumed.
+
+## Onboarding to a project
+
+`jig context onboard <name> <repo-path>... [--gh]` scans local git repos into a **project workspace**, `$JIG_HOME/projects/<name>/`. The scan is deterministic: no agents, no tokens, seconds. The repos are only read. The workspace is a git repository and every scan is a commit, so what changed in the project's knowledge has a diff.
+
+| file | what |
+|---|---|
+| `project.yaml` | the name, the repos (path, id, the commit scanned) and the project's MCP servers; edit it |
+| `MAP.md`, `map.json`, `map.mmd` | per repo: languages, manifests, commands (Makefile, `package.json`, justfile, pyproject, CI `run:` steps, each classified as build, test, lint, typecheck, format, arch or other), agent docs, architecture rules, CI, containers, dev environment, remote, activity; between repos: same origin (how far apart), shared directories that drifted, package dependencies, mentions; a Mermaid diagram |
+| `INSIGHTS.md`, `insights.json` | marker comments (`NOTE`, `HACK`, `FIXME`, `TODO`, `XXX`, `WARNING`, `IMPORTANT`, `WHY`, "don't"), hotspots, co-change, fixes and reverts, people counts (no names), stale docs; with `--gh`, the review comments of the last 50 merged pull requests. Each with its source |
+
+```sh
+jig context onboard acme ~/code/acme-cli ~/code/acme-server   # make the workspace
+jig context show acme                                          # the map and a summary of the insights
+jig context refresh acme                                       # rescan the repos whose HEAD moved; prints what changed
+jig context list                                               # the projects, their repos, when each was scanned
+jig context mcp acme                                           # the tools as an MCP server over stdio, for any agent
+jig flow init factory.yaml --from-context acme --repo acme-cli # a factory with the repo's own commands as gates
+```
+
+**In a flow**, a stage (or the factory, for all its agent stages) may say `context: acme`. The agent then gets the tools `context__overview`, `context__repo`, `context__insights` and `context__search`; the stage's first prompt gets `## Project context` with the first 40 lines of `MAP.md`; calls count in the metric `context_calls`; the run's `run.start` in the live log records the workspace's commit as `context_commit`. `context` is part of the fingerprint, not of the topology. Nothing of the workspace goes to telemetry: only the numbers of the tool calls.
+
+**The project's MCP servers** (an issue tracker, a database, error tracking) go in `project.yaml`:
+
+```yaml
+mcp:
+  tracker: {command: npx, args: ["-y", "some-tracker-mcp@1.2.3"], env: [TRACKER_TOKEN]}
+```
+
+`env` names variables, never values; the proxy reads them from your environment. A stage with `context: acme` allows a server's tools like any other: `mcp: {tracker: [get_issue]}`. `jig flow check` checks that each server starts and lists its tools. jig never installs a server's package, or `gh`.
+
+`jig flow init --from-context` writes one `implement` stage with `context` and gates from the repo's commands, in the order `lint`, `typecheck`, `arch`, `test`, as the `command` plugin. It prints which commands it chose and why, and which it found but left out (watchers, fixers, builds, formatters).
 
 ## Lessons from earlier runs
 

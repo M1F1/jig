@@ -35,10 +35,10 @@ describe("jig <module> <command>", () => {
   test("trace: runs, as jig report", () => same(["trace", "runs", "--run", "rnames"], ["report", "--run", "rnames"], "run rnames"));
   test("lab: report --by-variant, as jig report --by-variant", () => same(["lab", "report", "--by-variant"], ["report", "--by-variant"], "pass"));
 
-  test("context is reserved", () => {
+  test("context alone prints the help, with its commands", () => {
     const r = jig("context");
     expect(r.code).toBe(0);
-    expect(r.out).toContain("come next");
+    for (const c of ["jig context onboard", "jig context refresh", "jig context mcp"]) expect(r.out).toContain(c);
   });
 
   test("the help lists the new names and says the old ones work", () => {

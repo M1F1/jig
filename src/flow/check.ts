@@ -11,7 +11,9 @@ import { parseRubric } from "./judge.ts";
 import { type Check, type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
 import { type Upstream, resolveSecret } from "./proxy.ts";
 import { runnerFor } from "./runner.ts";
-import { type StageChecks, judgeStage, openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
+import { type StageChecks, contextDirOf, judgeStage, openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
+import { probeServer } from "../context/mcp-run.ts";
+import { projectServers, workspaceCommit, workspaceExists } from "../context/workspace-run.ts";
 import { readEvents } from "@jig/contracts/telemetry.ts";
 import { binDirs, satisfies, which } from "@jig/contracts/util.ts";
 import { JIG_ROOT } from "./root.ts";
@@ -84,6 +86,21 @@ function staticChecks(l: Loaded, id: string, stage: Stage, plugins: Map<string, 
       : [f("mcp", false, ups.error)]),
   ];
   return { findings, live: (bin || runner !== "host") && checks.ok && ups.ok ? { checks: checks.value, ups: ups.value, runner } : null };
+}
+
+/** A stage's project context (docs/specs/context.md): its workspace exists, and, live, each of the project's servers the stage does not use starts and lists its tools. */
+async function contextFindings(id: string, stage: Stage, live: boolean): Promise<Finding[]> {
+  const dir = contextDirOf(stage);
+  if (!dir || !stage.context) return [];
+  const f = finding(id);
+  if (!workspaceExists(dir)) return [f(`context ${stage.context}`, false, `no workspace with a scan at ${dir}; hint: jig context onboard ${stage.context} <repo-path>...`)];
+  const commit = workspaceCommit(dir);
+  const servers = projectServers(dir).filter((s) => !(s.name in stage.mcp));
+  const probes = live ? await Promise.all(servers.map(async (s) => ({ s, r: await probeServer(s) }))) : [];
+  return [
+    f(`context ${stage.context}`, true, commit ? `workspace at ${commit.slice(0, 10)}` : "workspace without a commit"),
+    ...probes.map(({ s, r }) => f(`context ${stage.context}: mcp ${s.name} starts and lists its tools`, r.ok, r.detail)),
+  ];
 }
 
 /** Live checks, zero tokens: initialize + session/new with the hermetic profile and the composed proxy. */
@@ -174,7 +191,7 @@ export async function dryRun(l: Loaded, project: string, opts: { live?: boolean 
     if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
     const st = staticChecks(l, id, stage, plugins, dirs);
     const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner, billingFor(l.cfg, stage)) : [];
-    return [...st.findings, ...live, ...(await judgesOf(l, id, stage, plugins, dirs, !!opts.live))];
+    return [...st.findings, ...(await contextFindings(id, stage, !!opts.live)), ...live, ...(await judgesOf(l, id, stage, plugins, dirs, !!opts.live))];
   };
   // sequential on purpose: live checks start agent processes
   return Object.entries(l.cfg.workflow).reduce<Promise<Finding[]>>(async (acc, [id, stage]) => [...(await acc), ...(await forStage(id, stage))], Promise.resolve([]));

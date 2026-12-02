@@ -5,10 +5,9 @@
 export const NAMESPACES: Record<string, Record<string, string>> = {
   flow: { init: "init", plan: "plan", check: "check", run: "run", graph: "graph", explain: "explain", lock: "lock", watch: "watch", steer: "steer", acp: "acp", plugins: "plugins" },
   trace: { runs: "report", stats: "stats", show: "show", limits: "limits", outcomes: "outcomes", push: "push" },
+  context: { onboard: "context-onboard", refresh: "context-refresh", show: "context-show", list: "context-list", mcp: "context-mcp" },
   lab: { bench: "bench", experiment: "experiment", recommend: "recommend", policy: "policy", report: "report" },
 };
-
-export const CONTEXT_SOON = "jig context: nothing here yet; the context module's commands come next (docs/specs/modules.md).";
 
 export type Resolved =
   | { do: "run"; argv: string[] } // the arguments under the command's old name
@@ -22,7 +21,6 @@ const TABLES = ["--by-zone", "--by-variant"];
 /** Pure: what a command line asks for. A namespace is the first argument; anything else passes unchanged. */
 export function resolveCommand(argv: string[]): Resolved {
   const [first, second, ...rest] = argv;
-  if (first === "context") return { do: "say", text: CONTEXT_SOON };
   const commands = first === undefined ? undefined : own(NAMESPACES, first);
   if (!commands) return { do: "run", argv };
   if (second === undefined || second === "-h" || second === "--help") return { do: "help" };

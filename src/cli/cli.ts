@@ -26,6 +26,10 @@ import { type Advice, type PolicyContext, advise, loadPolicy, policyContext, pol
 import { reportRuns } from "../trace/report.ts";
 import { reportVariants, reportZones } from "../lab/report.ts";
 import { resolveCommand } from "./names.ts";
+import { chooseGates, contextFactory, proseFor } from "../context/gates.ts";
+import { serveContextMcp } from "../context/mcp-run.ts";
+import { workspaceDir } from "../context/project.ts";
+import { listProjects, onboard, refresh, repoOf, show as showContext, workspaceExists } from "../context/workspace-run.ts";
 import { TELEMETRY, fingerprint, runWorkflow } from "../flow/run.ts";
 import { stageChecks } from "../flow/session.ts";
 import { readEvents } from "@jig/contracts/telemetry.ts";
@@ -120,7 +124,15 @@ lab — evidence and recommendations
   jig lab report --by-zone                                      under a policy: followed recommendations, pass rate, cost, time
 
 context — what agents know beyond the task
-  jig context                                                   reserved: comes next
+  jig context onboard <name> <repo-path>... [--gh]              scan the repos (no agents, no tokens) into $JIG_HOME/projects/<name>/:
+                                                                a map, insights, a git history of both; on an existing project, adds repos
+  jig context refresh <name> [--gh]                             rescan the repos whose HEAD moved; prints what changed
+  jig context show <name> [--json]                              the map and a summary of the insights
+  jig context list                                              the projects, their repos and when each was scanned
+  jig context mcp <name>                                        the context tools as an MCP server over stdio
+  jig flow init <factory.yaml> --from-context <name> [--repo id] [--harness h]
+                                                                a factory for one repo of the project: gates from its own commands
+  a stage (or the factory) with \`context: <name>\` gets the tools context__*, the map in its first prompt and the project's MCP servers
 
 ui
   jig ui [--port 4600] [--open] [--home dir]                    browser UI on 127.0.0.1: live runs, history, comparison
@@ -173,6 +185,9 @@ const { values: o, positionals: pos } = parseArgs({
     last: { type: "string", default: "1" },
     "by-variant": { type: "boolean", default: false },
     harness: { type: "string" },
+    gh: { type: "boolean", default: false },
+    repo: { type: "string" },
+    "from-context": { type: "string" },
     prompt: { type: "string" },
     after: { type: "string" },
     prose: { type: "string" },
@@ -411,8 +426,31 @@ function plugins() {
   console.log("identity  binds a slot to nothing (always passes); the topology stays the same");
 }
 
+/** Edge: `jig flow init --from-context`: a factory for one repo of a project, with gates from the repo's own commands (docs/specs/context.md). */
+function initFromContext(file: string, name: string) {
+  const dir = workspaceDir(JIG_HOME, name);
+  if (!workspaceExists(dir)) fail(`no project ${name} with a scan (jig context onboard ${name} <repo-path>...)`);
+  const repo = attemptValue(() => repoOf(dir, o.repo));
+  const { chosen, left } = chooseGates(repo.commands);
+  const proseFile = `${basename(file).replace(/\.ya?ml$/, "")}.prose.md`;
+  writeFileSync(join(dirname(resolve(file)), proseFile), proseFor(name, repo.id, repo.docs));
+  writeFileSync(file, stringify(contextFactory({ project: name, harness: o.harness ?? "claude", chosen, prose: proseFile })));
+  try {
+    loadFactory(file);
+  } catch (e) {
+    fail(`the factory written to ${file} does not load: ${(e as Error).message}`);
+  }
+  console.log(`✓ ${file}  topo=${topology(loadFactory(file).cfg)}  (repo ${repo.id} of project ${name})`);
+  console.log(chosen.length ? "gates, in order:" : "no gate: the repo's commands name no lint, typecheck, arch or test command");
+  chosen.forEach((c) => console.log(`  ${c.gate.padEnd(9)} ${c.command.run}  — ${c.why}`));
+  if (left.length) console.log("found, and left out:");
+  left.forEach((c) => console.log(`  ${c.command.kind.padEnd(9)} ${c.command.run}  (${c.command.found}) — ${c.why}`));
+  console.log(`next: jig flow check ${file} --project ${repo.path}`);
+}
+
 function init(file: string) {
   if (existsSync(file)) fail(`${file} exists`);
+  if (o["from-context"] !== undefined) return initFromContext(file, o["from-context"]);
   const preset = o.preset === "python" ? PY_PRESET : o.preset === "typescript" ? TS_PRESET : fail(`unknown preset ${o.preset} (python, typescript)`);
   writeFileSync(file, preset);
   console.log(`✓ ${file}  topo=${topology(loadFactory(file).cfg)}\nnext: jig check ${file} --project <your repo>`);
@@ -569,6 +607,51 @@ function attempt(command: () => void) {
   } catch (e) {
     fail((e as Error).message);
   }
+}
+
+function attemptValue<T>(command: () => T): T {
+  try {
+    return command();
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+}
+
+/** Edge: `jig context ...` (docs/specs/context.md): the project workspaces of this machine. */
+async function contextCommand(sub: string) {
+  const name = () => pos[1] ?? fail(`missing <name> (jig context ${sub} <name>)`);
+  const say = (line: string) => console.error(line);
+  if (sub === "list") {
+    const all = listProjects(JIG_HOME);
+    if (!all.length) return console.log("no projects: jig context onboard <name> <repo-path>...");
+    return all.forEach((p) => {
+      console.log(p.name);
+      p.repos.forEach((r) => console.log(`  ${r.id}  ${r.path}  at ${r.commit?.slice(0, 10) ?? "-"}  scanned ${r.scanned ?? "never"}`));
+    });
+  }
+  if (sub === "mcp") {
+    const dir = workspaceDir(JIG_HOME, name());
+    if (!workspaceExists(dir)) fail(`no project ${name()} with a scan (jig context onboard ${name()} <repo-path>...)`);
+    return serveContextMcp(dir);
+  }
+  if (sub === "show") {
+    const s = attemptValue(() => showContext(workspaceDir(JIG_HOME, name())));
+    if (o.json) return console.log(JSON.stringify({ map: s.stored.map, insights: s.stored.insights.map(({ markers, ...rest }) => ({ ...rest, markers: markers.length })) }, null, 2));
+    return console.log(`${s.map}\n## Insights\n\n${s.insights}\n\nThe full list: ${join(workspaceDir(JIG_HOME, name()), "INSIGHTS.md")}`);
+  }
+  const options = { gh: o.gh, say };
+  if (sub === "onboard") {
+    const paths = pos.slice(2).map((p) => resolve(p));
+    const r = attemptValue(() => onboard(JIG_HOME, name(), paths, options));
+    console.log(`✓ project ${name()} at ${r.dir}`);
+    r.changes.forEach((c) => console.log(`  ${c}`));
+    return console.log(`next: jig context show ${name()}; jig flow init <factory.yaml> --from-context ${name()}`);
+  }
+  if (sub !== "refresh") fail(`unknown command context ${sub}`);
+  const r = attemptValue(() => refresh(JIG_HOME, name(), options));
+  if (!r.rescanned.length) return console.log(`project ${name()}: no repo moved since its last scan`);
+  console.log(`✓ rescanned ${r.rescanned.join(", ")}`);
+  r.changes.forEach((c) => console.log(`  ${c}`));
 }
 
 /** Edge: the policy in effect for the runs of this command, if there is one. */
@@ -822,6 +905,7 @@ else if (cmd === "push") {
   const r = await push({ file: TELEMETRY, url, token, dryRun: o["dry-run"] }).catch((e: Error) => fail(e.message));
   console.log(`${o["dry-run"] ? "would push" : "pushed"} ${r.events} event(s) in ${r.batches} batch(es)${o["dry-run"] ? "" : `: accepted=${r.accepted} duplicates=${r.duplicates} rejected=${r.rejected}`}`);
 }
+else if (cmd.startsWith("context-")) await contextCommand(cmd.slice("context-".length));
 else if (cmd === "plugins") plugins();
 else if (cmd === "watch") {
   const run = pickRun(pos[1]);

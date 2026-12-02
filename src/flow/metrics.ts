@@ -19,7 +19,7 @@ export const BUILT_IN_METRICS = [
   "escaped", "recovery_ms", "recovery_rounds", "defects", "first_try",
   "protected_changed", "protected_deleted_lines", "protected_broken", "checked_last", "denied", "edits", "reverted_edits",
   "review_rejections", "review_comments", "resumed_visits",
-  "lessons_pool", "lessons_shown", "history_calls",
+  "lessons_pool", "lessons_shown", "history_calls", "context_calls",
   ...OUTCOME_METRICS,
 ] as const;
 
@@ -239,6 +239,7 @@ export function runRecord(events: LiveEvent[], t: Trajectory = {}): RunRecord | 
       ...trajectory(events, t),
       ...reviewMetrics(events),
       ...lessonMetrics(events),
+      ...contextMetrics(events),
     },
   };
 }
@@ -266,6 +267,11 @@ export function lessonMetrics(events: LiveEvent[]): Metrics {
     history_calls: events.filter((e) => e.e === "tool" && e.server === "history").length,
   };
 }
+
+/** Pure: how often the run's agents called the project's context tools (docs/specs/context.md): 0 without a context. */
+export const contextMetrics = (events: LiveEvent[]): Metrics => ({
+  context_calls: events.filter((e) => e.e === "tool" && e.server === "context").length,
+});
 
 // ---------- delivery ----------
 

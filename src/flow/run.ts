@@ -13,6 +13,8 @@ import { type McpCall, adapter } from "./harness.ts";
 import { runJudge } from "./judge-run.ts";
 import { type PoolContext, type PoolEntry, lessonsSection } from "../context/lessons.ts";
 import { committedAt, lessonPool, saveDiff } from "../context/lessons-run.ts";
+import { workspaceDir } from "../context/project.ts";
+import { promptSection, workspaceCommit } from "../context/workspace-run.ts";
 import { type FileChange, type FileDiff, type Live, type LiveEvent, type SessionStart, createLive, lineCounts, liveFile } from "@jig/contracts/live.ts";
 import { type ReportedModel, emptyModels, modelOfUpdate, reduceModels, runModelIds, tally } from "@jig/contracts/models.ts";
 import { type Verdict, handoffText, noteBytes, resumePrompt, sections } from "./review.ts";
@@ -673,11 +675,12 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const prose = stage.prose ? `${readFileSync(resolve(l.dir, stage.prose), "utf8").trim()}\n\n` : "";
   const rules = permissionsProse(stage.allow_kinds, stage.permissions);
   const notes = notesSection(queued.splice(0));
+  const projectContext = stage.context ? promptSection(workspaceDir(JIG_HOME, stage.context), stage.context) : undefined;
   const brief = feeds.map((f) => `\n\n${orchestratorBrief(f.id, f.swarm)}`).join("");
   // a resumed session has the stage's rules and the task: it is told only what is new
   const first = resumed
     ? resumePrompt({ changed: git(wt, ["-c", "core.quotePath=false", "diff", "--name-only", resumed.head, p.base]).split("\n").filter(Boolean), handoff: p.handoff, notes })
-    : `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${lessons.text ? `\n\n${lessons.text}` : ""}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
+    : `${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${lessons.text ? `\n\n${lessons.text}` : ""}${projectContext ? `\n\n${projectContext}` : ""}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
   const g = await rounds(1, first, "task", false, 0, 0).finally(() => {
     setControl(undefined);
     if (!p.agent) human.notes.push(...queued.splice(0)); // a late note goes to the next stage
@@ -1009,8 +1012,11 @@ export async function runWorkflow(p: RunInput): Promise<RunResult> {
   const env = captureEnv(cfg, plugins, binDirs(project, JIG_ROOT));
   writeFileSync(join(runDir, "env.json"), JSON.stringify({ id: envId(env), ...env }, null, 2));
   const head = git(project, ["rev-parse", p.base ?? "HEAD"]); // where the run starts from
+  // the project workspace the stages read, as it is when the run starts (the first stage that has one, if projects differ)
+  const contextName = Object.values(cfg.workflow).find((s) => s.context)?.context;
+  const contextCommit = contextName ? workspaceCommit(workspaceDir(JIG_HOME, contextName)) : undefined;
   sink.emit(ctx, { span: "run.start", stages_total: Object.keys(cfg.workflow).length, os: env.os, arch: env.arch, container: env.container, jig_version: env.jig, env: envId(env), ...policy?.telemetry });
-  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, base: head, bfp, trace, ...(p.lock ? { lock: p.lock.hash, lock_ok: p.lock.ok } : {}), ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
+  live.emit({ e: "run.start", run, task: p.task, task_id: ctx.task, variant: p.l.variant, topo, stages: Object.entries(cfg.workflow).map(([id, s]) => ({ id, harness: s.harness })), project, base: head, bfp, trace, ...(p.lock ? { lock: p.lock.hash, lock_ok: p.lock.ok } : {}), ...(contextCommit ? { context_commit: contextCommit } : {}), ...(origin ? { origin } : {}), ...(p.bench ? { bench: p.bench.id } : {}), ...policy?.live });
 
   // walk the graph from config (R4: edges come from factory.yaml, never from the agent);
   // each stage starts from the previous stage's commit

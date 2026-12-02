@@ -105,6 +105,19 @@ Written by **lab** (`jig lab bench`), rewritten after every cell. It holds the s
 
 Read by **lab**. **trace** and **lab**'s zone report read through `bench-state.ts` only which runs belong to a benchmark (`cells[].run` and `cells[].failed`), to keep them apart from real work. `fp` and `cells` are the fields a reader outside the lab may count on.
 
+## The project workspace: `projects/<name>/`
+
+Written by **context** (`jig context onboard`, `jig context refresh`); a git repository in which every scan is a commit. Read by **flow** (a stage with `context: <name>`: its tools, the map in its first prompt, the project's MCP servers; the commit is recorded in `run.start` as `context_commit`) and by any MCP client (`jig context mcp`).
+
+| file | what |
+|---|---|
+| `project.yaml` | `name`, `repos: [{id, path, commit}]` (the commit scanned) and `mcp: {<server>: {command, args, env}}`. `env` lists variable names, never values. A person may edit it |
+| `map.json` | `{v: 1, name, repos, sameOrigin, shared, dependsOn, mentions, scanned}`; per repo: `languages`, `manifests`, `commands` (`{name, run, kind, found}`; kind is build, test, lint, typecheck, format, arch or other), `docs`, `archRules`, `ci`, `containers`, `devEnv`, `remote` (host and path), `activity`, `publishes`, `depends`. Type: `ProjectMap` in `src/context/render.ts` |
+| `insights.json` | `{v: 1, repos: [{id, commit, markers, hotspots, cochange, fixes, people, stale, reviews?}]}`. Every marker and review has a `source`. People are counts only. Type: `RepoInsights` in `src/context/insights.ts` |
+| `MAP.md`, `INSIGHTS.md`, `map.mmd` | the same for people and agents; `map.mmd` is a Mermaid diagram |
+
+The workspace stays on the machine. A run's stage reads a copy of it, `context.json` in the stage's directory (the proxy serves the `context__*` tools from it, also in a container).
+
 ## Files one module keeps for itself
 
 `runs/<run>/diff.patch` (the run's final diff) is written and read by **context**: the kernel asks it to save the diff when a run ends.

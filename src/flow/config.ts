@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { type Composed, compose, sourceOf } from "./compose.ts";
+import { NAME } from "../context/project.ts";
 import { JUDGE, judgeSlotProblems } from "./judge.ts";
 import { channelPairs } from "./team.ts";
 
@@ -142,6 +143,8 @@ export const Stage = z
     session: z.enum(["fresh", "resume"]).optional(), // later visits: a new session (default), or the previous one
     // docs/specs/lessons.md: what the agent learns from earlier runs (default off). Part of fp, not of topo
     lessons: z.enum(["off", "tools", "prompt"]).optional(),
+    // docs/specs/context.md: the project workspace whose map and tools this stage gets. Part of fp, not of topo
+    context: z.string().regex(NAME, "a project name").optional(),
     timeout_s: z.number().int().min(1).default(600),
     swarm: Swarm.optional(), // a fan-out node: see Swarm
     runner: Runner.optional(), // default: the factory's runner
@@ -166,6 +169,7 @@ export const Factory = z
     slots: z.record(z.string(), z.record(z.string(), SlotRef)).default({}),
     mcp: z.record(z.string(), McpServer).default({}),
     toolsets: z.record(z.string(), z.record(z.string(), z.array(z.string()))).default({}),
+    context: z.string().regex(NAME, "a project name").optional(), // the `context` of every agent stage that sets none (docs/specs/context.md)
     start: z.string().optional(), // first stage; default: the first one declared
     // what each stage's worktree gets from the project: untracked paths that exist there (node_modules,
     // .venv) are linked in, never installed, and never committed
@@ -310,6 +314,8 @@ const withToolsets = (cfg: Factory): Factory => ({
       id,
       {
         ...st,
+        // the factory's context reaches the stages that have an agent; a person and an empty node get none
+        ...(cfg.context && !st.context && !isHumanStage(st) && !isIdentityStage(st) ? { context: cfg.context } : {}),
         mcp: st.tools
           .flatMap((t) => Object.entries(cfg.toolsets[t] ?? {}))
           .reduce((m, [server, tools]) => ({ ...m, [server]: [...new Set([...(m[server] ?? []), ...tools])] }), st.mcp),
@@ -339,7 +345,8 @@ export function validate(cfg: Factory): string[] {
       ...st.tools.filter((t) => !cfg.toolsets[t]).map((t) => `stage ${id}: toolset ${t} is not defined in toolsets:`),
       ...(st.swarm ? swarmProblems(cfg, id, st, st.swarm) : []),
       ...connectProblems(id, st),
-      ...Object.keys(st.mcp).filter((m) => !cfg.mcp[m]).map((m) => `stage ${id}: mcp server ${m} is not defined in mcp:`),
+      // with a context, a server may be one of the project's (project.yaml): `jig check` finds out
+      ...Object.keys(st.mcp).filter((m) => !cfg.mcp[m] && !st.context).map((m) => `stage ${id}: mcp server ${m} is not defined in mcp:`),
       ...(typeof st.next === "string" ? target(id, st.next) : Object.entries(st.next ?? {}).flatMap(([k, to]) => [
         ...((STAGE_STATUSES as readonly string[]).includes(k) || k === "default" ? [] : [`stage ${id}: next has unknown status ${k}`]),
         ...target(id, to),
@@ -366,7 +373,13 @@ const slotProblems = (slot: string, ref: SlotRef) =>
 /** Pure: `verdict`, `handoff`, `session: resume` and `lessons` need an agent session of the stage's own. */
 function connectProblems(id: string, st: Stage): string[] {
   const kind = st.swarm ? "swarm" : isHumanStage(st) ? "human" : isIdentityStage(st) ? "identity" : undefined;
+  // a swarm's agents get the context of their stage; a person and an empty node have no prompt and no tools
+  if ((kind === "human" || kind === "identity") && st.context) return [`stage ${id}: ${kind} stages cannot get a project context`, ...connectProblemsFor(id, st, kind)];
   if (!kind) return [];
+  return connectProblemsFor(id, st, kind);
+}
+
+function connectProblemsFor(id: string, st: Stage, kind: "swarm" | "human" | "identity"): string[] {
   return [
     ...(st.verdict ? [`stage ${id}: ${kind} stages cannot give a verdict`] : []),
     // a swarm's agents may each leave a note; a person and an empty node call no tool

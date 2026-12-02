@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { benchRunIds } from "@jig/contracts/bench-state.ts";
-import { CONTEXT_SOON, NAMESPACES, resolveCommand } from "../../src/cli/names.ts";
+import { NAMESPACES, resolveCommand } from "../../src/cli/names.ts";
 
 const run = (...argv: string[]) => ({ do: "run" as const, argv });
 const OLD = ["init", "plan", "check", "run", "graph", "explain", "lock", "watch", "steer", "acp", "plugins", "report", "stats", "show", "limits", "outcomes", "push", "bench", "experiment", "recommend", "policy", "ui"];
@@ -17,7 +17,8 @@ describe("command namespaces", () => {
   });
 
   test("the namespaces name every old command but ui, each once", () => {
-    const named = Object.values(NAMESPACES).flatMap((n) => Object.values(n));
+    // the context namespace is new: its commands have no older name
+    const named = Object.entries(NAMESPACES).filter(([ns]) => ns !== "context").flatMap(([, n]) => Object.values(n));
     expect(new Set(named)).toEqual(new Set(OLD.filter((c) => c !== "ui")));
     // report is the one command two namespaces share
     expect(named.filter((c) => c === "report")).toHaveLength(2);
@@ -32,9 +33,11 @@ describe("command namespaces", () => {
     expect(resolveCommand([])).toEqual(run());
   });
 
-  test("a namespace alone asks for help; context says it comes next", () => {
-    for (const argv of [["flow"], ["trace", "--help"], ["lab", "-h"]]) expect(resolveCommand(argv)).toEqual({ do: "help" });
-    expect(resolveCommand(["context", "wiki"])).toEqual({ do: "say", text: CONTEXT_SOON });
+  test("a namespace alone asks for help; the context commands have internal names", () => {
+    for (const argv of [["flow"], ["trace", "--help"], ["lab", "-h"], ["context"]]) expect(resolveCommand(argv)).toEqual({ do: "help" });
+    expect(resolveCommand(["context", "onboard", "p", "/repo", "--gh"])).toEqual(run("context-onboard", "p", "/repo", "--gh"));
+    expect(resolveCommand(["context", "show", "p", "--json"])).toEqual(run("context-show", "p", "--json"));
+    expect(resolveCommand(["context", "wiki"])).toMatchObject({ do: "fail" });
   });
 
   test("an unknown command of a namespace fails, a command of another one too", () => {

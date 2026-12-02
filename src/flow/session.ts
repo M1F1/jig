@@ -15,8 +15,14 @@ import { ACP_CLIENT_CAPABILITIES, type Rpc, type RpcHandlers, spawnRpc } from "@
 import { type DockerSpec, type McpServerSpec, containerMounts, containerName, wrapLaunch } from "./runner.ts";
 import { type ProxyTeam, teamToolNames } from "./team.ts";
 import type { Ctx } from "@jig/contracts/telemetry.ts";
-import { expand, expandArgs, git } from "@jig/contracts/util.ts";
+import { JIG_HOME, expand, expandArgs, git } from "@jig/contracts/util.ts";
+import { contextToolNames } from "../context/answers.ts";
+import { workspaceDir } from "../context/project.ts";
+import { loadContext, projectServers } from "../context/workspace-run.ts";
 import { JIG_ROOT } from "./root.ts";
+
+/** Pure: where a stage's project workspace is (docs/specs/context.md). */
+export const contextDirOf = (stage: Pick<Stage, "context">): string | undefined => (stage.context ? workspaceDir(JIG_HOME, stage.context) : undefined);
 
 export type StageChecks = { gates: Check[]; agentTools: Check[]; hidden: Check[] };
 
@@ -38,11 +44,15 @@ const cliVersion = (cmd: string, args: string[]) =>
   spawnSync(cmd, args, { encoding: "utf8", timeout: 10_000 }).stdout?.match(/\d+\.\d+(\.\d+)?(-[\w.]+)?/)?.[0];
 
 export function upstreamsFor(cfg: Factory, stage: Stage, factoryDir: string): Upstream[] {
+  const dir = contextDirOf(stage);
   return Object.entries(stage.mcp).map(([name, allow]) => {
     const s = cfg.mcp[name];
-    if (!s) throw new Error(`mcp server ${name} is not defined in mcp:`);
     const vars = { factory_dir: factoryDir };
-    return { name, command: expand(s.command, vars), args: expandArgs(s.args, vars), env: s.env, allow };
+    if (s) return { name, command: expand(s.command, vars), args: expandArgs(s.args, vars), env: s.env, allow };
+    // a server of the stage's project (project.yaml): its env names are read from the operator's environment
+    const own = dir ? projectServers(dir).find((x) => x.name === name) : undefined;
+    if (!own) throw new Error(`mcp server ${name} is not defined in mcp:${stage.context ? ` or in project ${stage.context}` : ""}`);
+    return { name, command: own.command, args: own.args, env: Object.fromEntries(own.env.map((n) => [n, `ref:env:${n}`])), allow };
   });
 }
 
@@ -51,7 +61,7 @@ export const envRefs = (ups: Upstream[]) =>
   ups.flatMap((u) => Object.values(u.env).filter((v) => v.startsWith("ref:env:")).map((v) => v.slice(8)));
 
 /** Tool names the proxy will expose for this stage. */
-export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"], stage?: Pick<Stage, "verdict" | "handoff" | "lessons">) => [
+export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?: ProxyTeam, judge?: ProxyConfig["judge"], stage?: Pick<Stage, "verdict" | "handoff" | "lessons" | "context">) => [
   ...checks.agentTools.map(checkToolName),
   ...upstreams.flatMap((u) => u.allow.map((t) => `${u.name}__${t}`)),
   ...(team ? teamToolNames() : []),
@@ -59,6 +69,7 @@ export const proxyToolNames = (checks: StageChecks, upstreams: Upstream[], team?
   ...(stage?.verdict ? [VERDICT_TOOL] : []),
   ...(stage?.handoff ? [NOTE_TOOL] : []),
   ...(stage && lessonsMode(stage) ? historyToolNames() : []),
+  ...(stage?.context ? contextToolNames() : []),
 ];
 
 /** Pure: the files in a stage's directory through which the kernel and a session's proxy talk. */
@@ -67,6 +78,7 @@ export const stageFiles = (stageDir: string) => ({
   note: join(stageDir, "note.json"),
   visit: join(stageDir, "visit"),
   lessons: join(stageDir, "lessons.json"), // the pool the history__* tools serve
+  context: join(stageDir, "context.json"), // the project workspace the context__* tools serve
 });
 
 export type OpenedSession = {
@@ -161,6 +173,8 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
   mkdirSync(home, { recursive: true });
 
   const files = stageFiles(p.stageDir);
+  // the workspace as it is now: a copy in the stage's directory, which the proxy reads (also inside a container)
+  if (p.stage.context) writeFileSync(files.context, JSON.stringify(loadContext(contextDirOf(p.stage)!)));
   const proxyCfg: ProxyConfig = {
     ctx: p.ctx,
     telemetry: p.telemetry,
@@ -178,6 +192,7 @@ export async function openSession(p: OpenSessionParams): Promise<OpenedSession> 
     note: p.stage.handoff ? files.note : undefined,
     visitFile: p.stage.session === "resume" ? files.visit : undefined,
     history: lessonsMode(p.stage) ? files.lessons : undefined,
+    context: p.stage.context ? files.context : undefined,
     base: p.base,
   };
   const proxyPath = join(p.stageDir, "proxy.json");
