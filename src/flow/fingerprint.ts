@@ -3,10 +3,12 @@
 // files the config names.
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseProject } from "../context/project.ts";
+import { parseStack, stackPaths } from "../context/stack.ts";
 import type { Factory, Loaded, SlotRef, Stage } from "./config.ts";
 import { JUDGE } from "./judge.ts";
 import { type Plugin, resolveCheck } from "./plugins.ts";
-import { canonical, sha } from "@jig/contracts/util.ts";
+import { JIG_HOME, canonical, sha } from "@jig/contracts/util.ts";
 import { JIG_ROOT } from "./root.ts";
 
 const VERSION = JSON.parse(readFileSync(join(JIG_ROOT, "package.json"), "utf8")).version as string;
@@ -28,7 +30,22 @@ export function fingerprint(l: Loaded, plugins: Map<string, Plugin>): string {
       return [[`${g}.${n}`, existsSync(file) ? sha(readFileSync(file, "utf8")).slice(0, 12) : null]]; // `jig check` reports a missing one
     }),
   );
-  return sha(canonical({ jig: VERSION, cfg, plugins: pl, prose, ...(rubrics.length ? { rubrics: Object.fromEntries(rubrics) } : {}) })).slice(0, 12);
+  // and a stack's definition (nothing is added without one)
+  const stacks = [...new Set(Object.values(cfg.workflow).flatMap((s) => (s.stack ? [s.stack] : [])))].sort().map((ref) => [ref, stackHash(ref)]);
+  const extra = { ...(rubrics.length ? { rubrics: Object.fromEntries(rubrics) } : {}), ...(stacks.length ? { stacks: Object.fromEntries(stacks) } : {}) };
+  return sha(canonical({ jig: VERSION, cfg, plugins: pl, prose, ...extra })).slice(0, 12);
+}
+
+/** Edge: the hash of a stack's compose.yaml and stack.yaml; null while it has none (`jig check` reports it). */
+function stackHash(ref: string): string | null {
+  const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : undefined);
+  const p = stackPaths(JIG_HOME, ref);
+  const def = read(p.def);
+  if (def === undefined) return null;
+  const from = parseStack(def).def?.compose;
+  const repo = from && parseProject(read(join(p.workspace, "project.yaml")) ?? "").project?.repos.find((r) => r.id === from.repo);
+  const composeText = read(repo ? join(repo.path, from.path) : p.compose);
+  return sha(canonical({ def, compose: composeText ?? null })).slice(0, 12);
 }
 
 /**

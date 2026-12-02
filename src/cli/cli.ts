@@ -26,6 +26,7 @@ import { type Advice, type PolicyContext, advise, loadPolicy, policyContext, pol
 import { reportRuns } from "../trace/report.ts";
 import { reportVariants, reportZones } from "../lab/report.ts";
 import { resolveCommand } from "./names.ts";
+import { stackCommand } from "./stack.ts";
 import { wikiCommand } from "./wiki.ts";
 import { wikiStatus } from "../context/wiki-run.ts";
 import { chooseGates, contextFactory, proseFor } from "../context/gates.ts";
@@ -61,9 +62,13 @@ flow — workflows: compose them, check them, run them
                                                                 without --update an existing lock is only compared
   jig flow run <factory.yaml> --project dir (--task text | --task-file f) [--task-id id] [--variant exp/name] [--skip-check] [--watch] [--locked]
             --locked: refuse to start when the machine differs from the lock
+            [--keep-stack]                                      leave the stacks the stages bring up running
             [--trace keep|live]                                 keep the agents' full trace after the run (default: only while it runs)
             under a policy: [--recommend] [--policy f] [--zone z] [--kind k] [--paths a,b] [--override-policy "reason"]
             --recommend: without --variant, the recommended setup runs
+  jig flow stack up <project>/<stack> [--keep]                  run parts of the system locally (also: jig stack ...);
+                                                                --keep leaves a failed up for inspection
+  jig flow stack status|logs|down <project>/<stack> [--id id]   logs: [service] [--tail n]
   jig flow plugins [--json]                                     available plugins: params, defaults, requirements
 
 watch and steer a run (the same commands in the terminal and in an editor):
@@ -130,6 +135,7 @@ context — what agents know beyond the task
                                                                 a map, insights, a git history of both; on an existing project, adds repos
   jig context refresh <name> [--gh]                             rescan the repos whose HEAD moved; prints what changed
   jig context show <name> [--json]                              the map and a summary of the insights
+  jig context stack init <name> [--name local] [--force]        a draft of compose.yaml and stack.yaml from the scan
   jig context list                                              the projects, their repos and when each was scanned
   jig context mcp <name>                                        the context tools as an MCP server over stdio
   jig context wiki <name> [--update] [--only page...] [--harness h] [--model m] [--max-pages n] [--plan] [--force] [--watch] [--detail level]
@@ -199,6 +205,11 @@ const { values: o, positionals: pos } = parseArgs({
     model: { type: "string" },
     "max-pages": { type: "string" },
     compile: { type: "boolean", default: false },
+    keep: { type: "boolean", default: false },
+    "keep-stack": { type: "boolean", default: false },
+    tail: { type: "string" },
+    id: { type: "string" },
+    name: { type: "string" },
     prompt: { type: "string" },
     after: { type: "string" },
     prose: { type: "string" },
@@ -728,7 +739,7 @@ async function run() {
   const attach = o.watch
     ? (live: Live, run: string) => (watching = watch({ runDir: runDir(run), subscribe: live.subscribe, send: live.send, input: !!process.stdin.isTTY, color: !!process.stdout.isTTY }))
     : undefined;
-  const r = await runWorkflow({ l, project, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach, policy, trace, lock: locked });
+  const r = await runWorkflow({ l, project, task: taskText(), taskId: o["task-id"], quiet: o.watch, attach, policy, trace, lock: locked, keepStack: o["keep-stack"] });
   await watching;
   console.log(`\n${r.status}  run=${r.run} topo=${r.topo} fp=${r.fp} ${(r.ms / 1000).toFixed(1)}s`);
   r.stages.filter((s) => s.branch).forEach((s) => console.log(`  ${s.visit > 1 ? `${s.id}.${s.visit}` : s.id}: branch ${s.branch}  worktree ${s.worktree}`));
@@ -755,7 +766,7 @@ async function experiment(path: string, name: string) {
   const runs = await variants.reduce<Promise<string[]>>(async (acc, v) => {
     const done = await acc;
     console.log(`\n${v}`);
-    const r = await runWorkflow({ l: loadFactory(path, v), project, task: taskText(), taskId: o["task-id"], policy: policies.get(v), trace, lock: locks.get(v) });
+    const r = await runWorkflow({ l: loadFactory(path, v), project, task: taskText(), taskId: o["task-id"], policy: policies.get(v), trace, lock: locks.get(v), keepStack: o["keep-stack"] });
     return [...done, r.run];
   }, Promise.resolve([]));
   console.log("");
@@ -934,7 +945,11 @@ else if (cmd === "push") {
   const r = await push({ file: TELEMETRY, url, token, dryRun: o["dry-run"] }).catch((e: Error) => fail(e.message));
   console.log(`${o["dry-run"] ? "would push" : "pushed"} ${r.events} event(s) in ${r.batches} batch(es)${o["dry-run"] ? "" : `: accepted=${r.accepted} duplicates=${r.duplicates} rejected=${r.rejected}`}`);
 }
-else if (cmd.startsWith("context-")) await contextCommand(cmd.slice("context-".length));
+else if (cmd === "stack" || cmd === "context-stack") {
+  // `jig stack <sub>`, `jig flow stack <sub>`, and `jig context stack init <project>`
+  const flags = { keep: o.keep, tail: o.tail, id: o.id, name: o.name, force: o.force };
+  process.exit(await stackCommand(pos.slice(1), flags).catch((e: Error) => fail(e.message)));
+} else if (cmd.startsWith("context-")) await contextCommand(cmd.slice("context-".length));
 else if (cmd === "plugins") plugins();
 else if (cmd === "watch") {
   const run = pickRun(pos[1]);

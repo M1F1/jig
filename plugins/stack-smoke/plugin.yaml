@@ -1,0 +1,14 @@
+id: stack-smoke
+version: 1
+kind: check
+description: The smoke commands of the stage's stack (docs/specs/stacks.md), run against the running system. The gate `stack.smoke`.
+determinism: stochastic
+requires:
+  - { bin: bun, hint: "https://bun.sh" }
+  - { bin: docker, hint: "install Docker Desktop or Docker Engine" }
+run:
+  cmd: [bun, "{plugin_dir}/smoke.ts", "{cwd}"]
+  timeout_ms: 600000
+output: { format: exit-code }
+emits: [findings]
+defaults: { role: block, visibility: gate, renderer: raw }

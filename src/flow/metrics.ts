@@ -11,7 +11,7 @@ export type Metrics = Record<string, number>;
 export const OUTCOME_METRICS = ["landed", "fixed_frac", "fixed_hand_frac", "survival", "reverted", "ci_pass"] as const;
 
 /** Stage statuses that mean the harness, not the config, failed: they end the stage and are kept out of comparisons. */
-export const isHarnessFailure = (status: string) => ["timeout", "agent_error", "refusal"].includes(status) || status.startsWith("harness_");
+export const isHarnessFailure = (status: string) => ["timeout", "agent_error", "refusal", "stack_error"].includes(status) || status.startsWith("harness_");
 
 /** The metrics every run can have; a check's metrics are named `<slot>.<name>` beside them. */
 export const BUILT_IN_METRICS = [
@@ -19,7 +19,7 @@ export const BUILT_IN_METRICS = [
   "escaped", "recovery_ms", "recovery_rounds", "defects", "first_try",
   "protected_changed", "protected_deleted_lines", "protected_broken", "checked_last", "denied", "edits", "reverted_edits",
   "review_rejections", "review_comments", "resumed_visits",
-  "lessons_pool", "lessons_shown", "history_calls", "context_calls",
+  "lessons_pool", "lessons_shown", "history_calls", "context_calls", "stack_calls",
   ...OUTCOME_METRICS,
 ] as const;
 
@@ -268,9 +268,10 @@ export function lessonMetrics(events: LiveEvent[]): Metrics {
   };
 }
 
-/** Pure: how often the run's agents called the project's context tools (docs/specs/context.md): 0 without a context. */
+/** Pure: how often the run's agents called the project's context tools (docs/specs/context.md) and the stack tools (docs/specs/stacks.md): 0 without them. */
 export const contextMetrics = (events: LiveEvent[]): Metrics => ({
   context_calls: events.filter((e) => e.e === "tool" && e.server === "context").length,
+  stack_calls: events.filter((e) => e.e === "tool" && e.server === "stack").length,
 });
 
 // ---------- delivery ----------

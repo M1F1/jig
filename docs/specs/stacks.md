@@ -1,6 +1,42 @@
 # Spec: running parts of the system locally for a flow (`stacks`)
 
-Status: draft. It builds on `docs/specs/context.md` (the project workspace and the scan) and `docs/specs/compose.md` (the lock).
+Status: implemented. It builds on `docs/specs/context.md` (the project workspace and the scan) and `docs/specs/compose.md` (the lock).
+
+## Where the build differs from the text, or settles what it leaves open
+
+**Definition and rewrite**
+- `stack.smoke` is an ordinary slot that a factory declares: `slots: {stack: {smoke: {plugin: stack-smoke}}}`. A stage that gates on it without `stack:` is a config error.
+- Service kinds are `http`, `postgres` and `tcp`. A `tcp` service has no health probe of jig's own (compose's health check only). A postgres service is probed with `pg_isready` inside its container.
+- jig runs a rewritten copy of the compose file: `build:`, `container_name`, `pull_policy` and fixed volume or network names are dropped; compose runs with `--no-build` too. `include`, `extends`, `network_mode: host` and external volumes or networks are refused. A stack service's port is published even when the compose file does not list it. After `up` the published ports are fixed, so a recreated service keeps its address.
+- The "repo the stage works on" is the repo that shares its git directory with the run's project (for a benchmark's snapshot, with its origin). `jig stack up` by hand reads every repo at its path.
+
+**Builds**
+- There is no record of builds. After a build, jig tags the image `<name>:jig-<hash of tree and command>` and the stack runs that tag; a build is skipped when the tag exists. So two runs of different code do not share an image. The tags are not removed. Two builds of one image name at the same moment can still race between the command and the tag.
+- A build or smoke command of a repo the stage does not work on runs in that repo's own checkout.
+
+**Detection**
+- A repo's compose file is copied into the draft (paths become `{worktree:<repo>}`), not referenced with `compose: {repo, path}`; a person may switch. `env_file` is left out with a TODO.
+- `init` refuses to overwrite a stack without `--force`, commits the workspace and adds the stack to the map.
+
+**Commands**
+- Several ups of one stack may run. `--id` names one. Without it, `status` shows all, `logs` the latest, and `down` takes all except those a running flow holds.
+- `--keep` on `up` leaves a failed up in place for inspection (a successful one stays up anyway).
+
+**In a flow**
+- Before a stage's gates that include `stack-smoke`, jig rebuilds images whose tree changed and recreates their services, and the services that mount the worktree if it changed. If that fails, the smoke gate fails with the reason. A `stack.smoke` the agent calls as a tool (`visibility: agent`) does not refresh first.
+- `stack__restart` recreates the container (a container's own filesystem is lost; volumes stay).
+- The `stack__*` tools are answered by the kernel on the host, through files in the stage's directory, so they work in a container that has no docker. The up's own files are outside every stage directory.
+- In a container, the agent's network is `--internal` when the runner's network is `none`, else an ordinary one. A containerised stage with a stack cannot use `session: resume`.
+- Each swarm agent gets a stack of its own. The swarm stage brings one up from the merged tree only for its own smoke gate, and records no `stack_up_ms` for it.
+- `stack_error` is treated like a harness failure: it ends the run and is left out of comparisons. The error and the logs are in `stack-error.log` in the stage's directory.
+- A run that is killed leaves its stack up (`jig stack down`).
+
+**Records**
+- The lock records the images a stack takes as they are, not those its builds make, which change with the code.
+- The fingerprint covers `compose.yaml` (or the repo file it names, at the repo's path) and `stack.yaml`.
+- `jig flow check` also checks the stack: it reads, docker and compose answer, and its images are local.
+
+**Not tested:** a real containerised agent reaching a stack (the tests may use only `httpd:2` and `postgres:16`). The agent network itself is tested: both services join it, and keep it across a restart.
 
 ## Why
 

@@ -10,7 +10,8 @@ import { type Difference, type Lock, MISSING, compareLock, parseLock, lockText }
 import { loadPlugins } from "./plugins.ts";
 import { runnerFor } from "./runner.ts";
 import { JIG_ROOT } from "./root.ts";
-import { binDirs, sha } from "@jig/contracts/util.ts";
+import { stackImages } from "./stack-run.ts";
+import { JIG_HOME, binDirs, sha } from "@jig/contracts/util.ts";
 
 /** Where a factory's lock is: next to it, with `.lock` added to its name. */
 export const lockPath = (factory: string) => `${factory}.lock`;
@@ -31,7 +32,19 @@ export function readMachine(l: Loaded, project: string): Lock {
   const onHost = agents.filter(([, st]) => runnerFor(l.cfg, st) === "host");
   const harnessIds = [...new Set(onHost.map(([, st]) => parseHarness(st.harness).id))].sort();
   const used = [...new Set(Object.values(l.cfg.slots).flatMap((g) => Object.values(g).map((r) => r.plugin)))].filter((id) => id !== "identity" && id !== "judge").sort();
-  const images = [...new Set(stages.flatMap(([, st]) => { const r = runnerFor(l.cfg, st); return r === "host" ? [] : [r.docker.image]; }))].sort();
+  // the runners' images, and those the stacks take as they are
+  const stacked = [...new Set(stages.flatMap(([, st]) => (st.stack ? [st.stack] : [])))].flatMap((ref) => {
+    try {
+      return stackImages(JIG_HOME, ref);
+    } catch {
+      return []; // `jig check` says what is wrong with the stack
+    }
+  });
+  const runners = stages.flatMap(([, st]) => {
+    const r = runnerFor(l.cfg, st);
+    return r === "host" ? [] : [r.docker.image];
+  });
+  const images = [...new Set([...runners, ...stacked])].sort();
   const root = basename(l.path);
   return {
     lock: 1,

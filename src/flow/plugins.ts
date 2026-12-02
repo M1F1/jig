@@ -247,7 +247,8 @@ export function runCheck(c: Check, cwd: string, extraBinDirs: string[] = [], bas
 export function render(c: Check, r: CheckResult): string {
   const head = `The ${c.slot} check (${c.plugin}) failed with ${r.findings} finding(s).`;
   if (c.renderer === "summary") return head;
-  if (c.renderer === "raw") return `${head}\n${r.output.slice(0, 4000)}`;
+  // the smoke feedback is bounded by its plugin and holds the services' logs after the command's output
+  if (c.renderer === "raw") return `${head}\n${r.output.slice(0, c.plugin === "stack-smoke" ? 32_000 : 4000)}`;
   const top = r.lines.slice(0, 10).join("\n");
   return `${head}\n${top}${r.lines.length > 10 ? `\n... and ${r.lines.length - 10} more` : ""}`;
 }

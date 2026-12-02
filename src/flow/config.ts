@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { type Composed, compose, sourceOf } from "./compose.ts";
 import { NAME } from "../context/project.ts";
+import { STACK_REF } from "../context/stack.ts";
 import { JUDGE, judgeSlotProblems } from "./judge.ts";
 import { channelPairs } from "./team.ts";
 
@@ -145,6 +146,8 @@ export const Stage = z
     lessons: z.enum(["off", "tools", "prompt"]).optional(),
     // docs/specs/context.md: the project workspace whose map and tools this stage gets. Part of fp, not of topo
     context: z.string().regex(NAME, "a project name").optional(),
+    // docs/specs/stacks.md: the system that runs locally for the stage. Part of fp, not of topo
+    stack: z.string().regex(STACK_REF, "<project>/<stack>").optional(),
     timeout_s: z.number().int().min(1).default(600),
     swarm: Swarm.optional(), // a fan-out node: see Swarm
     runner: Runner.optional(), // default: the factory's runner
@@ -170,6 +173,7 @@ export const Factory = z
     mcp: z.record(z.string(), McpServer).default({}),
     toolsets: z.record(z.string(), z.record(z.string(), z.array(z.string()))).default({}),
     context: z.string().regex(NAME, "a project name").optional(), // the `context` of every agent stage that sets none (docs/specs/context.md)
+    stack: z.string().regex(STACK_REF, "<project>/<stack>").optional(), // the `stack` of every agent stage that sets none (docs/specs/stacks.md)
     start: z.string().optional(), // first stage; default: the first one declared
     // what each stage's worktree gets from the project: untracked paths that exist there (node_modules,
     // .venv) are linked in, never installed, and never committed
@@ -316,6 +320,7 @@ const withToolsets = (cfg: Factory): Factory => ({
         ...st,
         // the factory's context reaches the stages that have an agent; a person and an empty node get none
         ...(cfg.context && !st.context && !isHumanStage(st) && !isIdentityStage(st) ? { context: cfg.context } : {}),
+        ...(cfg.stack && !st.stack && !isHumanStage(st) && !isIdentityStage(st) ? { stack: cfg.stack } : {}),
         mcp: st.tools
           .flatMap((t) => Object.entries(cfg.toolsets[t] ?? {}))
           .reduce((m, [server, tools]) => ({ ...m, [server]: [...new Set([...(m[server] ?? []), ...tools])] }), st.mcp),
@@ -345,6 +350,7 @@ export function validate(cfg: Factory): string[] {
       ...st.tools.filter((t) => !cfg.toolsets[t]).map((t) => `stage ${id}: toolset ${t} is not defined in toolsets:`),
       ...(st.swarm ? swarmProblems(cfg, id, st, st.swarm) : []),
       ...connectProblems(id, st),
+      ...stackProblems(cfg, id, st),
       // with a context, a server may be one of the project's (project.yaml): `jig check` finds out
       ...Object.keys(st.mcp).filter((m) => !cfg.mcp[m] && !st.context).map((m) => `stage ${id}: mcp server ${m} is not defined in mcp:`),
       ...(typeof st.next === "string" ? target(id, st.next) : Object.entries(st.next ?? {}).flatMap(([k, to]) => [
@@ -352,6 +358,16 @@ export function validate(cfg: Factory): string[] {
         ...target(id, to),
       ])),
     ]),
+  ];
+}
+
+/** Pure: what a stage's stack, or the lack of one, rules out (docs/specs/stacks.md). */
+function stackProblems(cfg: Factory, id: string, st: Stage): string[] {
+  const smoke = [...st.gate, ...Object.values(st.swarm?.roles ?? {}).flatMap((r) => r.gate)].filter((g) => slotRef(cfg, g)?.plugin === "stack-smoke");
+  if (!st.stack) return smoke.map((g) => `stage ${id}: gate ${g} needs a running stack (stack: <project>/<stack>)`);
+  return [
+    ...(isHumanStage(st) || isIdentityStage(st) ? [`stage ${id}: only agent stages can have a stack`] : []),
+    ...(st.session === "resume" && (st.runner ?? cfg.runner ?? "host") !== "host" ? [`stage ${id}: a containerised stage with a stack cannot resume its session (the stack's network goes with the stage)`] : []),
   ];
 }
 

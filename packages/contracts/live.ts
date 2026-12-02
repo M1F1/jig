@@ -53,6 +53,9 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "handoff"; stage: string; visit: number; text: string }
   // a stage visit with lessons on (docs/specs/lessons.md): the pool's size and the runs shown in the prompt
   | { e: "lessons"; stage: string; visit: number; mode: "tools" | "prompt"; pool: number; shown: string[] }
+  // a stage with a stack (docs/specs/stacks.md): up before the agent, down after its gates. `error` is content: local only
+  | { e: "stack.up"; stage: string; visit: number; stack: string; services: string[]; ms: number; ok: boolean; error?: string }
+  | { e: "stack.down"; stage: string; visit: number; ms: number }
   | { e: "permission";stage: string; visit: number; key: string; allow: boolean; subject?: string }
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }

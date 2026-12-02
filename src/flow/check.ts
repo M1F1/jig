@@ -11,11 +11,12 @@ import { parseRubric } from "./judge.ts";
 import { type Check, type Plugin, checkRequires, loadPlugins } from "./plugins.ts";
 import { type Upstream, resolveSecret } from "./proxy.ts";
 import { runnerFor } from "./runner.ts";
+import { dockerProblem, stackImages } from "./stack-run.ts";
 import { type StageChecks, contextDirOf, judgeStage, openSession, proxyToolNames, stageChecks, upstreamsFor } from "./session.ts";
 import { probeServer } from "../context/mcp-run.ts";
 import { projectServers, workspaceCommit, workspaceExists } from "../context/workspace-run.ts";
 import { readEvents } from "@jig/contracts/telemetry.ts";
-import { binDirs, satisfies, which } from "@jig/contracts/util.ts";
+import { JIG_HOME, binDirs, satisfies, which } from "@jig/contracts/util.ts";
 import { JIG_ROOT } from "./root.ts";
 
 export type Finding = { stage: string; item: string; ok: boolean; detail: string };
@@ -101,6 +102,19 @@ async function contextFindings(id: string, stage: Stage, live: boolean): Promise
     f(`context ${stage.context}`, true, commit ? `workspace at ${commit.slice(0, 10)}` : "workspace without a commit"),
     ...probes.map(({ s, r }) => f(`context ${stage.context}: mcp ${s.name} starts and lists its tools`, r.ok, r.detail)),
   ];
+}
+
+/** A stage's stack (docs/specs/stacks.md): its definition reads, docker answers, and the images it takes as they are exist. */
+function stackFindings(id: string, stage: Stage): Finding[] {
+  const ref = stage.stack;
+  if (!ref) return [];
+  const f = finding(id);
+  const read = attempt(() => stackImages(JIG_HOME, ref)); // reads the whole definition on the way
+  if (!read.ok) return [f(`stack ${ref}`, false, read.error)];
+  const docker = dockerProblem();
+  if (docker) return [f(`stack ${ref}`, false, docker)];
+  const missing = read.value.filter((i) => spawnSync("docker", ["image", "inspect", i], { stdio: "ignore", timeout: 20_000 }).status !== 0);
+  return [f(`stack ${ref}`, !missing.length, missing.map((i) => `image ${i} is not local; hint: docker pull ${i} (jig never pulls or builds)`).join("; "))];
 }
 
 /** Live checks, zero tokens: initialize + session/new with the hermetic profile and the composed proxy. */
@@ -191,7 +205,7 @@ export async function dryRun(l: Loaded, project: string, opts: { live?: boolean 
     if (isHumanStage(stage)) return [finding(id)("human stage (waits for /approve or /reject: jig watch, jig steer or jig acp)", true, "")];
     const st = staticChecks(l, id, stage, plugins, dirs);
     const live = opts.live && st.live ? await liveChecks(id, stage, st.live.checks, st.live.ups, dirs, st.live.runner, billingFor(l.cfg, stage)) : [];
-    return [...st.findings, ...(await contextFindings(id, stage, !!opts.live)), ...live, ...(await judgesOf(l, id, stage, plugins, dirs, !!opts.live))];
+    return [...st.findings, ...(await contextFindings(id, stage, !!opts.live)), ...stackFindings(id, stage), ...live, ...(await judgesOf(l, id, stage, plugins, dirs, !!opts.live))];
   };
   // sequential on purpose: live checks start agent processes
   return Object.entries(l.cfg.workflow).reduce<Promise<Finding[]>>(async (acc, [id, stage]) => [...(await acc), ...(await forStage(id, stage))], Promise.resolve([]));

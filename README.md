@@ -55,7 +55,7 @@ jig is a set of modules that can be used alone or together. They are joined by d
 
 | module | what it is for | commands |
 |---|---|---|
-| flow | workflows: compose them, check them, run them | `jig flow init \| plan \| check \| run \| graph ... \| watch \| steer \| acp \| plugins` |
+| flow | workflows: compose them, check them, run them | `jig flow init \| plan \| check \| run \| graph ... \| watch \| steer \| acp \| plugins \| stack` |
 | trace | what happened and what became of it | `jig trace runs \| stats \| show \| limits \| outcomes \| push` |
 | lab | evidence and recommendations | `jig lab bench ... \| experiment \| recommend \| policy check \| report --by-zone \| report --by-variant` |
 | context | what agents know beyond the task | `jig context onboard \| refresh \| show \| list \| mcp` |
@@ -240,6 +240,47 @@ jig context wiki accept acme <id> [--compile]   # or: jig context wiki reject ac
 The agent reads copies of the repos at their scanned commits and may edit only the wiki. A pass is merged into the workspace as a `wiki:` commit; a failure merges nothing. The run is an ordinary one (`jig trace runs`, the UI). It is refused above 80% of the five-hour limit unless `--force`. `jig context refresh` says how many pages became stale and never compiles.
 
 Agents read the wiki with `context_wiki` and `context_search`. In a flow with `context:`, they may file what they learned with `context__wiki_propose`; it changes no page until you accept it.
+
+## Running parts of the system
+
+A **stack** is a set of the system's parts running in local containers for the length of a stage: services built from the project's repos, their dependencies and stubs ([spec](docs/specs/stacks.md)). The agent can look at the running system, and a gate can run the project's smoke tests against it. The backend is Docker Compose. A stack lives in the project workspace, `$JIG_HOME/projects/<project>/stacks/<name>/`: a `compose.yaml` and a `stack.yaml` ([format](docs/CONTRACTS.md)).
+
+```yaml
+# stack.yaml
+backend: compose
+services:                     # what the agent and gates may reach
+  server:   {port: 8000, kind: http, health: /healthz}
+  postgres: {port: 5432, kind: postgres, user: aart, database: aart}
+builds:                       # images made by the project's own command
+  - {repo: server, image: "server:jig", command: "make image IMAGE=server:jig"}
+smoke:
+  - {repo: server, command: "make smoke"}
+up_timeout: 120s
+```
+
+```sh
+jig context stack init aart                 # a draft from the scan, with TODOs; never writes secret values
+jig stack up aart/local [--keep]            # --keep: leave a failed up for inspection
+jig stack status aart/local
+jig stack logs aart/local server --tail 50
+jig stack down aart/local                   # containers, networks and volumes
+```
+
+In a factory, `stack:` sits on a stage or on the factory, and the smoke gate is a slot:
+
+```yaml
+slots:
+  stack: {smoke: {plugin: stack-smoke}}
+workflow:
+  implement: {harness: claude, prompt: "{task}", stack: aart/local, gate: [stack.smoke]}
+```
+
+Before the agent starts, jig builds and brings the stack up from the stage's worktree; one that does not come up ends the stage as `stack_error`, with the logs in the stage's directory. The agent gets `## Running system` in its first prompt and the tools `stack__status`, `stack__logs`, `stack__http`, `stack__sql` and `stack__restart`. Before `stack.smoke` runs, changed images are rebuilt and the services restarted, so it tests the agent's latest code. The stack goes down after the stage's gates (`jig flow run --keep-stack` leaves it).
+
+- jig never pulls or builds anything of its own: compose runs with `--pull never`, and a missing image stops `up` with a hint.
+- Build and smoke commands run on this machine, on the agent's code, as gates do. Compose files may mount host paths: read one an agent could have changed (`compose: {repo, path}`) with that in mind.
+- Each up is its own compose project with its own volumes and ports on `127.0.0.1`.
+- A run that is killed leaves its stack up: `jig stack down <project>/<stack>` removes it.
 
 ## Lessons from earlier runs
 
