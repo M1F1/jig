@@ -132,7 +132,9 @@ export function people(commits: Commit[]): People[] {
 }
 
 const DOC = /\.(md|mdx|rst|adoc|txt)$/i;
-export const isDoc = (path: string) => DOC.test(path);
+/** A file under a `docs/` or `doc/` directory is a doc whatever its extension (a plan kept as JSON next to the decisions). */
+const DOC_DIR = /(^|\/)docs?\//i;
+export const isDoc = (path: string) => DOC.test(path) || DOC_DIR.test(path);
 const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".");
 
 /** Pure: the last change of each file, in seconds. */

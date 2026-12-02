@@ -1,6 +1,6 @@
 // The cleaner scan (docs/specs/context-tuning.md): remotes, bookkeeping and releases, markers, classification.
 import { describe, expect, test } from "bun:test";
-import { type Commit, cochange, hotspots, isBookkeepingPath, isGeneratedText, isReleaseCommit } from "../../src/context/analysis.ts";
+import { type Commit, cochange, hotspots, isBookkeepingPath, isDoc, isGeneratedText, isReleaseCommit } from "../../src/context/analysis.ts";
 import { classify, parseMakefile } from "../../src/context/commands.ts";
 import { parseLsTree, parseVersionLog } from "../../src/context/gitlog.ts";
 import { buildInsights, itemsOf } from "../../src/context/insights.ts";
@@ -106,6 +106,16 @@ describe("bookkeeping and releases", () => {
 
   test("one person, not one people", () => {
     expect(itemsOf(buildInsights("r", facts({}, [commit("x", ["a.py"])]), NOW)).find((i) => i.kind === "people")?.text).toContain("1 person committed");
+  });
+});
+
+describe("docs by directory", () => {
+  test("a file under docs/ is a doc whatever its extension; code elsewhere is not", () => {
+    expect(isDoc("docs/refactor/plan.json")).toBe(true);
+    expect(isDoc("pkg/doc/schema.yaml")).toBe(true);
+    expect(isDoc("README.md")).toBe(true);
+    expect(isDoc("aart_cli/cli.py")).toBe(false);
+    expect(isDoc("src/docsearch/index.ts")).toBe(false);
   });
 });
 
