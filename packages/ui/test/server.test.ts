@@ -8,6 +8,7 @@ import type { LiveEvent } from "@jig/contracts/live.ts";
 import type { GraphJson } from "@jig/contracts/run-files.ts";
 import { cliOptions } from "../src/options.ts";
 import { NO_GRAPH } from "../src/ui-data.ts";
+import { sameOrigin } from "../src/ui.ts";
 
 const home = mkdtempSync(join(tmpdir(), "jig-ui-home-"));
 const NEW = "rwithgraph";
@@ -70,10 +71,23 @@ describe("jig-ui", () => {
   });
 });
 
+describe("the hosts the UI answers to", () => {
+  test("its own hosts always; a named host over http or https; nothing else", () => {
+    expect(sameOrigin("127.0.0.1:4600", "http://127.0.0.1:4600", 4600)).toBe(true);
+    expect(sameOrigin("mini.tail1.ts.net:4600", null, 4600)).toBe(false);
+    expect(sameOrigin("mini.tail1.ts.net:4600", "https://mini.tail1.ts.net:4600", 4600, ["mini.tail1.ts.net:4600"])).toBe(true);
+    expect(sameOrigin("mini.tail1.ts.net:4600", "https://evil.example", 4600, ["mini.tail1.ts.net:4600"])).toBe(false);
+    expect(sameOrigin("evil.example", null, 4600, ["mini.tail1.ts.net:4600"])).toBe(false);
+    expect(sameOrigin("127.0.0.1:4600", "https://127.0.0.1:4600", 4600)).toBe(false);
+  });
+});
+
 describe("jig-ui flags", () => {
   test("defaults, and --home over the jig home", () => {
-    expect(cliOptions([], "/h")).toEqual({ port: 4600, open: false, runsDir: "/h/runs" });
-    expect(cliOptions(["--port=0", "--open", "--home", "x"], "/h")).toEqual({ port: 0, open: true, runsDir: join(resolve("x"), "runs") });
+    expect(cliOptions([], "/h")).toEqual({ port: 4600, open: false, runsDir: "/h/runs", allowHosts: [] });
+    expect(cliOptions(["--port=0", "--open", "--home", "x"], "/h")).toEqual({ port: 0, open: true, runsDir: join(resolve("x"), "runs"), allowHosts: [] });
+    expect(cliOptions(["--allow-host", "mini.tail1.ts.net:4600", "--allow-host=b.example"], "/h")).toMatchObject({ allowHosts: ["mini.tail1.ts.net:4600", "b.example"] });
+    expect(() => cliOptions(["--allow-host", "http://x/"], "/h")).toThrow("bad --allow-host");
     expect(cliOptions(["-h"], "/h")).toEqual({ help: true });
   });
 

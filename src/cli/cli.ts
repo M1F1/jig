@@ -142,7 +142,7 @@ context — what agents know beyond the task
   a stage (or the factory) with \`context: <name>\` gets the tools context__*, the map in its first prompt and the project's MCP servers
 
 ui
-  jig ui [--port 4600] [--open] [--home dir]                    browser UI on 127.0.0.1: live runs, history, comparison
+  jig ui [--port 4600] [--open] [--home dir] [--allow-host h]   browser UI on 127.0.0.1: live runs, history, comparison
 
 ids: topo = the graph's shape (stages, edges, slots), fp = the full config. Same topo = comparable runs.
 
@@ -214,6 +214,7 @@ const { values: o, positionals: pos } = parseArgs({
     port: { type: "string", default: "4600" },
     open: { type: "boolean", default: false },
     home: { type: "string" },
+    "allow-host": { type: "string", multiple: true },
     url: { type: "string" },
     token: { type: "string" },
     suite: { type: "string" },
@@ -901,7 +902,7 @@ function report() {
 
 /** Edge: `jig ui` is this checkout's `jig-ui` (packages/ui), with its flags; it ends when that does. */
 async function ui() {
-  const flags = [`--port=${o.port}`, ...(o.open ? ["--open"] : []), ...(o.home === undefined ? [] : [`--home=${o.home}`])];
+  const flags = [`--port=${o.port}`, ...(o.open ? ["--open"] : []), ...(o.home === undefined ? [] : [`--home=${o.home}`]), ...(o["allow-host"] ?? []).map((h) => `--allow-host=${h}`)];
   const child = Bun.spawn([process.execPath, join(JIG_ROOT, "packages/ui/src/cli.ts"), ...flags], { stdio: ["inherit", "inherit", "inherit"], env: process.env });
   (["SIGINT", "SIGTERM", "SIGHUP"] as const).forEach((signal) => process.on(signal, () => child.kill(signal)));
   process.exit(await child.exited);
@@ -909,6 +910,7 @@ async function ui() {
 
 const cmd = pos[0];
 if (o.home !== undefined && cmd !== "ui") fail("--home is a flag of jig ui");
+if (o["allow-host"] !== undefined && cmd !== "ui") fail("--allow-host is a flag of jig ui");
 if (o.help || !cmd) console.log(HELP);
 else if (cmd === "plan") plan(loadFactory(factoryArg(), variant));
 else if (cmd === "check") {

@@ -43,10 +43,12 @@ const graphOf = (dir: string) => {
 export const swarmAgents = (events: LiveEvent[]): Record<string, string[]> =>
   Object.fromEntries(events.flatMap((e) => (e.e === "swarm.start" ? [[e.stage, e.agents.map((a) => `${e.stage}/${a.subtask}`)] as const] : [])));
 
-/** Pure: is this request from our own page? The Host and Origin must be the server's own, which blocks other web pages (CSRF, DNS rebinding). */
-export const sameOrigin = (host: string | null, origin: string | null, port: number) => {
+/** Pure: is this request from our own page? The Host and Origin must be the server's own, which blocks other web pages (CSRF, DNS rebinding).
+ * `allowed` are further hosts a person named (`--allow-host`), such as a tailnet name a local HTTPS proxy serves the UI under; their origin may be http or https. */
+export const sameOrigin = (host: string | null, origin: string | null, port: number, allowed: string[] = []) => {
   const own = [`127.0.0.1:${port}`, `localhost:${port}`];
-  return !!host && own.includes(host) && (origin === null || own.some((h) => origin === `http://${h}`));
+  const origins = [...own.map((h) => `http://${h}`), ...allowed.flatMap((h) => [`http://${h}`, `https://${h}`])];
+  return !!host && [...own, ...allowed].includes(host) && (origin === null || origins.includes(origin));
 };
 
 /** The pure contracts the page runs too, so that it reads a run as the terminal does. */
@@ -55,7 +57,7 @@ const transpiler = new Bun.Transpiler({ loader: "ts" });
 /** Edge: a shared contract as the browser runs it: its types stripped, its relative imports as they are. */
 const browserModule = (name: string) => transpiler.transformSync(readFileSync(Bun.resolveSync(`@jig/contracts/${name}`, import.meta.dir), "utf8"));
 
-export type UiOptions = { runsDir: string; uiDir: string; port?: number };
+export type UiOptions = { runsDir: string; uiDir: string; port?: number; allowHosts?: string[] };
 
 /** Edge: start the server. `port: 0` picks a free port (tests). */
 export function startUi(o: UiOptions) {
@@ -75,9 +77,10 @@ export function startUi(o: UiOptions) {
     async fetch(req) {
       const url = new URL(req.url);
       const port = server.port as number;
-      if (!sameOrigin(req.headers.get("host"), null, port)) return fail(403, "unexpected host");
+      const allowed = o.allowHosts ?? [];
+      if (!sameOrigin(req.headers.get("host"), null, port, allowed)) return fail(403, "unexpected host");
       const post = req.method === "POST";
-      if (post && (req.headers.get("x-jig-ui") !== "1" || req.headers.get("origin") === null || !sameOrigin(req.headers.get("host"), req.headers.get("origin"), port))) return fail(403, "cross-origin request refused");
+      if (post && (req.headers.get("x-jig-ui") !== "1" || req.headers.get("origin") === null || !sameOrigin(req.headers.get("host"), req.headers.get("origin"), port, allowed))) return fail(403, "cross-origin request refused");
       if (req.method !== "GET" && !post) return fail(405, "method not allowed");
 
       if (url.pathname === "/api/limits") {
