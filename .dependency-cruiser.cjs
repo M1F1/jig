@@ -23,12 +23,12 @@ const ADAPTERS = any(files("src/cli", "cli", "acp", "watch", "wiki", "stack"), f
 const KERNEL = any(
   files("src/flow", "run", "check", "session", "proxy", "env", "subtasks-check", "snapshot", "judge-run", "lock-run", "stack-run"),
   files("src/lab", "bench-run", "bench-mine", "policy-run"),
-  files("src/context", "lessons-run", "scan-run", "workspace-run", "mcp-run", "wiki-read", "wiki-run", "stack-init"),
+  files("src/context", "lessons-run", "scan-run", "workspace-run", "mcp-run", "wiki-read", "wiki-run", "stack-init", "flows-run"),
   files("src/trace", "outcome-run"),
 );
 const DOMAIN = any(
   files("src/flow", "config", "compose", "lock", "graph", "permissions", "swarm", "team", "plugins", "harness", "runner", "metrics", "numbers", "judge", "review", "fingerprint", "run-policy", "root", "stack-plan"),
-  files("src/context", "lessons", "task-text", "project", "commands", "markers", "analysis", "relations", "map", "insights", "render", "answers", "gates", "gitlog", "wiki", "wiki-plan", "stack", "stack-detect"),
+  files("src/context", "lessons", "task-text", "project", "commands", "markers", "analysis", "relations", "map", "insights", "render", "answers", "gates", "gitlog", "wiki", "wiki-plan", "stack", "stack-detect", "flows", "flows-extract", "flows-render", "flows-plan", "mermaid"),
   files("src/trace", "outcome"),
   files("src/lab", "bench", "mine", "objective", "policy"),
   files("src/cli", "names"),
@@ -37,7 +37,7 @@ const DOMAIN = any(
 const CONTRACTS = "^packages/contracts/";
 const PURE = any(
   files("src/flow", "config", "compose", "lock", "graph", "permissions", "swarm", "team", "metrics", "numbers", "judge", "review", "run-policy", "root", "stack-plan"),
-  files("src/context", "lessons", "task-text", "project", "commands", "markers", "analysis", "relations", "map", "insights", "render", "answers", "gates", "gitlog", "wiki", "wiki-plan", "stack", "stack-detect"),
+  files("src/context", "lessons", "task-text", "project", "commands", "markers", "analysis", "relations", "map", "insights", "render", "answers", "gates", "gitlog", "wiki", "wiki-plan", "stack", "stack-detect", "flows", "flows-extract", "flows-render", "flows-plan", "mermaid"),
   files("src/trace", "outcome"),
   files("src/lab", "objective", "mine", "policy"),
   files("src/cli", "names"),

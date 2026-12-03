@@ -755,7 +755,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const prose = stage.prose ? `${readFileSync(resolve(l.dir, stage.prose), "utf8").trim()}\n\n` : "";
   const rules = permissionsProse(stage.allow_kinds, stage.permissions);
   const notes = notesSection(queued.splice(0));
-  const projectContext = stage.context ? promptSection(workspaceDir(JIG_HOME, stage.context), stage.context) : undefined;
+  const projectContext = stage.context ? promptSection(workspaceDir(JIG_HOME, stage.context), stage.context, p.task) : undefined;
   const brief = feeds.map((f) => `\n\n${orchestratorBrief(f.id, f.swarm)}`).join("");
   // a resumed session has the stage's rules and the task: it is told only what is new
   const running = stack ? `\n\n${stackSection(addresses(stack.def, stack.ports), !!stack.network)}` : "";

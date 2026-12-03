@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Project } from "./project.ts";
 import { gitOut } from "./scan-run.ts";
-import { type Page, type Repos, citationsOf, parsePage, stalePages } from "./wiki.ts";
+import { type Page, type Repos, allCitations, parsePage, stalePages } from "./wiki.ts";
 
 export const wikiDir = (dir: string) => join(dir, "wiki");
 
@@ -35,7 +35,7 @@ export const lineCount = (text: string) => (text === "" ? 0 : text.split("\n").l
 
 /** Edge: what the lint and the staleness need of the repos: blobs at the scanned commits, and what the pages cite. */
 export function repoFacts(project: Project, pages: Page[]): Repos {
-  const cites = pages.flatMap((p) => citationsOf(p.text));
+  const cites = pages.flatMap((p) => allCitations(p.text));
   const commits = [
     ...cites.flatMap((c) => ("commit" in c ? [c] : [])),
     ...pages.flatMap((p) => parsePage(p.text).front?.sources.flatMap((s) => ("commit" in s ? [s] : [])) ?? []),
@@ -44,11 +44,13 @@ export function repoFacts(project: Project, pages: Page[]): Repos {
     [...treesOf(project)].map(([id, { repo, tree }]) => {
       const files = new Map(tree.map((f) => [f.path, f.blob]));
       const cited = new Set(cites.flatMap((c) => ("path" in c && c.repo === id && files.has(c.path) ? [c.path] : [])));
+      const blobs = new Map([...cited].map((path) => [path, gitOut(repo.path, ["cat-file", "blob", files.get(path)!]) ?? ""]));
       return [
         id,
         {
           files,
-          lines: new Map([...cited].map((path) => [path, lineCount(gitOut(repo.path, ["cat-file", "blob", files.get(path)!]) ?? "")])),
+          lines: new Map([...blobs].map(([path, text]) => [path, lineCount(text)])),
+          texts: new Map([...blobs].map(([path, text]) => [path, text.split("\n")])),
           commits: new Set(commits.filter((c) => c.repo === id && gitOut(repo.path, ["cat-file", "-e", `${c.commit}^{commit}`]) !== undefined).map((c) => c.commit)),
         },
       ];

@@ -5,7 +5,7 @@
 export const NAMESPACES: Record<string, Record<string, string>> = {
   flow: { init: "init", plan: "plan", check: "check", run: "run", graph: "graph", explain: "explain", lock: "lock", watch: "watch", steer: "steer", acp: "acp", plugins: "plugins", stack: "stack" },
   trace: { runs: "report", stats: "stats", show: "show", limits: "limits", outcomes: "outcomes", push: "push" },
-  context: { onboard: "context-onboard", refresh: "context-refresh", show: "context-show", list: "context-list", mcp: "context-mcp", wiki: "context-wiki", stack: "context-stack" },
+  context: { onboard: "context-onboard", refresh: "context-refresh", show: "context-show", list: "context-list", mcp: "context-mcp", wiki: "context-wiki", stack: "context-stack", flows: "context-flows" },
   lab: { bench: "bench", experiment: "experiment", recommend: "recommend", policy: "policy", report: "report" },
 };
 

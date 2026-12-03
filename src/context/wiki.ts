@@ -3,8 +3,9 @@
 import { posix } from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
+import { mermaidBlocks, parseMermaid } from "./mermaid.ts";
 
-export const KINDS_OF_PAGE = ["overview", "repo", "part", "concept", "decision", "guide"] as const;
+export const KINDS_OF_PAGE = ["overview", "repo", "part", "concept", "decision", "guide", "flow"] as const;
 export type PageKind = (typeof KINDS_OF_PAGE)[number];
 export const PAGE_LIMIT = 30 * 1024; // bytes
 export const INDEX = "index.md";
@@ -92,6 +93,13 @@ export function citationsOf(text: string): Citation[] {
   );
 }
 
+/** Pure: the citations in the `%%` comments of a text's Mermaid diagrams (`prose` leaves code out, and a diagram is code). */
+export const blockCitations = (text: string): Citation[] =>
+  mermaidBlocks(text).flatMap((b) => citationsOf(b.text.split("\n").filter((l) => l.trim().startsWith("%%")).join("\n")));
+
+/** Pure: every citation of a text: in the prose and in its diagrams. */
+export const allCitations = (text: string): Citation[] => [...citationsOf(text), ...blockCitations(text)];
+
 export const citationText = (c: Citation) => ("commit" in c ? `[${c.repo}@${c.commit}]` : `[${c.repo}:${c.path}:${c.line}${c.end ? `-${c.end}` : ""}]`);
 
 /** Pure: the relative links of a page, as paths from wiki/ (anchors cut; web and mail links left out). */
@@ -116,6 +124,7 @@ export function sectionsOf(body: string): { heading: string; text: string }[] {
 export type RepoFacts = {
   files: Map<string, string>; // path → blob
   lines: Map<string, number>; // path → line count, of the cited files
+  texts?: Map<string, string[]>; // path → its lines, of the cited files (a flow page's citations are checked against them)
   commits: Set<string>; // the cited commits that exist
 };
 export type Repos = Map<string, RepoFacts>;
@@ -166,6 +175,36 @@ function citationProblems(text: string, repos: Repos): string[] {
   });
 }
 
+const WORD = /[A-Za-z_][A-Za-z0-9_]{2,}/g;
+
+/** Pure: a flow page's diagrams: what does not parse, each message or edge without a citation, and (as warnings) cited lines that no longer hold the call. */
+function flowProblems(body: string, repos: Repos): { errors: string[]; warnings: string[] } {
+  const blocks = mermaidBlocks(body);
+  const errors: string[] = blocks.length ? [] : ["a flow page needs a Mermaid diagram (a sequenceDiagram or a flowchart)"];
+  const warnings: string[] = [];
+  for (const b of blocks) {
+    const parsed = parseMermaid(b.text);
+    for (const p of parsed.problems) errors.push(`diagram at line ${b.start + p.line - 1} does not parse: ${p.message}`);
+    for (const st of parsed.statements) {
+      const at = `diagram at line ${b.start + st.line - 1}`;
+      const cites = st.cite ? citationsOf(st.cite) : [];
+      if (!cites.length) {
+        errors.push(`${at}: "${st.text.slice(0, 60)}" has no citation comment (a line %% [repo:path:line] right after it)`);
+        continue;
+      }
+      errors.push(...citationProblems(st.cite!, repos).map((m) => `${at}: ${m}`));
+      const words = [...new Set(st.text.toLowerCase().match(WORD) ?? [])];
+      const stale = cites.filter((c) => {
+        if ("commit" in c || !words.length) return false;
+        const seen = repos.get(c.repo)?.texts?.get(c.path)?.slice(c.line - 1, c.end ?? c.line).join("\n").toLowerCase();
+        return seen !== undefined && !words.some((w) => seen.includes(w));
+      });
+      for (const c of stale) warnings.push(`${at}: ${citationText(c)} no longer holds "${st.text.slice(0, 40)}": did the code move? re-cite`);
+    }
+  }
+  return { errors, warnings };
+}
+
 /**
  * Pure: the wiki's lint. `index.md` is the list of pages, not a page: it needs no front matter and no citations.
  * With `scope` (the pages a run may write), what moved under a stale page outside it only warns.
@@ -184,9 +223,12 @@ export function lintWiki(pages: Page[], repos: Repos, planned: string[] = [], sc
     const err = (message: string) => errors.push({ page: p.path, message });
     problems.forEach(err);
     const outside = scope && !scope.includes(p.path) && stale.some((s) => s.page === p.path);
+    const flow = front?.kind === "flow" || p.path.startsWith("flows/") ? flowProblems(body, repos) : undefined;
+    flow?.errors.forEach(err);
+    flow?.warnings.forEach((message) => warnings.push({ page: p.path, message }));
     const moved = [...(front ? sourceProblems(front.sources, repos) : []), ...citationProblems(body, repos)];
     for (const message of new Set(moved)) (outside ? warnings : errors).push({ page: p.path, message });
-    sectionsOf(body).filter((s) => !citationsOf(s.text).length).forEach((s) => err(`section "${s.heading}" has no citation`));
+    sectionsOf(body).filter((s) => !allCitations(s.text).length).forEach((s) => err(`section "${s.heading}" has no citation`));
     linksOf(p.path, p.text).filter((l) => !have.has(l.target)).forEach((l) => err(`dead link ${l.href}`));
     if (!listed.has(p.path)) err("not in index.md");
     if (Buffer.byteLength(p.text, "utf8") > PAGE_LIMIT) err(`over ${PAGE_LIMIT / 1024} KB`);
@@ -201,12 +243,12 @@ export const findingText = (f: Finding) => `${f.page}: ${f.message}`;
 
 // ---------- proposals (section 5) ----------
 
-const PAGE_PATH = /^(overview\.md|(repos|concepts|decisions|guides)\/[A-Za-z0-9][A-Za-z0-9._-]*\.md|parts\/[a-z][a-z0-9_-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\.md)$/;
+const PAGE_PATH = /^(overview\.md|(repos|concepts|decisions|guides|flows)\/[A-Za-z0-9][A-Za-z0-9._-]*\.md|parts\/[a-z][a-z0-9_-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\.md)$/;
 export const validPagePath = (path: string) => PAGE_PATH.test(path);
 
 /** Pure: the kind of a page by where it lies. */
 export function kindOfPath(path: string): PageKind {
-  const dirs: Record<string, PageKind> = { repos: "repo", parts: "part", concepts: "concept", decisions: "decision", guides: "guide" };
+  const dirs: Record<string, PageKind> = { repos: "repo", parts: "part", concepts: "concept", decisions: "decision", guides: "guide", flows: "flow" };
   return dirs[path.split("/")[0]] ?? "overview";
 }
 

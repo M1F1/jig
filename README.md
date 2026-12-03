@@ -58,7 +58,7 @@ jig is a set of modules that can be used alone or together. They are joined by d
 | flow | workflows: compose them, check them, run them | `jig flow init \| plan \| check \| run \| graph ... \| watch \| steer \| acp \| plugins \| stack` |
 | trace | what happened and what became of it | `jig trace runs \| stats \| show \| limits \| outcomes \| push` |
 | lab | evidence and recommendations | `jig lab bench ... \| experiment \| recommend \| policy check \| report --by-zone \| report --by-variant` |
-| context | what agents know beyond the task | `jig context onboard \| refresh \| show \| list \| mcp` |
+| context | what agents know beyond the task | `jig context onboard \| refresh \| show \| flows \| list \| mcp` |
 | ui | the browser UI, a package of its own (`packages/ui`, bin `jig-ui`) | `jig ui` |
 
 Every command also works under its old name, without the module: `jig run` is `jig flow run`, `jig report` is `jig trace runs`, and `jig report --by-zone` or `--by-variant` is `jig lab report`. The examples here use both.
@@ -210,7 +210,7 @@ jig context mcp acme                                           # the tools as an
 jig flow init factory.yaml --from-context acme --repo acme-cli # a factory with the repo's own commands as gates
 ```
 
-**In a flow**, a stage (or the factory, for all its agent stages) may say `context: acme`. The agent then gets the tools `context__overview`, `context__repo`, `context__insights`, `context__search`, `context__wiki` and `context__wiki_propose` (see the wiki below); the stage's first prompt gets `## Project context` with the first 40 lines of `MAP.md`; calls count in the metric `context_calls`; the run's `run.start` in the live log records the workspace's commit as `context_commit`. `context` is part of the fingerprint, not of the topology. Nothing of the workspace goes to telemetry: only the numbers of the tool calls.
+**In a flow**, a stage (or the factory, for all its agent stages) may say `context: acme`. The agent then gets the tools `context__overview`, `context__repo`, `context__insights`, `context__search`, `context__wiki`, `context__flows` and `context__wiki_propose` (see the wiki and the data flow diagrams below); the stage's first prompt gets `## Project context` with the first 40 lines of `MAP.md`; calls count in the metric `context_calls`; the run's `run.start` in the live log records the workspace's commit as `context_commit`. `context` is part of the fingerprint, not of the topology. Nothing of the workspace goes to telemetry: only the numbers of the tool calls.
 
 **The project's MCP servers** (an issue tracker, a database, error tracking) go in `project.yaml`:
 
@@ -222,6 +222,25 @@ mcp:
 `env` names variables, never values; the proxy reads them from your environment. A stage with `context: acme` allows a server's tools like any other: `mcp: {tracker: [get_issue]}`. `jig flow check` checks that each server starts and lists its tools. jig never installs a server's package, or `gh`.
 
 `jig flow init --from-context` writes one `implement` stage with `context` and gates from the repo's commands, in the order `lint`, `typecheck`, `arch`, `test`, as the `command` plugin. It prints which commands it chose and why, and which it found but left out (watchers, fixers, builds, formatters).
+
+## Data flow diagrams
+
+Where does a request or an event enter, what touches it on the way, and where does it end up? The scan answers in two layers.
+
+**Facts, without an agent.** `onboard` and `refresh` extract, from Python and TypeScript/JavaScript: entry points (HTTP routes of FastAPI, Flask, Django, Express, Hono, Fastify, Bun.serve and Next.js; CLI commands; queue consumers; cron jobs), sinks (database calls and SQL strings, outgoing HTTP, queue producers, file writes, subprocesses), settings that name another service, contracts (JSON schema, OpenAPI, protobuf, Avro, GraphQL), the imports between parts and the paths from an entry point to the sinks within 4 imports. Across repos, with the stacks and compose files, they make the system graph. Every node and edge cites its source. The extraction is pattern based: a path is possible, not a proven call.
+
+```sh
+jig context flows acme                            # entry points, sinks, settings, contracts, the system's edges
+jig context flows acme --level system             # a Mermaid diagram (also flows/system.mmd, and inline in MAP.md)
+jig context flows acme --level repo --repo server # one repo's (also flows/server.mmd)
+jig context flows acme --json                     # everything (flows.json)
+```
+
+A dashed edge rests on a setting or a declaration alone: no route matched it.
+
+**Named flows in the wiki.** The wiki plans pages `flows/<slug>.md`: one per system edge and per kind of entry point, at most 8. Each holds a Mermaid diagram in which every message or edge is followed by `%% [repo:path:line]`; the lint refuses a diagram that does not parse, a step that cites nothing or something that is not there, and warns when the cited line no longer holds the call.
+
+Agents ask with `context__flows` (`context_flows` over MCP), also for the paths between two points (`from`, `to`). When a task names a route, a command or a file that is an entry point, the stage's first prompt lists its paths.
 
 ## A project wiki
 

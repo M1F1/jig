@@ -1,6 +1,40 @@
 # Spec: diagrams of how data flows through the system (`context-flows`)
 
-Status: draft. It builds on `docs/specs/context.md`, `context-tuning.md`, `context-wiki.md` and `stacks.md` (all implemented).
+Status: implemented. It builds on `docs/specs/context.md`, `context-tuning.md`, `context-wiki.md` and `stacks.md` (all implemented).
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Extraction**
+- It is all regular expressions, line by line (no AST, no new dependency). A call split over several lines is mostly missed; only its first argument may be on the next line.
+- Not extracted: a CLI's table of command names; the layers of `.dependency-cruiser.*` (a JavaScript config). Groups come from `tach.toml` (`layer`) and import-linter (`layers =`).
+- Only relative JavaScript imports are followed (no `tsconfig` paths or workspace package names). Python modules are matched by the end of their path.
+- Files under test, fixture, example, doc, build and vendor directories, and test files, give no entry points or sinks. Other languages contribute only through compose, stacks, env files, CI, schedules and contracts.
+- `confidence: low` marks Django routes, a bare `Bun.serve` and calls whose address could not be read. A variable is followed to its assignment in the same file only.
+- Passwords in URL values are stored as `***`.
+
+**Paths and diagrams**
+- Paths follow imports between files, not parts, so that one large part does not reach everything. `via` lists files. At most 10 sinks per entry point (nearest first) and 500 paths per repo.
+- A repo diagram draws entry → its part → sinks, the imports between parts with counts, and a dashed `reach: imports` line per path. The 40-node cut is of repo diagrams; the system diagram is not cut.
+- A repo with no entry point and no sink has no `flows/<repo>.mmd`.
+
+**The system graph**
+- Services come from the stacks, then the repos' own compose files, Kubernetes workloads and CI service containers; the first of a name wins. A service is a repo's when it mounts `{worktree:<repo>}`, is built by that repo's compose file, or its name is the repo's id or one word of exactly one id.
+- A route matches a call by its end (so a router prefix added elsewhere still matches), with `{id}`, `:id` and `<id>` matching any segment. A call to a host with no matching route is dashed; a call to an unknown public host is an `external` node.
+- Producers and consumers meet at a broker node, with no direct edge between them.
+- A database edge goes where the repo's DSN settings point; without one, to the only datastore there is, dashed.
+- An edge's contract is an OpenAPI document that lists the path, or else a contract file at the same path in both repos (not the scan's shared directories).
+- `depends_on` and setting edges are left out where another edge joins the same two nodes.
+- A stack added by `jig context stack init` changes the graph at once; a `stack.yaml` edited by hand does so at the next scan that rescans a repo.
+
+**Wiki and serving**
+- Flow pages come after the repo pages in the plan, so `--max-pages` cuts parts and decisions first. Edges of kind `depends` and `setting` get no page. A project compiled earlier now has missing flow pages, which `--update` writes. A page's facts (30 lines at most) are in its task, and `flows.json` is in the compile's worktree.
+- The warning for moved code: none of the words (3 letters or more) of the message or edge is on the cited lines.
+- A flowchart statement with several links shares one citation line. Mermaid syntax outside the subset (other diagram types among them) is an error.
+- `context_flows` without `level`, `from` or `to` gives the facts as text, cut at 8 KB; `level: repo` needs `repo` unless there is one repo. A name matches by part of it, a file by its path or the end of it.
+- The prompt lists paths when the task holds an entry point's file or route path, or (CLI commands and consumers, names of 4 characters or more) its name as a word: 10 lines in all.
+- `## Data flow` is at the end of `MAP.md`, so the 40 lines a prompt gets do not change. A compile that wrote flow pages rewrites `MAP.md` (commit `map: flow pages`); accepting a proposal does not.
+- A workspace scanned before this has no `flows.json`: `refresh` rescans its repos.
+- The extraction has been tried only on the fixtures of the tests, not on a real project.
 
 ## Why
 

@@ -14,7 +14,7 @@ const DOC_SOURCES = 12;
 const HOT_SOURCES = 8;
 
 export type TreeFile = { path: string; bytes: number };
-export type PlannedPage = { page: string; kind: PageKind; repo?: string; dir?: string; sources: string[] /* repo:path */; commands: string[] };
+export type PlannedPage = { page: string; kind: PageKind; repo?: string; dir?: string; sources: string[] /* repo:path */; commands: string[]; title?: string; facts?: string[] /* a flow page: what flows.json says of it */ };
 
 const CONTAINERS = new Set(["packages", "apps", "crates", "services", "libs", "src"]);
 const NOT_PARTS = new Set(["test", "tests", "docs", "doc", "examples", "example", "spike", "bench", "benchmarks", "fixtures"]);
@@ -51,7 +51,7 @@ export function decisionLogs(files: string[]): { name: string; files: string[] }
 const uniq = (xs: string[]) => [...new Set(xs)];
 
 /** Pure: the pages the map and the insights ask for, in order (overview, repos, parts, decisions), at most `max`. */
-export function planPages(map: ProjectMap, insights: RepoInsights[], trees: Map<string, TreeFile[]>, max = MAX_PAGES): PlannedPage[] {
+export function planPages(map: ProjectMap, insights: RepoInsights[], trees: Map<string, TreeFile[]>, max = MAX_PAGES, flowPages: PlannedPage[] = []): PlannedPage[] {
   const per = map.repos.map((r) => {
     const files = (trees.get(r.id) ?? []).map((f) => f.path);
     const own = insights.find((i) => i.id === r.id);
@@ -79,7 +79,7 @@ export function planPages(map: ProjectMap, insights: RepoInsights[], trees: Map<
     sources: uniq(per.flatMap((p) => p.repo.sources.filter((s) => /:(readme(\.[a-z]+)?|AGENTS\.md|CLAUDE\.md)$/i.test(s)))),
     commands: [],
   };
-  return [overview, ...per.map((p) => p.repo), ...per.flatMap((p) => p.parts), ...per.flatMap((p) => p.decisions)].slice(0, max);
+  return [overview, ...per.map((p) => p.repo), ...flowPages, ...per.flatMap((p) => p.parts), ...per.flatMap((p) => p.decisions)].slice(0, max);
 }
 
 /** Pure: what compiling the plan would read: pages, distinct source files and their bytes. */
@@ -159,6 +159,7 @@ Change files under \`wiki/\` only. You have no shell.
 - \`wiki/concepts/<slug>.md\`: the domain's terms and ideas.
 - \`wiki/decisions/<slug>.md\`: why it is built this way, from decision logs, ADRs, commit messages and review comments. Split a long log into pages.
 - \`wiki/guides/<slug>.md\`: where to start for a kind of change.
+- \`wiki/flows/<slug>.md\` (kind \`flow\`): how one kind of data moves: a short text (what the data is, its shape, who produces it, where it ends), then a Mermaid \`sequenceDiagram\` (or \`flowchart\`) of the steps, and the failure paths (retries, errors returned, dead letters) where the code has them. \`flows.json\` here holds the extracted facts (entry points, sinks, settings, contracts, the system's edges): start from them. Every message or edge in a diagram is followed by a line of its own, \`%% [repo:path:line]\`, citing the line that makes the call; an edge that is not in the facts needs that citation most.
 Propose concept and guide pages yourself; keep the wiki to at most ${maxPages} pages.
 
 ## Every page but index.md
@@ -167,7 +168,7 @@ Starts with front matter:
 \`\`\`yaml
 ---
 title: A short title
-kind: concept            # overview | repo | part | concept | decision | guide
+kind: concept            # overview | repo | part | concept | decision | guide | flow
 sources:                 # what the page was written from
   - {repo: <repo>, path: <path>, blob: <blob id from .sources/<repo>.files>}
   - {repo: <repo>, commit: <hash>}
@@ -193,6 +194,7 @@ export function wikiTask(list: Target[], o: { diffs?: Map<string, string>; fold?
     const lines = [
       `### wiki/${t.page} (${WHY[t.why]})`,
       ...(t.plan?.dir ? [`The directory ${t.plan.repo}:${t.plan.dir}.`] : []),
+      ...(t.plan?.kind === "flow" ? [`A flow page (kind: flow)${t.plan.title ? `: ${t.plan.title}` : ""}.`, ...(t.plan.facts?.length ? [`Facts from flows.json (an edge that is not among them needs a citation to the line that makes the call):\n${t.plan.facts.map((f) => `- ${f}`).join("\n")}`] : [])] : []),
       ...(t.moved.length ? [`Moved: ${movedText(t.moved)}`] : []),
       ...(t.plan?.sources.length ? [`Read first: ${t.plan.sources.join(", ")}`] : []),
       ...(t.plan?.kind === "repo" && t.plan.commands.length ? [`Commands: ${t.plan.commands.slice(0, 20).map((c) => `\`${c}\``).join(", ")}`] : []),
