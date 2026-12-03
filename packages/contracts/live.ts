@@ -7,6 +7,7 @@
 // interventions. Commands from other processes arrive through an append-only inbox file.
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Todo } from "./todos.ts";
 import { type Level, type TraceMode, condense, goesToTrace, isCondensed, isLevel, mergeTrace } from "./trace-format.ts";
 
 /** A comment of a review's verdict. */
@@ -56,6 +57,12 @@ export type LiveEvent = { ts?: number; v?: number } & (
   // a stage with a stack (docs/specs/stacks.md): up before the agent, down after its gates. `error` is content: local only
   | { e: "stack.up"; stage: string; visit: number; stack: string; services: string[]; ms: number; ok: boolean; error?: string }
   | { e: "stack.down"; stage: string; visit: number; ms: number }
+  // a visit's tokens so far (docs/specs/live-progress.md), cumulative; `exact`: from the harness's transcript, else an estimate
+  | { e: "usage"; stage: string; visit: number; in: number; out: number; cache_read: number; cache_write: number; calls: number; subagent_calls?: number; exact: boolean; note?: string }
+  // a turn's live totals differ from the harness's reported ones by more than 2%: numbers only
+  | { e: "usage.drift"; stage: string; visit: number; round: number; live: Record<string, number>; reported: Record<string, number> }
+  // the agent's todo list, when it changes. The texts are content: local only
+  | { e: "todos"; stage: string; visit: number; items: Todo[] }
   | { e: "permission";stage: string; visit: number; key: string; allow: boolean; subject?: string }
   | { e: "steer"; stage?: string; text: string; via: "injected" | "queued" | "resumed" | "answer"; from?: string } // from: a team message from that agent (else: a person)
   | { e: "waiting"; stage: string; for: Waiting; question?: string; diff?: FileDiff[] }
@@ -82,10 +89,11 @@ export const COMMANDS: { name: string; hint?: string; description: string }[] = 
   { name: "stop", description: "End the run (worktrees and branches stay)" },
   { name: "status", description: "Where the run is now" },
   { name: "stats", description: "Tokens, tools and files per stage so far" },
+  { name: "todos", description: "The agents' todo lists" },
   { name: "help", description: "List the commands" },
 ];
 
-export type Input = Command | { c: "detail"; level: Level } | { c: "status" } | { c: "stats" } | { c: "help" } | { c: "error"; message: string };
+export type Input = Command | { c: "detail"; level: Level } | { c: "status" } | { c: "stats" } | { c: "todos" } | { c: "help" } | { c: "error"; message: string };
 
 /** Pure: what a line typed by a person means. Plain text is a message for the agent. */
 export function parseInput(line: string): Input {
@@ -102,6 +110,7 @@ export function parseInput(line: string): Input {
     case "stop":
     case "status":
     case "stats":
+    case "todos":
     case "help":
       return { c: name };
     case "detail": // the viewer's own command (`jig watch`): never sent to the agent

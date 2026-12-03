@@ -15,6 +15,8 @@
 // RATE_LIMIT=<fraction> sends a usage_update with a context, a cost and Claude's rate limit meta before
 // it works; with LIMIT_REJECTED the limit's status is `rejected`.
 // MODEL_REPORT=<id> sends a usage_update naming that model (`_meta["_claude/model"]`); MODEL_REPORT_THEN=<id> a second one.
+// TRANSCRIPT=1 writes a Claude-style transcript under CLAUDE_CONFIG_DIR, call by call; PLAN=<n> sends
+// `plan` updates for n items, completing one at a time. PACE=<ms> waits between those steps.
 // These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
 // NOTE=<text, URI-encoded> calls handoff__note with it (several markers: several calls);
 // VERDICT=<arguments, URI-encoded JSON> calls review__verdict with them (several markers: several
@@ -180,6 +182,30 @@ async function compileWiki() {
   }
 }
 
+/** TRANSCRIPT and PLAN: three model calls into the transcript, and a plan completed item by item. */
+async function progress(text: string, sessionId: string) {
+  const pace = Number(/PACE=(\d+)/.exec(text)?.[1] ?? 0);
+  const send = (u: unknown) => peer.notify("session/update", { sessionId, update: u });
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  if (text.includes("TRANSCRIPT=1") && config) {
+    const dir = join(config, "projects", process.cwd().replace(/[/.]/g, "-"));
+    mkdirSync(dir, { recursive: true });
+    const usage = { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 };
+    for (let i = 1; i <= 3; i++) {
+      const line = JSON.stringify({ type: "assistant", isSidechain: i === 3, message: { id: `msg_${prompts}_${i}`, model: "fake-small", content: [{ type: "text", text: "SECRETTRANSCRIPT" }], usage } });
+      appendFileSync(join(dir, `${sessionId}.jsonl`), `${line}\n${line}\n`);
+      send({ sessionUpdate: "usage_update", used: 100 * i, size: 200000 });
+      await Bun.sleep(pace);
+    }
+  }
+  const n = Number(/PLAN=(\d+)/.exec(text)?.[1] ?? 0);
+  for (let done = 0; n && done <= n; done++) {
+    const entries = Array.from({ length: n }, (_, i) => ({ content: `item ${i + 1}`, priority: "medium", status: i < done ? "completed" : i === done ? "in_progress" : "pending" }));
+    send({ sessionUpdate: "plan", entries });
+    await Bun.sleep(pace);
+  }
+}
+
 // what the session remembers
 let prompts = 0;
 let whoami: string | undefined;
@@ -286,6 +312,7 @@ const peer = createPeer((l) => process.stdout.write(l), {
       for (const id of [/MODEL_REPORT=(\S+)/.exec(text)?.[1], /MODEL_REPORT_THEN=(\S+)/.exec(text)?.[1]]) {
         if (id) peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 400, size: 200000, _meta: { "_claude/model": id } } });
       }
+      await progress(text, params.sessionId);
       const broken = /AGENT_ERROR=(\S+)/.exec(text)?.[1];
       if (broken && existsSync(broken)) throw new Error("the agent crashed");
       const file = /FILE=(\S+)/.exec(text)?.[1];

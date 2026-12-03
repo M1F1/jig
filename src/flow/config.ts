@@ -144,6 +144,8 @@ export const Stage = z
     session: z.enum(["fresh", "resume"]).optional(), // later visits: a new session (default), or the previous one
     // docs/specs/lessons.md: what the agent learns from earlier runs (default off). Part of fp, not of topo
     lessons: z.enum(["off", "tools", "prompt"]).optional(),
+    // docs/specs/live-progress.md: `ask` tells the agent to keep a todo list (default off). Part of fp, not of topo
+    todos: z.enum(["off", "ask"]).optional(),
     // docs/specs/context.md: the project workspace whose map and tools this stage gets. Part of fp, not of topo
     context: z.string().regex(NAME, "a project name").optional(),
     // docs/specs/stacks.md: the system that runs locally for the stage. Part of fp, not of topo
@@ -174,6 +176,7 @@ export const Factory = z
     toolsets: z.record(z.string(), z.record(z.string(), z.array(z.string()))).default({}),
     context: z.string().regex(NAME, "a project name").optional(), // the `context` of every agent stage that sets none (docs/specs/context.md)
     stack: z.string().regex(STACK_REF, "<project>/<stack>").optional(), // the `stack` of every agent stage that sets none (docs/specs/stacks.md)
+    todos: z.enum(["off", "ask"]).optional(), // the `todos` of every agent stage that sets none
     start: z.string().optional(), // first stage; default: the first one declared
     // what each stage's worktree gets from the project: untracked paths that exist there (node_modules,
     // .venv) are linked in, never installed, and never committed
@@ -321,6 +324,7 @@ const withToolsets = (cfg: Factory): Factory => ({
         // the factory's context reaches the stages that have an agent; a person and an empty node get none
         ...(cfg.context && !st.context && !isHumanStage(st) && !isIdentityStage(st) ? { context: cfg.context } : {}),
         ...(cfg.stack && !st.stack && !isHumanStage(st) && !isIdentityStage(st) ? { stack: cfg.stack } : {}),
+        ...(cfg.todos && !st.todos && !isHumanStage(st) && !isIdentityStage(st) ? { todos: cfg.todos } : {}),
         mcp: st.tools
           .flatMap((t) => Object.entries(cfg.toolsets[t] ?? {}))
           .reduce((m, [server, tools]) => ({ ...m, [server]: [...new Set([...(m[server] ?? []), ...tools])] }), st.mcp),

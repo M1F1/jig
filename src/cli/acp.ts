@@ -14,6 +14,7 @@ import { createPeer, lineReader } from "@jig/contracts/rpc.ts";
 import { runWorkflow } from "../flow/run.ts";
 import { policyRunFor } from "../lab/policy-run.ts";
 import { type RunStats, emptyStats, reduceStats, statsMarkdown, toolsLine, withClock } from "@jig/contracts/stats.ts";
+import { renderTodos } from "@jig/contracts/todos.ts";
 import { helpText } from "./watch.ts";
 
 type PlanEntry = { content: string; priority: "high" | "medium" | "low"; status: "pending" | "in_progress" | "completed" };
@@ -227,6 +228,7 @@ export function serveAcp(p: { factory: string; variant: string; version: string 
     if (input.c === "error") return sayDone(s, input.message);
     if (input.c === "stats") return sayDone(s, `\n${statsMarkdown(withClock(s.map.stats, Date.now()))}`);
     if (input.c === "detail") return sayDone(s, "/detail changes what jig watch shows; the editor shows everything.");
+    if (input.c === "todos") return sayDone(s, `\n${renderTodos(s.map.stats.stages.flatMap((x) => (x.todos ? [{ key: x.key, items: x.todos }] : [])))}`);
     if (!s.live) {
       if (input.c !== "steer") return sayDone(s, "No run is active: write the task to start one.");
       s.state = { stages: {} };

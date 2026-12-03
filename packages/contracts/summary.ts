@@ -1,12 +1,13 @@
 // The run summary: one run as a row of a history table, computed from its live log and its
 // factory.json. Pure.
 import { createHash } from "node:crypto";
+import { todoCount } from "./todos.ts";
 import type { LiveEvent } from "./live.ts";
 import type { FactoryJson } from "./run-files.ts";
 import { modelsOf, runModels, type RunModel } from "./models.ts";
-import { artifacts, sessionEnds, statsOf, tokensPending, totals } from "./stats.ts";
+import { artifacts, isEstimate, sessionEnds, statsOf, tokensPending, totals } from "./stats.ts";
 
-export type StageSummary = { key: string; stage: string; visit: number; harness: string; model?: string; reported?: string[]; billing?: string; status: string }; // model: configured; reported: the ids the harness reported
+export type StageSummary = { key: string; stage: string; visit: number; harness: string; model?: string; reported?: string[]; billing?: string; status: string; todo?: { done: number; total: number } }; // model: configured; reported: the ids the harness reported
 export type RunSummary = {
   id: string; start?: number; status: string; live: boolean; task: string; task_id: string; factory: string; topo: string; fp: string; variant: string;
   stages: StageSummary[];
@@ -15,6 +16,7 @@ export type RunSummary = {
   cost?: number; // undefined when no stage reported one (never 0 for unknown)
   ms: number; rounds: number; files: number; added: number; deleted: number; // ms of a live run: the time so far, when the caller says what time it is
   pending?: boolean; // an agent runs and no turn has ended: the tokens are not known yet
+  estimated?: boolean; // some of the tokens are a live estimate
   gates: { pass: number; fail: number }; tools: number; messages: number;
 };
 
@@ -53,12 +55,14 @@ export function runSummary(id: string, events: LiveEvent[], factory?: FactoryJso
     stages: stats.stages.map((x) => ({
       key: x.key, stage: x.stage, visit: x.visit, harness: x.harness, status: x.status,
       ...(x.model ? { model: x.model } : {}), ...(x.reported.length ? { reported: x.reported.map((m) => m.id) } : {}), ...(billing.get(x.key) ? { billing: billing.get(x.key) } : {}),
+      ...(x.todos?.length ? { todo: todoCount(x.todos) } : {}),
     })),
     models: runModels(modelsOf(events)),
     tokens: t.tokens,
     cost: stats.stages.some((x) => x.cost !== undefined) ? sessionEnds(stats.stages).reduce((a, x) => a + (x.cost ?? 0), 0) : undefined,
     ms: stats.ms ?? stats.elapsed ?? t.ms,
     ...(!t.tokens.total && stats.stages.some(tokensPending) ? { pending: true } : {}),
+    ...(stats.stages.some(isEstimate) ? { estimated: true } : {}),
     rounds: t.rounds,
     files: files.length,
     added: files.reduce((a, f) => a + f.added, 0),

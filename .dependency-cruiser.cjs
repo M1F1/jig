@@ -21,7 +21,7 @@ const any = (...paths) => paths.join("|");
 const UI = "packages/ui/src";
 const ADAPTERS = any(files("src/cli", "cli", "acp", "watch", "wiki", "stack"), files("src/trace", "report", "push"), files("src/lab", "report"), files(UI, "cli", "ui"));
 const KERNEL = any(
-  files("src/flow", "run", "check", "session", "proxy", "env", "subtasks-check", "snapshot", "judge-run", "lock-run", "stack-run"),
+  files("src/flow", "run", "check", "session", "proxy", "env", "subtasks-check", "snapshot", "judge-run", "lock-run", "stack-run", "usage-run"),
   files("src/lab", "bench-run", "bench-mine", "policy-run"),
   files("src/context", "lessons-run", "scan-run", "workspace-run", "mcp-run", "wiki-read", "wiki-run", "stack-init"),
   files("src/trace", "outcome-run"),
@@ -42,7 +42,7 @@ const PURE = any(
   files("src/lab", "objective", "mine", "policy"),
   files("src/cli", "names"),
   files(UI, "ui-data", "options"),
-  files("packages/contracts", "live", "telemetry", "stats", "summary", "run-files", "bench-state", "trace", "trace-format", "limits", "limit-readings", "machine", "models"),
+  files("packages/contracts", "live", "telemetry", "stats", "summary", "run-files", "bench-state", "trace", "trace-format", "limits", "limit-readings", "machine", "models", "todos", "usage"),
 );
 const SHIPPED = "^(src|plugins|packages/contracts|packages/ui/src)/";
 const value = { dependencyTypesNot: ["type-only"] };
@@ -67,7 +67,7 @@ module.exports = {
     moduleRule("lab", "contracts", "flow", "trace", "context"),
     moduleRule("cli", "contracts", "context", "flow", "trace", "lab"),
     { name: "ui-only-contracts", severity: "error", comment: "The UI reads only the contracts, like any other UI: nothing outside packages/ui and @jig/contracts.", from: { path: "^packages/ui/" }, to: { pathNot: "^packages/(ui|contracts)/", dependencyTypesNot: ["core"], path: "^(src|packages|plugins|scripts|test|node_modules)/" } },
-    { name: "watch-only-live", severity: "error", comment: "jig watch reads the live contract, its pure readers (stats, trace, limits), like any other UI.", from: { path: files("src/cli", "watch") }, to: { path: "^(src|packages)/", pathNot: files("packages/contracts", "live", "stats", "trace", "trace-format", "limits", "limit-readings", "models") } },
+    { name: "watch-only-live", severity: "error", comment: "jig watch reads the live contract, its pure readers (stats, trace, limits), like any other UI.", from: { path: files("src/cli", "watch") }, to: { path: "^(src|packages)/", pathNot: files("packages/contracts", "live", "stats", "trace", "trace-format", "limits", "limit-readings", "models", "todos", "usage") } },
 
     { name: "domain-not-kernel", severity: "error", comment: "Domain rules stay pure: they do not run agents or processes.", from: { path: DOMAIN }, to: { path: any(KERNEL, ADAPTERS), ...value } },
     { name: "contracts-are-leaves", severity: "error", comment: "The contracts are the lowest layer.", from: { path: CONTRACTS }, to: { path: any(DOMAIN, KERNEL, ADAPTERS), ...value } },

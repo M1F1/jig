@@ -41,6 +41,7 @@ import { type Live, followRun, latestRun, parseInput, readLive, readRun, reduceS
 import { latestLimits } from "@jig/contracts/limit-readings.ts";
 import { renderLimits } from "@jig/contracts/limits.ts";
 import { sweepTraces } from "@jig/contracts/machine.ts";
+import { renderTodos, todoLists } from "@jig/contracts/todos.ts";
 import { LEVELS, type Level, type Step, TRACE_MODES, addEvent, emptyTrace, isLevel, shows, stepsOf } from "@jig/contracts/trace.ts";
 import { JIG_HOME } from "@jig/contracts/util.ts";
 import { JIG_ROOT } from "../flow/root.ts";
@@ -100,6 +101,7 @@ trace — what happened and what became of it
   jig trace runs [--run id] [--last n]                          numbers per run and stage, from telemetry
   jig trace stats [run | last] [--json | --md]                  tokens, time, tools and files per agent (stage visit)
   jig trace show <run | last> [--stage s] [--follow] [--detail status|steps|full|raw] [--json]
+                                                                [--todos]: the agents' todo lists instead
                                                                 a run's trace: its steps, and with the full trace its
                                                                 thoughts, tool inputs and outputs
   jig trace limits [--json]                                     the latest subscription limits each harness reported
@@ -254,6 +256,7 @@ const { values: o, positionals: pos } = parseArgs({
     "refresh-interface": { type: "string" },
     detail: { type: "string" },
     follow: { type: "boolean", default: false },
+    todos: { type: "boolean", default: false },
     stage: { type: "string" },
     trace: { type: "string" },
     "limit-stop": { type: "string" },
@@ -850,11 +853,31 @@ function steer(run: string, line: string) {
   if (i.c === "help") return console.log(helpText());
   if (i.c === "status") return console.log(statusLine(state));
   if (i.c === "stats") return process.stdout.write(renderStats(statsOf(readLive(dir), Date.now())));
+  if (i.c === "todos") return process.stdout.write(renderTodos(todoLists(readLive(dir))));
   if (i.c === "detail") return fail("/detail changes what a viewer shows: type it in jig watch, or use jig trace show --detail");
   if (i.c === "error") fail(i.message);
   if (state.ended) fail(`run ${run} ended (${state.ended})`);
   sendCommand(dir, i as never);
   console.log(`✓ sent to ${run}${state.stage ? ` (${state.stage})` : ""}`);
+}
+
+/** Edge: `jig trace show --todos`: the lists as they are at the end, or with --follow as they change. */
+async function showTodos(dir: string, of: (e: Parameters<typeof ofStage>[0]) => boolean) {
+  const print = (lists: ReturnType<typeof todoLists>) => process.stdout.write(o.json ? `${JSON.stringify(lists)}\n` : renderTodos(lists));
+  if (!o.follow) return void print(todoLists(readLive(dir).filter(of)));
+  await new Promise<void>((done) => {
+    let over = false;
+    let stop = () => {};
+    stop = followRun(dir, (e) => {
+      if (over) return;
+      if (e.e === "todos" && of(e)) print(todoLists([e]));
+      if (e.e !== "run.end") return;
+      over = true;
+      stop();
+      done();
+    });
+    if (over) stop();
+  });
 }
 
 /** Edge: `jig trace show`: a run's trace at a level, once or (with --follow) as it grows. */
@@ -864,6 +887,7 @@ async function show(run: string) {
   const stage = o.stage;
   const of = (e: Parameters<typeof ofStage>[0]) => stage === undefined || ofStage(e, stage);
   const color = !!process.stdout.isTTY;
+  if (o.todos) return showTodos(dir, of);
   if (!o.json) {
     if (o.follow) return void (await watch({ runDir: dir, input: false, color, level, stage }));
     return void process.stdout.write(renderTrace(readRun(dir).filter(of), level ?? "steps", styles(color)));

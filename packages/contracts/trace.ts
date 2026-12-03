@@ -155,6 +155,7 @@ export function levelOf(step: Step): Level {
       const e = step.event;
       if (STATUS_EVENTS.has(e.e)) return "status";
       if (e.e === "permission") return e.allow ? "raw" : "steps";
+      if (e.e === "usage.drift") return "raw";
       if (e.e === "upstream") return e.status === "ok" ? "raw" : "steps";
       return "steps";
     }

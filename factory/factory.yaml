@@ -30,6 +30,7 @@ workflow:
     gate: [deterministic.types, deterministic.lint, deterministic.arch, tests.unit, tests.integration]
     budget: {check__tests_unit: 12, check__deterministic_types: 12, check__deterministic_lint: 8, check__deterministic_arch: 6}
     max_rounds: 3
+    todos: ask # a person watching sees where the agent is (docs/specs/live-progress.md)
     timeout_s: 3600
 
 experiments:

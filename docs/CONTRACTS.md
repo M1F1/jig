@@ -11,6 +11,8 @@ jig's modules (`flow`, `context`, `trace`, `lab`, `cli`, and the UI) are joined 
 | `models.ts` | the models a run used: configured and reported per agent, per judge sample, per run |
 | `limits.ts`, `limit-readings.ts` | subscription limits: reading them from updates, and the latest across runs |
 | `machine.ts` | the machine's settings, and deleting old traces |
+| `usage.ts` | live tokens: Claude Code's transcript lines into totals, the estimate without one, drift and formatting |
+| `todos.ts` | the agent's todo list: reading plan updates and todo tools, the lists of a run, formatting |
 | `summary.ts` | the run summary: one run as a row of a history table |
 | `run-files.ts` | `factory.json`, `graph.json`, `run.json` |
 | `telemetry.ts` | the telemetry schema, sink and reader |
@@ -32,6 +34,10 @@ The events of a run, and the commands that steer it. The format and its versioni
 |---|---|---|
 | `live.ndjson` | flow (the kernel and the MCP proxy) | flow, context (lessons), trace (outcomes), lab (benchmarks and their limit stop, recommendations, mining), cli (`watch`, `steer`, `stats`, `show`, `limits`, `acp`), ui |
 | `inbox.ndjson` | cli (`watch`, `steer`), ui | flow |
+
+**A file jig only reads.** Where the harness is Claude Code, **flow** tails its session transcript, `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<cwd with / and . as ->/<sessionId>.jsonl`, while a visit runs. It takes only the usage numbers, message ids and model ids, copies none of the text and never writes to the file. The format is Claude Code's, not a jig contract.
+
+In telemetry, `stage.end` has the optional `todos_total` and `todos_done` (numbers only) of the visit's last todo list.
 
 ## The full trace: `runs/<run>/trace.ndjson`
 

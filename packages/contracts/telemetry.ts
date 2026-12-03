@@ -71,6 +71,8 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       next: Id.optional(), // the stage the graph goes to next, or "end"
       interventions: N.optional(), // messages, pauses and stops from a person (their content is never recorded)
       models: z.array(Id).optional(), // the model ids the harness reported for this visit
+      todos_total: N.optional(), // the items of the visit's last todo list, and how many were done: never their texts
+      todos_done: N.optional(),
       stack_up_ms: N.optional(), // a stage with a stack: how long up took
       stack_ok: z.boolean().optional(), // and whether it came up
       agents: N.optional(), // a swarm stage: how many agents ran

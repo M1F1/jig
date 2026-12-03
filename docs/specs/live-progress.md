@@ -1,6 +1,40 @@
 # Spec: live tokens and the agent's todo list (`live-progress`)
 
-Status: draft. It builds on `docs/specs/live-usage.md` and `docs/specs/models-shown.md` (implemented).
+Status: implemented. It builds on `docs/specs/live-usage.md` and `docs/specs/models-shown.md` (implemented).
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Placement**
+- The pure functions are `packages/contracts/usage.ts` and `todos.ts` (the UI is served both). The kernel's tailing and emitting is `src/flow/usage-run.ts`; where a harness's transcript is, is its adapter's `transcripts` in `harness.ts`.
+
+**The transcript**
+- jig's agents get a filtered environment, so `CLAUDE_CONFIG_DIR` is now passed to Claude Code (and the fake agent) when the operator has it set. Without this the agent and jig could look in different places. A user who had it set will see jig's Claude agent use that directory from now on.
+- Besides the encoding in the text, a second name is tried with every character other than letters and digits as `-`, for the cwd as given and as its real path. The first file that can be read is the session's.
+- What the file already holds when a visit starts (a resumed session) is not counted.
+- Only the session's own file is read. Subagent calls count when they are in it as sidechain lines; jig does not look for separate subagent files.
+- Lines of the model `<synthetic>` are skipped. `calls` leaves out sidechain calls, which are `subagent_calls`; the token totals include both.
+- A containerised stage's transcript is inside the container, so it falls back to the estimate.
+- Nothing here was checked against a real Claude Code transcript: the tests use the fake agent's.
+
+**The estimate and the live log**
+- In an estimate, `in` is the sum of the context sizes (input and cache together) and `cache_read` and `cache_write` are 0, so the UI shows `≈0` cached.
+- The "one-line note" is an optional field `note` on the first estimated `usage` event, not an event of its own. An estimate waits 10 s for the transcript to appear, except at a turn's end.
+- The last figures of a turn are written at its end, whatever the 5 s.
+- Drift compares what the transcript gained during the turn with the turn's reported total, and is checked only for transcript figures.
+- A `turn` without token totals leaves the live figure standing.
+- `todos` and `usage` events have no `agent` field: a swarm agent is already named by `stage`.
+- `JIG_USAGE_MS` shortens the intervals (for tests).
+
+**Todo lists**
+- Once a harness has sent a `plan` update, its todo tool is no longer read.
+- `todos` may also be set on the factory, for every agent stage that sets none.
+- A resumed visit is not asked again.
+
+**Showing it**
+- `jig watch` no longer prints a `plan` update as a line of boxes: the `todos` event shows the changed items. `jig trace show` still shows plan steps for runs without `todos` events.
+- `jig trace show` without `--follow` leaves out the token lines.
+- `/todos` also works in `jig steer` and in editors (`jig acp`). The UI points to its panels.
+- The `Todo` panels come above the graph; each lists its completion times relative to the run's start.
 
 ## Why
 

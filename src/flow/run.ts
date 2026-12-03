@@ -10,6 +10,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSy
 import { join, resolve } from "node:path";
 import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdentityStage, isSwarmStage, lessonsMode, nextStage, parseHarness, swarmsFrom, topology } from "./config.ts";
 import { type McpCall, adapter } from "./harness.ts";
+import { trackProgress } from "./usage-run.ts";
+import { todoCount } from "@jig/contracts/todos.ts";
 import { runJudge } from "./judge-run.ts";
 import { type PoolContext, type PoolEntry, lessonsSection } from "../context/lessons.ts";
 import { committedAt, lessonPool, saveDiff } from "../context/lessons-run.ts";
@@ -43,6 +45,8 @@ import { type ProxyTeam, deliveryText, expiryText, firstLineOf } from "./team.ts
 export { TELEMETRY, fingerprint, isHarnessFailure };
 /** A resumed session rejected its prompt: the visit starts again with a new session. Never recorded. */
 const REFUSED = "resume_refused";
+/** What a stage with `todos: ask` is told. */
+export const TODOS_ASK = "Keep a todo list with your todo tool: write it before you start, and update it as you finish each item.";
 const DEBUG_PERMISSIONS = (process.env.JIG_DEBUG ?? "").split(",").includes("permissions");
 
 // ---------- pure core ----------
@@ -542,6 +546,10 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   // a resumed visit starts once its session has taken the prompt: until then it may still fall back
   let announce = () => {};
 
+  // live tokens and the todo list: written only once the visit has started
+  const progress = trackProgress(live, at, () => announced);
+  opened(async () => progress.stop());
+
   const handlers: RpcHandlers = {
     notification: (method, params) => {
       if (method !== "session/update") return;
@@ -556,6 +564,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
       const limit = adapter(harness).limitsOf?.(update)?.status;
       if (limit) log.push({ t: "limit", status: limit });
       live.emit({ e: "agent", ...at, update });
+      progress.update(update);
     },
     request: (method, params) => {
       if (method !== "session/request_permission") throw new Error("not supported by jig");
@@ -585,6 +594,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
       },
     },
   }));
+  progress.attach(s.adapter.transcripts?.(process.env, roots(wt), s.sessionId) ?? []);
   opened(() => (p.kept.get(id)?.session === s ? Promise.resolve() : s.conn.close()));
   // the model id is an identifier and may go to telemetry; its display name is free text and stays local
   const idOk = s.model && Id.safeParse(s.model.id).success;
@@ -685,6 +695,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     if (stage.verdict) rmSync(files.verdict, { force: true }); // only the last round's verdict counts
     const index = join(stageDir, "round.index");
     const before = treeOf(wt, index, linked);
+    progress.turnStart();
     turnActive = true;
     const r = await s.conn
       .request("session/prompt", { sessionId: s.sessionId, prompt: [{ type: "text", text }] }, stage.timeout_s * 1000)
@@ -695,6 +706,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     // a resumed session that rejects the prompt before doing anything cannot continue
     if (!announced && r.stop === "agent_error" && !human.stopped) return { stop: r.stop, tokens: 0, refused: true };
     announce();
+    progress.turnEnd(round, r.usage);
     const events = log.slice(start);
     // an exhausted plan is said in the reply, or in the error the turn failed with
     const said = s.adapter.replyStatus?.(replyOf(events)) ?? s.adapter.replyStatus?.(r.error) ?? r.stop;
@@ -752,6 +764,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
     return { status: v.status, rounds: round, tokens: total };
   };
 
+  const ask = stage.todos === "ask" ? `\n\n${TODOS_ASK}` : "";
   const prose = stage.prose ? `${readFileSync(resolve(l.dir, stage.prose), "utf8").trim()}\n\n` : "";
   const rules = permissionsProse(stage.allow_kinds, stage.permissions);
   const notes = notesSection(queued.splice(0));
@@ -761,7 +774,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const running = stack ? `\n\n${stackSection(addresses(stack.def, stack.ports), !!stack.network)}` : "";
   const first = resumed
     ? resumePrompt({ changed: git(wt, ["-c", "core.quotePath=false", "diff", "--name-only", resumed.head, p.base]).split("\n").filter(Boolean), handoff: p.handoff, notes }) + running
-    :`${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${lessons.text ? `\n\n${lessons.text}` : ""}${projectContext ? `\n\n${projectContext}` : ""}${running}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
+    :`${prose}${rules ? `${rules}\n\n` : ""}## Task\n${stage.prompt.replaceAll("{task}", p.task)}${brief}${ask}${lessons.text ? `\n\n${lessons.text}` : ""}${projectContext ? `\n\n${projectContext}` : ""}${running}${p.handoff ? `\n\n${p.handoff}` : ""}${notes ? `\n\n${notes}` : ""}`;
   const g = await rounds(1, first, "task", false, 0, 0).finally(() => {
     setControl(undefined);
     if (!p.agent) human.notes.push(...queued.splice(0)); // a late note goes to the next stage
@@ -820,7 +833,10 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const head = git(wt, ["rev-parse", "HEAD"]);
   const d = diffStats(git(wt, ["diff", "--numstat", p.base, head]));
   const ms = Date.now() - t0;
+  progress.stop();
+  const todos = progress.todos();
   sink.emit(ctx, {
+    ...(todos ? { todos_total: todos.length, todos_done: todoCount(todos).done } : {}),
     span: "stage.end", status, rounds: g.rounds, ms, tokens_total: g.tokens, files_changed: d.files, lines_added: d.added, lines_deleted: d.deleted, context, next,
     ...(human.stage ? { interventions: human.stage } : {}),
     ...(reported.length ? { models: reported.map((m) => m.id) } : {}),

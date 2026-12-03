@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Billing, Stage } from "./config.ts";
 import { denyPrefixes, native } from "./permissions.ts";
 import { type LimitsReader, claudeLimits } from "@jig/contracts/limits.ts";
+import { encodeCwd } from "@jig/contracts/usage.ts";
 import { which } from "@jig/contracts/util.ts";
 
 export type Launch = {
@@ -45,6 +46,10 @@ export type HarnessAdapter = {
   replyStatus?: (reply: string) => string | undefined;
   /** Pure: the subscription limits a session/update reports. Absent for a harness that reports none. */
   limitsOf?: LimitsReader;
+  /** Names of the operator's environment this agent gets as well. */
+  keepEnv?: string[];
+  /** Pure: where the session's transcript may be, best guess first. Absent for a harness jig reads none of. */
+  transcripts?: (env: Record<string, string | undefined>, cwds: string[], sessionId: string) => string[];
   /** Pure: how to start the agent and what its isolated home (credentials only) must contain. */
   plan: (home: string, stage: Stage, binDirs: string[]) => { launch: Launch; home: HomeSetup };
 };
@@ -76,10 +81,23 @@ const opencode: HarnessAdapter = {
 /** Claude Code says an exhausted limit as its last line: `You've hit your 5-hour limit · resets 3:40pm`. */
 const CLAUDE_LIMIT_HIT = /(?:^|\n|: )[ \t]*You['’]ve hit your [\w -]{0,40}?limit[ \t]*[·∙•|][ \t]*resets [^\n]{1,60}$/i;
 
+/**
+ * Pure: Claude Code's transcript of a session, under its config dir. The cwd's `/` and `.` become `-`;
+ * versions that replace other characters too are the second guess.
+ */
+export const claudeTranscripts = (env: Record<string, string | undefined>, cwds: string[], sessionId: string): string[] => {
+  if (!/^[\w-]+$/.test(sessionId)) return []; // an id never leads out of the directory
+  const projects = join(env.CLAUDE_CONFIG_DIR || join(HOME, ".claude"), "projects");
+  const names = [...cwds.map(encodeCwd), ...cwds.map((c) => c.replace(/[^a-zA-Z0-9]/g, "-"))];
+  return [...new Set(names)].map((n) => join(projects, n, `${sessionId}.jsonl`));
+};
+
 const claude: HarnessAdapter = {
   id: "claude",
   replyStatus: (reply) => (CLAUDE_LIMIT_HIT.test(reply.trimEnd()) ? "harness_quota" : undefined),
   limitsOf: claudeLimits,
+  keepEnv: ["CLAUDE_CONFIG_DIR"], // where it keeps its login and its transcripts
+  transcripts: claudeTranscripts,
   apiKeys: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
   bin: "claude-agent-acp",
   hint: "bun add -d @agentclientprotocol/claude-agent-acp@0.113.0 (and Claude Code: `claude` on PATH)",
@@ -204,6 +222,8 @@ const fake: HarnessAdapter = {
   hint: "tests only: set JIG_FAKE_AGENT",
   mcpApproval: codexMcpApproval,
   limitsOf: claudeLimits, // it reports limits as Claude Code does
+  keepEnv: ["CLAUDE_CONFIG_DIR"],
+  transcripts: claudeTranscripts, // and writes transcripts as it does
   plan: () => ({ launch: { cmd: process.execPath, args: [process.env.JIG_FAKE_AGENT ?? ""], env: {} }, home: noHome }),
 };
 

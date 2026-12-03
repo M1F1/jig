@@ -8,8 +8,10 @@ import { latestLimits } from "@jig/contracts/limit-readings.ts";
 import { type Reading, latestReadings, limitText, limitsOf } from "@jig/contracts/limits.ts";
 import { modelNote } from "@jig/contracts/models.ts";
 import { COMMANDS, type Command, type LiveEvent, type LiveState, followRun, handoffLine, judgeLine, messageLine, parseInput, reduceState, statusLine, verdictLine } from "@jig/contracts/live.ts";
-import { type RunStats, contextCell, emptyStats, k, reduceStats, renderStats, secs, sessionEnds, toolsLine, withClock } from "@jig/contracts/stats.ts";
+import { type RunStats, contextCell, emptyStats, isEstimate, k, reduceStats, renderStats, secs, sessionEnds, toolsLine, totals, withClock } from "@jig/contracts/stats.ts";
 import { type Level, NOT_KEPT, type PlanStep, type Step, type TextStep, type ToolStep, type Trace, addEvent, atLeast, cutLines, emptyTrace, isDone, isSettled, shows, stepsOf, toolEnd, toolInput, toolOutput, toolTitle } from "@jig/contracts/trace.ts";
+import { changedTodos, renderTodos, todoLine, todoLists, todoRatio } from "@jig/contracts/todos.ts";
+import { tokenAmount, usageLine, usageTotal, worthSaying } from "@jig/contracts/usage.ts";
 
 type Style = { dim: (s: string) => string; bold: (s: string) => string; red: (s: string) => string; green: (s: string) => string; yellow: (s: string) => string; cyan: (s: string) => string };
 const ansi = (code: string) => (s: string) => `\x1b[${code}m${s}\x1b[0m`;
@@ -22,7 +24,8 @@ export const styles = (color: boolean): Style =>
 type Shown = { head?: boolean; input?: boolean; end?: boolean; title?: string };
 
 export type View = {
-  live: LiveState; stats: RunStats; inText: boolean; plan: string; jigTools: string[];
+  live: LiveState; stats: RunStats; inText: boolean; jigTools: string[];
+  said: Record<string, { ts: number; total: number }>; // by visit: the last tokens line
   level: Level;
   trace: Trace;
   shown: Record<string, Shown>; // by step
@@ -33,7 +36,7 @@ export type View = {
   swarm?: string; // a swarm is running: lines are labelled with the agent they come from
   focus?: string; // the stage the last printed line came from
 };
-export const emptyView = (level: Level = "steps"): View => ({ live: { stages: {} }, stats: emptyStats(), inText: false, plan: "", jigTools: [], level, trace: emptyTrace(), shown: {}, noted: false, readings: [] });
+export const emptyView = (level: Level = "steps"): View => ({ live: { stages: {} }, stats: emptyStats(), inText: false, said: {}, jigTools: [], level, trace: emptyTrace(), shown: {}, noted: false, readings: [] });
 
 /** The lines of a call's input and output a terminal shows. */
 export const CUT = 20;
@@ -166,10 +169,6 @@ function renderAgent(base: View, v: View, step: Step, e: LiveEvent, st: Style, o
       const endLine = ends ? `  └ ${endText(step, st)}${named ? st.dim(`  ${name(step)}`) : ""}\n${full ? part(toolOutput(step), run, st) : ""}` : "";
       return out(`${late ? part(input, run, st) : ""}${endLine}`, mark({ ...shown, input: shown.input || !!late, end: shown.end || ends, title: toolTitle(step) }));
     }
-    case "plan": {
-      const plan = planText(step);
-      return plan && plan !== v.plan ? out(st.dim(`  ${plan}\n`), { plan }) : quiet();
-    }
     case "limit":
       return out(renderStep(step, v.level, st));
     default:
@@ -183,7 +182,7 @@ function renderEvent(v: View, e: LiveEvent, st: Style, out: Out, quiet: Quiet): 
     case "run.start":
       return out(`${st.bold(`jig run ${e.run}`)}  ${st.dim(`${e.variant} · topo ${e.topo} · ${e.stages.map((s) => s.id).join(" → ")}`)}\n${st.dim(`task: ${first(e.task, 100)}`)}\n`);
     case "stage.start":
-      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness}${e.model ? ` · ${e.model}` : ""}${e.session === "resumed" ? " · resumed" : e.session === "fresh_fallback" ? " · fresh (could not resume)" : ""} `))}${st.cyan("─".repeat(20))}\n${e.tools?.length ? st.dim(`  jig tools: ${e.tools.join(", ")}\n`) : ""}`, { plan: "", jigTools: e.tools ?? [] });
+      return out(`\n${st.cyan(st.bold(`── ${e.stage}${e.visit > 1 ? ` (visit ${e.visit})` : ""} · ${e.harness}${e.model ? ` · ${e.model}` : ""}${e.session === "resumed" ? " · resumed" : e.session === "fresh_fallback" ? " · fresh (could not resume)" : ""} `))}${st.cyan("─".repeat(20))}\n${e.tools?.length ? st.dim(`  jig tools: ${e.tools.join(", ")}\n`) : ""}`, { jigTools: e.tools ?? [] });
     case "turn":
       return out(st.dim(`  ⏱ round ${e.round}: ${secs(e.ms)} · ${k(e.tokens_total ?? (e.tokens_in ?? 0) + (e.tokens_out ?? 0))} tokens${e.tokens_in || e.tokens_out ? ` (${k(e.tokens_in ?? 0)} in / ${k(e.tokens_out ?? 0)} out)` : ""}${e.context_used ? ` · context ${contextCell({ used: e.context_used, size: e.context_size })}` : ""} · ${e.stop}\n`));
     case "tool": {
@@ -205,6 +204,19 @@ function renderEvent(v: View, e: LiveEvent, st: Style, out: Out, quiet: Quiet): 
     }
     case "upstream":
       return e.status === "ok" ? quiet() : out(`  ${st.red("!")} mcp ${e.server}: ${e.status}\n`);
+    case "usage": {
+      const key = `${e.stage}.${e.visit}`;
+      const total = usageTotal(e);
+      const note = e.note ? st.yellow(`  ! ${e.note}\n`) : "";
+      if (!worthSaying(v.said[key], e.ts ?? 0, total)) return note ? out(note) : quiet();
+      return out(`${note}${st.dim(`  ${usageLine(e)}`)}\n`, { said: { ...v.said, [key]: { ts: e.ts ?? 0, total } } });
+    }
+    case "todos": {
+      // against the visit's list before this event
+      const before = v.trace.steps.slice(0, -1).flatMap((s) => (s.type === "jig" && s.event.e === "todos" && s.event.stage === e.stage && s.event.visit === e.visit ? [s.event.items] : [])).at(-1) ?? [];
+      const lines = changedTodos(before, e.items).map((i) => `  ${todoLine(i)}\n`).join("");
+      return out(`${lines}${st.dim(`  todo ${todoRatio(e.items)}`)}\n`);
+    }
     case "prompt": {
       const whole = v.level === "full" ? part(e.text, v.live.run, st) : "";
       if (e.why === "task") return out(`${st.dim(`  → task sent (${k(e.text.length)} chars)`)}\n${whole}`);
@@ -291,16 +303,19 @@ export function renderTrace(events: LiveEvent[], level: Level, st: Style): strin
   if (level === "raw") return events.map((e) => `${JSON.stringify(e)}\n`).join("");
   const steps = stepsOf(events);
   const run = events.flatMap((e) => (e.e === "run.start" ? [e.run] : []))[0];
+  const listed = events.some((e) => e.e === "todos");
   const note = steps.some((s) => s.condensed) ? st.yellow(`${NOT_KEPT}\n`) : "";
   return steps.reduce<{ view: View; text: string }>(
     ({ view, text }, step) => {
       if (step.type === "jig") {
+        // tokens along the way are for who watches: a finished trace keeps only the figures
+        if (step.event.e === "usage") return { view: { ...view, stats: reduceStats(view.stats, step.event) }, text };
         const [next, said] = render({ ...view, noted: true }, step.event, st);
         return { view: next, text: text + said };
       }
       // the stats read the agent's updates too
       const seen = { ...view, stats: step.events.reduce(reduceStats, view.stats) };
-      const hidden = !shows(level, step) || (step.type === "tool" && level === "steps" && view.jigTools.some((t) => toolTitle(step).includes(t)));
+      const hidden = !shows(level, step) || (step.type === "plan" && listed) || (step.type === "tool" && level === "steps" && view.jigTools.some((t) => toolTitle(step).includes(t)));
       return { view: seen, text: text + (hidden ? "" : renderStep(step, level, st, run)) };
     },
     { view: emptyView(level), text: note },
@@ -321,8 +336,12 @@ export function liveStatus(v: View, readings: Reading[], now: number): string {
   const costs = sessionEnds(stats.stages).flatMap((s) => (s.cost === undefined ? [] : [s.cost]));
   const harnesses = new Set(running.map((s) => s.harness));
   const limits = latestReadings([...readings, ...v.readings]).filter((r) => !harnesses.size || harnesses.has(r.harness));
+  const tokens = totals(stats).tokens.total;
+  const lists = running.filter((s) => s.todos?.length);
   return [
     who,
+    tokens ? `tokens ${stats.stages.some(isEstimate) ? "≈" : ""}${tokenAmount(tokens)}` : "",
+    ...lists.map((s) => `${lists.length > 1 ? `${s.stage} ` : ""}todo ${todoRatio(s.todos!)}`),
     context ? `context ${contextCell(context)}` : "",
     costs.length ? `$${costs.reduce((a, b) => a + b, 0).toFixed(2)}` : "",
     ...limits.map((r) => `${limits.length > 1 ? `${r.harness} ` : ""}${limitText(r, now)}`),
@@ -433,6 +452,7 @@ export function watch(p: { runDir: string; send?: (c: Command) => void; input: b
       if (i.c === "help") return answer(`${helpText()}${DETAIL_HELP}`);
       if (i.c === "status") return answer(`  ${statusLine(view.live)}\n  ${liveStatus(view, latestLimits(dirname(p.runDir)), Date.now())}\n`);
       if (i.c === "stats") return answer(renderStats(withClock(view.stats, Date.now())).replace(/^/gm, "  "));
+      if (i.c === "todos") return answer(renderTodos(todoLists(view.trace.steps.flatMap((s) => (s.type === "jig" ? [s.event] : [])))).replace(/^(?=.)/gm, "  "));
       if (i.c === "detail") {
         const [next, text] = setDetail({ ...view, inText: view.inText && !atLineStart }, i.level, st);
         answer(st.dim(`  detail: ${i.level}\n`));

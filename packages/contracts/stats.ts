@@ -3,6 +3,8 @@
 // adapter. It reads the local live log, so it can name files; telemetry keeps only the numbers.
 import type { FileChange, LiveEvent } from "./live.ts";
 import { type ReportedModel, modelCell, modelOfUpdate, tally } from "./models.ts";
+import { type Todo, todoRatio } from "./todos.ts";
+import { type Usage, usageTotal } from "./usage.ts";
 
 export type ToolUse = { calls: number; failed: number; denied: number; ms: number; findings: number; budget?: number };
 export type Tokens = { in: number; out: number; total: number; cached: number };
@@ -28,6 +30,8 @@ export type StageStats = {
   ended?: number;
   elapsed?: number; // from stage.start to stage.end, or to the `now` the caller passes while it runs
   tokens: Tokens; // what the turns reported
+  live?: Usage; // the latest live reading, until the visit's own totals arrive: it stands for `tokens`
+  todos?: Todo[]; // the agent's latest list
   cost?: number; // USD, as the harness reports it (cumulative per session)
   context?: { used: number; size?: number };
   kinds: Record<string, number>; // the harness's own tool calls, by kind
@@ -70,9 +74,17 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
       return { ...emptyStats(), run: e.run, task: e.task, ...(e.ts !== undefined ? { started: e.ts } : {}) };
     case "stage.start":
       return { ...s, stages: [...s.stages.filter((x) => x.key !== `${e.stage}.${e.visit}`), { ...fresh(e.stage, e.visit, e.harness), ...(e.model ? { model: e.model } : {}), ...(e.model_name ? { model_name: e.model_name } : {}), ...(e.session ? { session: e.session } : {}), ...(e.ts !== undefined ? { started: e.ts } : {}) }] };
+    case "usage": {
+      const { in: input, out, cache_read, cache_write, calls, subagent_calls, exact } = e;
+      return onStage(s, e.stage, e.visit, (x) => ({ ...x, live: { in: input, out, cache_read, cache_write, calls, ...(subagent_calls ? { subagent_calls } : {}), exact } }));
+    }
+    case "todos":
+      return onStage(s, e.stage, e.visit, (x) => ({ ...x, todos: e.items }));
     case "turn":
       return onStage(s, e.stage, e.visit, (x) => ({
         ...x,
+        // a turn that reports its totals replaces the live reading
+        ...(e.tokens_total || e.tokens_in || e.tokens_out ? { live: undefined } : {}),
         turns: x.turns + 1,
         tokens: {
           in: x.tokens.in + (e.tokens_in ?? 0),
@@ -129,6 +141,7 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
         ...x, status: e.status, rounds: e.rounds, ms: e.ms, branch: e.branch, changes: e.changes ?? [], ...(e.ts !== undefined ? { ended: e.ts } : {}),
         // the kernel's count is authoritative when the harness reported no per-turn usage
         tokens: x.tokens.total ? x.tokens : { ...x.tokens, total: e.tokens },
+        ...(x.tokens.total || e.tokens ? { live: undefined } : {}),
       }));
     case "run.end":
       return { ...s, status: e.status, ms: e.ms, ...(e.ts !== undefined ? { ended: e.ts } : {}), ...(e.branch ? { branch: e.branch } : {}) };
@@ -170,10 +183,15 @@ export function artifacts(s: RunStats): (FileChange & { stages: string[] })[] {
   return [...merged.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** Pure: a visit's tokens as known now: the live reading while there is one. */
+export const tokensOf = (x: StageStats): Tokens => (x.live ? { in: x.live.in, out: x.live.out, total: usageTotal(x.live), cached: x.live.cache_read } : x.tokens);
+/** Pure: is a visit's figure an estimate? */
+export const isEstimate = (x: StageStats) => x.live?.exact === false;
+
 export const totals = (s: RunStats) =>
   s.stages.reduce(
     (t, x) => ({
-      rounds: t.rounds + x.rounds, ms: t.ms + x.ms, tokens: { in: t.tokens.in + x.tokens.in, out: t.tokens.out + x.tokens.out, total: t.tokens.total + x.tokens.total, cached: t.tokens.cached + x.tokens.cached },
+      rounds: t.rounds + x.rounds, ms: t.ms + x.ms, tokens: { in: t.tokens.in + tokensOf(x).in, out: t.tokens.out + tokensOf(x).out, total: t.tokens.total + tokensOf(x).total, cached: t.tokens.cached + tokensOf(x).cached },
       calls: t.calls + Object.values(x.kinds).reduce((a, b) => a + b, 0), jig: t.jig + Object.values(x.jig).reduce((a, b) => a + b.calls, 0),
     }),
     { rounds: 0, ms: 0, tokens: { in: 0, out: 0, total: 0, cached: 0 }, calls: 0, jig: 0 },
@@ -199,10 +217,12 @@ export const contextCell = (c: { used: number; size?: number }) => `${amount(c.u
 // stages without an agent of their own (a swarm's tokens are its agents' rows)
 const NO_AGENT = new Set(["human", "identity", "swarm"]);
 /** Pure: a visit whose agent runs and has not ended a turn: its tokens are not known yet. */
-export const tokensPending = (x: StageStats) => x.status === "running" && x.turns === 0 && !NO_AGENT.has(x.harness);
-export const stageTokens = (x: StageStats) => (NO_AGENT.has(x.harness) ? "-" : tokensPending(x) ? "…" : tokensCell(x.tokens));
+export const tokensPending = (x: StageStats) => x.status === "running" && x.turns === 0 && !x.live && !NO_AGENT.has(x.harness);
+/** Pure: a live figure is marked `live`, and `≈` when it is estimated. */
+const marked = (cell: string, live: boolean, estimate: boolean) => `${estimate ? "≈" : ""}${cell}${live ? " live" : ""}`;
+export const stageTokens = (x: StageStats) => (NO_AGENT.has(x.harness) ? "-" : tokensPending(x) ? "…" : marked(tokensCell(tokensOf(x)), !!x.live, isEstimate(x)));
 export const stageTime = (x: StageStats) => secs(x.status === "running" ? (x.elapsed ?? x.ms) : x.ms);
-const totalTokens = (s: RunStats, t: Tokens) => (!t.total && s.stages.some(tokensPending) ? "…" : tokensCell(t));
+const totalTokens = (s: RunStats, t: Tokens) => (!t.total && s.stages.some(tokensPending) ? "…" : marked(tokensCell(t), s.stages.some((x) => !!x.live), s.stages.some(isEstimate)));
 const totalTime = (s: RunStats, ms: number) => secs(s.ms ?? s.elapsed ?? ms);
 const short = (name: string) => name.replace(/^check__/, "check:");
 
@@ -239,6 +259,7 @@ export function renderStats(s: RunStats): string {
   const detail = s.stages.flatMap((x) => {
     const tools = toolsLine(x);
     const extra = [
+      x.todos?.length ? `todo ${todoRatio(x.todos)}` : "",
       x.gates.pass + x.gates.fail ? `gates ${x.gates.pass} pass / ${x.gates.fail} fail` : "",
       x.rejected ? `${x.rejected} rejected by rules` : "",
       x.messages ? `${x.messages} message(s) from you` : "",
@@ -264,7 +285,7 @@ export function statsMarkdown(s: RunStats): string {
   const table = [
     row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "context", "tools", "cost at API prices"]),
     row(["---", "---", "---", "---", "---:", "---:", "---:", "---:", "---", "---:"]),
-    ...s.stages.map((x) => row([x.key, x.harness, modelCell(x), x.status, String(x.rounds), stageTime(x), stageTokens(x), x.context ? contextCell(x.context) : "-", toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
+    ...s.stages.map((x) => row([x.key, x.harness, modelCell(x), x.todos?.length ? `${x.status} · todo ${todoRatio(x.todos)}` : x.status, String(x.rounds), stageTime(x), stageTokens(x), x.context ? contextCell(x.context) : "-", toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
     row(["**total**", "", "", s.status ?? "running", String(t.rounds), totalTime(s, t.ms), totalTokens(s, t.tokens), "", "", ""]),
   ];
   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);

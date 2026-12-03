@@ -42,6 +42,7 @@ To write a command, append one line to `inbox.ndjson`. The run only reads comman
 - Additive v1 change: the events `verdict` and `handoff`, `stage.start` gained the optional `session`, and there is a new stage status, `fail_review`. Readers must ignore the events and the field if they do not know them.
 - Additive v1 change: `run.start` gained the optional `policy`, `zone`, `kind`, `recommended`, `followed` and `override`, for a run in a project with a company policy. Readers must ignore them if they do not know them.
 - Additive v1 change: the event `lessons`, `run.start` gained the optional `origin` and `bench`, and `turn` gained the optional `changes`. Readers must ignore the event and the fields if they do not know them.
+- Additive v1 change (live progress): the events `usage`, `usage.drift` and `todos`. Readers must ignore them if they do not know them.
 - v1, with `trace.ndjson`: `run.start` gained the optional `trace` and `agent` the optional `n`, and the `update` of an `agent` line in `live.ndjson` is now condensed (except `usage_update`). The version stays: every reader of jig's own reads both forms. A reader that needs message text, tool inputs or outputs reads `trace.ndjson` too. Older logs hold full updates and no `trace` or `n`.
 
 ## Events
@@ -61,6 +62,9 @@ Common fields:
 | `prompt` | `stage`, `visit`, `round`, `text`, `why`: `task`, `gates`, `notes` or `message` | jig sends the agent a prompt |
 | `agent` | `stage`, `visit`, `update`, `n?` (the update's number in the run) | an ACP `session/update` from the harness: condensed in `live.ndjson`, unchanged in `trace.ndjson`. A `usage_update` is unchanged in `live.ndjson`, has no `n` and is not in the trace |
 | `turn` | `stage`, `visit`, `round`, `ms`, `stop`, `tokens_in?`, `tokens_out?`, `tokens_total?`, `tokens_cached?`, `context_used?`, `context_size?`, `cost?` (USD, cumulative for the session, as the harness reports it), `changes?: [{path, status, added, deleted}]` (what the turn changed in the worktree) | an agent turn ended |
+| `usage` | `stage`, `visit`, `in`, `out`, `cache_read`, `cache_write`, `calls`, `subagent_calls?`, `exact`, `note?` | the visit's tokens so far, cumulative; at most every 5 s and when changed, and once more at a turn's end. `exact`: from the harness's transcript; else an estimate, where `in` is the sum of the context sizes (input and cache together), `cache_*` are 0 and `out` is streamed characters / 4. `calls` leaves out subagents' calls. `note` says once that a transcript was expected and is not there |
+| `usage.drift` | `stage`, `visit`, `round`, `live: {total, in, out, cache_read, cache_write}`, `reported: {total, in, out, cache_read}` | a turn's transcript totals differ from the harness's reported total by more than 2% |
+| `todos` | `stage`, `visit`, `items: [{text, status, priority?}]` | the agent's todo list changed (`status`: `pending`, `in_progress` or `completed`; texts cut at 200 characters). The texts are content: local only. A swarm agent is named by `stage` |
 | `tool` | `src: "proxy"`, `stage`, `visit`, `server`, `tool`, `status`, `ms`, `bytes`, `findings?`, `calls`, `budget?`, `args?`, `summary?` | the agent called a tool through jig's MCP proxy. `server: "check"` means a check exposed as a tool |
 | `upstream` | `src: "proxy"`, `stage`, `visit`, `server`, `status`, `tools_exposed`, `tools_total`, `ms` | the proxy connected to an MCP server |
 | `gate` | `stage`, `visit`, `round`, `slot`, `plugin`, `visibility`, `role?`, `status`, `findings`, `text?` (the feedback, on failure), `metrics?` (name to number) | a check ran |
@@ -94,7 +98,7 @@ Stage statuses:
 - `stopped`
 - harness failures: `timeout`, `agent_error`, `refusal`, `harness_quota` (the plan's limit: the harness's reply or error says so, or its latest limit status was `rejected` when the visit failed)
 
-`jig stats --json` gives the same events reduced to stats per stage visit: tokens, time, tools and files (`packages/contracts/stats.ts`). While a visit runs, `elapsed` is the time since its `stage.start`, and `context` and `cost` come from its latest `usage_update` (`used`, `size`, and `cost` when its currency is USD). Tokens are what ended turns reported.
+`jig stats --json` gives the same events reduced to stats per stage visit: tokens, time, tools and files (`packages/contracts/stats.ts`). While a visit runs, `elapsed` is the time since its `stage.start`, and `context` and `cost` come from its latest `usage_update` (`used`, `size`, and `cost` when its currency is USD). `tokens` are what ended turns reported; while a turn runs, `live` holds the latest `usage` and stands for them, until a `turn` with token totals (or a `stage.end` with tokens) replaces it. `todos` is the latest list.
 
 ## The full trace: `trace.ndjson`
 
@@ -135,5 +139,5 @@ A line a person types becomes a command through `parseInput` in `packages/contra
 - plain text is `steer`;
 - `!text` is `interrupt`, and `!` alone is `pause`;
 - `/approve`, `/reject`, `/pause`, `/interrupt` and `/stop` map to those commands;
-- `/status`, `/stats` and `/help` are answered by the adapter itself;
+- `/status`, `/stats`, `/todos` and `/help` are answered by the adapter itself;
 - `/detail <level>` changes how much a viewer shows. It is never written to the inbox.

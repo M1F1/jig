@@ -5,7 +5,9 @@ import { ago, cell, distinct, filterRuns, k, secs, tone, toolTotals, usd, waitin
 // the contracts' own pure readers, as the server serves them: the page reads a run as the terminal does
 import { age, limitText } from "/contracts/limits.ts";
 import { agentModelsLine, modelCell, modelsLabel } from "/contracts/models.ts";
-import { contextCell, tokensPending, withClock } from "/contracts/stats.ts";
+import { contextCell, isEstimate, tokensOf, tokensPending, withClock } from "/contracts/stats.ts";
+import { todoMark, todoRatio } from "/contracts/todos.ts";
+import { ESTIMATE_HINT } from "/contracts/usage.ts";
 
 const app = document.getElementById("app");
 let cleanup = () => {};
@@ -35,6 +37,8 @@ const api = async (path, init) => {
 const pill = (status) => h("span", { class: `pill ${tone(status)}` }, tone(status) === "live" ? h("i", { class: "dot" }) : undefined, status);
 const chip = (label, value) => (value === undefined || value === "" ? undefined : h("span", { class: "chip" }, label, h("b", {}, value)));
 const mount = (...nodes) => app.replaceChildren(...nodes);
+/** A token figure; an estimated one says so. */
+const figure = (text, estimated) => (estimated ? h("span", { title: ESTIMATE_HINT }, `≈${text}`) : text);
 const uniq = (xs) => [...new Set(xs.filter(Boolean))];
 
 /** The latest subscription limits, one line per harness; nothing while none was reported. */
@@ -79,9 +83,9 @@ async function runsView() {
       h("td", { class: "task" }, h("div", { class: "text" }, r.task.trim().split("\n")[0] || "–"), h("div", { class: "id" }, r.task_id)),
       h("td", {}, r.factory, h("div", { class: "faint small mono" }, r.topo)),
       h("td", { class: "hide-s" }, h("span", { class: "mono small" }, r.variant), h("div", { class: "faint small mono" }, r.fp)),
-      h("td", { class: "hide-s" }, h("div", { class: "stagechips" }, r.stages.map((x) => h("span", { class: `sc ${tone(x.status)}`, title: `${x.key} · ${x.status}` }, `${x.stage}${x.visit > 1 ? `.${x.visit}` : ""} ${x.model ?? x.harness}`)))),
+      h("td", { class: "hide-s" }, h("div", { class: "stagechips" }, r.stages.map((x) => h("span", { class: `sc ${tone(x.status)}`, title: `${x.key} · ${x.status}` }, `${x.stage}${x.visit > 1 ? `.${x.visit}` : ""} ${x.model ?? x.harness}${x.status === "running" && x.todo ? ` ${x.todo.done}/${x.todo.total}` : ""}`)))),
       h("td", { class: "hide-s mono small" }, modelsLabel(r.models ?? [])),
-      h("td", { class: "num" }, r.pending ? "…" : k(r.tokens.total)),
+      h("td", { class: "num" }, r.pending ? "…" : figure(k(r.tokens.total), r.estimated)),
       h("td", { class: "num" }, usd(r.cost)),
       h("td", { class: "num" }, secs(r.ms)),
       h("td", { class: "num hide-s" }, r.files ? `${r.files} ` : "–", r.files ? h("span", { class: "add" }, `+${r.added}`) : undefined, r.files ? " " : undefined, r.files ? h("span", { class: "del" }, `−${r.deleted}`) : undefined),
@@ -225,6 +229,18 @@ function timelineSvg(d) {
   return h("div", {}, h("div", { class: "svgbox" }, svg), legend);
 }
 
+/** One "Todo" panel per agent that keeps a list, with when each item was completed. */
+function todoPanels(d) {
+  const t0 = d.summary.start;
+  return (d.todos ?? []).map((l) =>
+    h("section", { class: "card" },
+      h("h2", {}, `Todo · ${l.key} · ${todoRatio(l.items)} done`),
+      h("ul", { class: "todos" }, l.items.map((i) => h("li", { class: i.status }, `${todoMark(i.status)} ${i.text}`))),
+      l.completed.length
+        ? h("ol", { class: "todotimes small muted" }, l.completed.map((c) => h("li", {}, h("span", { class: "mono" }, c.ts !== undefined && t0 !== undefined ? `+${secs(c.ts - t0)}` : "–"), ` ${c.text}`)))
+        : undefined));
+}
+
 function statsPanel(d, now) {
   const sm = d.summary;
   // what still runs is timed to now, so the panel ticks without new events
@@ -241,7 +257,7 @@ function statsPanel(d, now) {
   bar.firstChild.style.width = `${ctxPct}%`; // CSSOM: allowed by the CSP
   return h("section", { class: "card" },
     h("h2", {}, "Stats"),
-    kv([["tokens", sm.pending ? "…" : k(sm.tokens.total)], ["in / out", sm.pending ? "…" : `${k(sm.tokens.in)} / ${k(sm.tokens.out)}`], ["cached", sm.pending ? "…" : k(sm.tokens.cached)], ["cost (API prices)", usd(sm.cost)], ["time", secs(time)], ["rounds", sm.rounds], ["gates", `${sm.gates.pass} passed · ${sm.gates.fail} failed`], ["messages between agents", sm.messages]]),
+    kv([["tokens", sm.pending ? "…" : figure(k(sm.tokens.total), sm.estimated)], ["in / out", sm.pending ? "…" : figure(`${k(sm.tokens.in)} / ${k(sm.tokens.out)}`, sm.estimated)], ["cached", sm.pending ? "…" : figure(k(sm.tokens.cached), sm.estimated)], ["cost (API prices)", usd(sm.cost)], ["time", secs(time)], ["rounds", sm.rounds], ["gates", `${sm.gates.pass} passed · ${sm.gates.fail} failed`], ["messages between agents", sm.messages]]),
     ctx ? section("Context", h("div", { class: "small muted" }, `${contextCell(ctx)}${ctx.size ? ` (${ctxPct.toFixed(0)}%)` : ""}`), ctx.size ? bar : undefined) : undefined,
     d.models?.agents?.length || d.models?.judges?.length
       ? section("Models", h("table", {}, h("tbody", {}, [
@@ -250,7 +266,7 @@ function statsPanel(d, now) {
         ])))
       : undefined,
     section("Stages", h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "stage"), h("th", {}, "status"), h("th", { class: "num" }, "rnd"), h("th", { class: "num" }, "time"), h("th", { class: "num" }, "tokens"))),
-      h("tbody", {}, stats.stages.map((x) => h("tr", {}, h("td", {}, h("div", {}, x.key), h("div", { class: "faint small" }, [x.harness, modelCell(x), x.context ? `context ${contextCell(x.context)}` : "", x.cost ? usd(x.cost) : ""].filter(Boolean).join(" · "))), h("td", {}, pill(x.status)), h("td", { class: "num" }, x.rounds), h("td", { class: "num" }, secs(x.status === "running" ? (x.elapsed ?? x.ms) : x.ms)), h("td", { class: "num" }, ["human", "identity", "swarm"].includes(x.harness) ? "–" : tokensPending(x) ? "…" : k(x.tokens.total)))))))),
+      h("tbody", {}, stats.stages.map((x) => h("tr", {}, h("td", {}, h("div", {}, x.key), h("div", { class: "faint small" }, [x.harness, modelCell(x), x.context ? `context ${contextCell(x.context)}` : "", x.cost ? usd(x.cost) : ""].filter(Boolean).join(" · "))), h("td", {}, pill(x.status)), h("td", { class: "num" }, x.rounds), h("td", { class: "num" }, secs(x.status === "running" ? (x.elapsed ?? x.ms) : x.ms)), h("td", { class: "num" }, ["human", "identity", "swarm"].includes(x.harness) ? "–" : tokensPending(x) ? "…" : figure(k(tokensOf(x).total), isEstimate(x))))))))),
     Object.keys(t.kinds).length ? section("Tools", kv(Object.entries(t.kinds).sort((a, b) => b[1] - a[1]).map(([name, n]) => [name, n]))) : undefined,
     Object.keys(t.jig).length ? section("jig tools", kv(Object.entries(t.jig).map(([name, j]) => [name.replace(/^check__/, "check:"), `${j.calls}${j.budget !== undefined ? ` / ${j.budget}` : ""}${j.failed ? ` · ${j.failed} failed` : ""}${j.denied ? ` · ${j.denied} denied` : ""}${j.findings ? ` · ${j.findings} findings` : ""}`]))) : undefined,
     files.size ? section(`Files (${files.size})`, h("table", { class: "files" }, h("tbody", {}, [...files].sort().map(([p, f]) => h("tr", {}, h("td", {}, f.status), h("td", { class: "mono" }, p), h("td", { class: "num add" }, `+${f.added}`), h("td", { class: "num del" }, `−${f.deleted}`)))))) : undefined,
@@ -272,6 +288,7 @@ async function runView(id) {
   const graphBox = h("div");
   const timelineBox = h("div");
   const statsBox = h("div");
+  const todoBox = h("div", { class: "todobox" });
   const feed = createFeed(h);
   const limitsBox = h("div");
   const steerBox = h("div");
@@ -293,6 +310,7 @@ async function runView(id) {
     graphBox.replaceChildren(graphSvg(detail));
     timelineBox.replaceChildren(timelineSvg(detail));
     drawStats();
+    todoBox.replaceChildren(...todoPanels(detail));
     drawLimits(limitsBox);
     drawSteer();
   };
@@ -302,8 +320,8 @@ async function runView(id) {
   const input = h("input", { type: "text", placeholder: "message the agent, or /pause /stop /interrupt <message> …", "aria-label": "steer", autocomplete: "off" });
   const send = async (line) => {
     err.textContent = "";
-    if (/^\/(help|status|stats|detail)\b/.test(line.trim())) {
-      err.textContent = line.trim().startsWith("/detail") ? "Use the level switch above the feed." : line.trim().startsWith("/help") ? "Commands: a message · !message or /interrupt <message> · /pause · /approve [note] · /reject <what should change> · /stop" : `status: ${detail.summary.status}; ${events.length} events`;
+    if (/^\/(help|status|stats|todos|detail)\b/.test(line.trim())) {
+      err.textContent = line.trim().startsWith("/detail") ? "Use the level switch above the feed." : line.trim().startsWith("/help") ? "Commands: a message · !message or /interrupt <message> · /pause · /approve [note] · /reject <what should change> · /stop" : line.trim().startsWith("/todos") ? "The todo lists are in the Todo panels above." : `status: ${detail.summary.status}; ${events.length} events`;
       return;
     }
     try {
@@ -329,6 +347,7 @@ async function runView(id) {
   mount(
     headBox,
     limitsBox,
+    todoBox,
     h("section", { class: "card" }, h("h2", {}, "Graph"), graphBox),
     h("section", { class: "card" }, h("h2", {}, "Timeline"), timelineBox),
     h("div", { class: "grid2" }, h("section", { class: "card" }, h("h2", {}, "Live feed"), feed.node, steerBox), statsBox),
