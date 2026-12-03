@@ -30,6 +30,8 @@ import { stackCommand } from "./stack.ts";
 import { wikiCommand } from "./wiki.ts";
 import { wikiStatus } from "../context/wiki-run.ts";
 import { chooseGates, contextFactory, proseFor } from "../context/gates.ts";
+import { answerFlows } from "../context/answers.ts";
+import { readFlows } from "../context/flows-run.ts";
 import { serveContextMcp } from "../context/mcp-run.ts";
 import { workspaceDir } from "../context/project.ts";
 import { listProjects, onboard, refresh, repoOf, show as showContext, workspaceExists } from "../context/workspace-run.ts";
@@ -138,6 +140,9 @@ context — what agents know beyond the task
   jig context refresh <name> [--gh]                             rescan the repos whose HEAD moved; prints what changed
   jig context show <name> [--json]                              the map and a summary of the insights
   jig context stack init <name> [--name local] [--force]        a draft of compose.yaml and stack.yaml from the scan
+  jig context flows <name> [--repo id] [--level system|repo] [--json]
+                                                                how data flows: entry points, sinks, settings, contracts and the system's edges
+                                                                with their sources; --level prints a Mermaid diagram (also in flows/*.mmd)
   jig context list                                              the projects, their repos and when each was scanned
   jig context mcp <name>                                        the context tools as an MCP server over stdio
   jig context wiki <name> [--update] [--only page...] [--harness h] [--model m] [--max-pages n] [--plan] [--force] [--watch] [--detail level]
@@ -202,6 +207,7 @@ const { values: o, positionals: pos } = parseArgs({
     harness: { type: "string" },
     gh: { type: "boolean", default: false },
     repo: { type: "string" },
+    level: { type: "string" },
     "from-context": { type: "string" },
     only: { type: "string", multiple: true },
     model: { type: "string" },
@@ -666,6 +672,16 @@ async function contextCommand(sub: string) {
     const dir = workspaceDir(JIG_HOME, name());
     if (!workspaceExists(dir)) fail(`no project ${name()} with a scan (jig context onboard ${name()} <repo-path>...)`);
     return serveContextMcp(dir);
+  }
+  if (sub === "flows") {
+    const dir = workspaceDir(JIG_HOME, name());
+    if (!workspaceExists(dir)) fail(`no project ${name()} with a scan (jig context onboard ${name()} <repo-path>...)`);
+    const flows = readFlows(dir) ?? fail(`${name()} has no flow facts: jig context refresh ${name()}`);
+    if (o.repo !== undefined && !flows.repos.some((r) => r.id === o.repo)) fail(`no repo ${o.repo} in the project (${flows.repos.map((r) => r.id).join(", ")})`);
+    if (o.json) return console.log(JSON.stringify(o.repo ? { ...flows, repos: flows.repos.filter((r) => r.id === o.repo) } : flows, null, 2));
+    const a = answerFlows(flows, { ...(o.repo ? { repo: o.repo } : {}), ...(o.level ? { level: o.level } : {}) });
+    if (!a.ok) fail(a.text.replace(/\. Call the tool again\.$/, ""));
+    return console.log(a.text);
   }
   if (sub === "show") {
     const s = attemptValue(() => showContext(workspaceDir(JIG_HOME, name())));

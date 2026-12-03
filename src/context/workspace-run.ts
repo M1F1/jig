@@ -10,6 +10,8 @@ import { type RepoMap, buildRepoMap } from "./map.ts";
 import { type ProjectMap, insightsDiff, insightsSummary, mapDiff, renderInsights, renderMap, renderMermaid } from "./render.ts";
 import { mentions, packageDeps, sameOrigin, sharedDirs } from "./relations.ts";
 import { wikiPages } from "./wiki-read.ts";
+import { entryPathsSection } from "./flows-render.ts";
+import { flowSection, flowsOfRepo, readFlows, writeFlows } from "./flows-run.ts";
 import { factsOf, gitOut, headFiles, headOf,mentionTexts, readText, repoProblem, repoRoot, reviewComments, trackedFiles } from "./scan-run.ts";
 
 const FILES = { project: "project.yaml", map: "map.json", mapMd: "MAP.md", mermaid: "map.mmd", insights: "insights.json", insightsMd: "INSIGHTS.md" };
@@ -56,7 +58,16 @@ export function mapStacks(dir: string): void {
   if (!map) return;
   const next = { ...map, stacks: listStacks(dir) };
   writeFileSync(join(dir, FILES.map), `${JSON.stringify(next, null, 2)}\n`);
-  writeFileSync(join(dir, FILES.mapMd), `${renderMap(next)}\n`);
+  // a stack adds services to the system graph
+  const flows = readFlows(dir);
+  const rewritten = flows ? writeFlows(dir, readProject(dir).repos, flows.repos) : undefined;
+  writeFileSync(join(dir, FILES.mapMd), `${renderMap(next, flowSection(dir, rewritten))}\n`);
+}
+
+/** Edge: write MAP.md again from the stored map and flows (the wiki's flow pages are linked from it). */
+export function writeMapMd(dir: string): void {
+  const map = readJson<ProjectMap & { v: number }>(join(dir, FILES.map));
+  if (map) writeFileSync(join(dir, FILES.mapMd), `${renderMap(map, flowSection(dir, readFlows(dir)))}\n`);
 }
 
 /** Edge: scan the repos `rescan` names, reuse the stored scan of the others, relate them all, write the workspace and commit it. */
@@ -109,9 +120,15 @@ function scan(dir: string, project: Project, rescan: string[], o: ScanOptions): 
 
   mkdirSync(dir, { recursive: true });
   const put = (name: string, text: string) => writeFileSync(join(dir, name), text);
+  const prevFlows = readFlows(dir);
+  const flows = writeFlows(
+    dir,
+    project.repos,
+    project.repos.map((r) => (rescan.includes(r.id) ? undefined : prevFlows?.repos.find((x) => x.id === r.id)) ?? flowsOfRepo(r.id, r.path)),
+  );
   put(FILES.project, renderProject(updated));
   put(FILES.map, `${JSON.stringify({ v: 1, ...projectMap }, null, 2)}\n`);
-  put(FILES.mapMd, `${renderMap(projectMap)}\n`);
+  put(FILES.mapMd, `${renderMap(projectMap, flowSection(dir, flows))}\n`);
   put(FILES.mermaid, renderMermaid(projectMap));
   put(FILES.insights, `${JSON.stringify({ v: 1, repos: insights }, null, 2)}\n`);
   put(FILES.insightsMd, `${renderInsights(insights)}\n`);
@@ -151,7 +168,8 @@ export function refresh(home: string, name: string, o: ScanOptions = {}): { dir:
   const moved = project.repos.filter((r) => r.commit !== headOf(r.path)).map((r) => r.id);
   // a stored scan that is gone, or of an older shape, is a scan to do again
   const s = stored(dir);
-  const missing = project.repos.filter((r) => !s?.insights.find((i) => i.id === r.id)?.docHotspots).map((r) => r.id);
+  const had = readFlows(dir);
+  const missing = project.repos.filter((r) => !s?.insights.find((i) => i.id === r.id)?.docHotspots || !had?.repos.some((x) => x.id === r.id)).map((r) => r.id);
   const rescanned = [...new Set([...moved, ...missing])];
   return { dir, rescanned, changes: rescanned.length ? scan(dir, project, rescanned, o) : [] };
 }
@@ -197,7 +215,8 @@ export function loadContext(dir: string): ContextData {
       : [];
   });
   const wiki = wikiPages(dir, project);
-  return { mapMd: readFileSync(join(dir, FILES.mapMd), "utf8"), map: s.map, insights: s.insights, docs, ...(wiki.length ? { wiki } : {}) };
+  const flows = readFlows(dir);
+  return { mapMd: readFileSync(join(dir, FILES.mapMd), "utf8"), map: s.map, insights: s.insights, docs, ...(wiki.length ? { wiki } : {}), ...(flows ? { flows } : {}) };
 }
 
 /** Edge: the commit the workspace is at: what a run records as `context_commit`. */
@@ -207,12 +226,13 @@ export const workspaceCommit = (dir: string): string | undefined => {
 };
 
 /** Edge: the section a stage's first prompt gets; undefined without a workspace. */
-export function promptSection(dir: string, name: string): string | undefined {
+export function promptSection(dir: string, name: string, task?: string): string | undefined {
   const file = join(dir, FILES.mapMd);
   if (!existsSync(file)) return undefined;
   const overview = join(dir, "wiki", "overview.md");
   const wiki = existsSync(join(dir, "wiki", "index.md")) ? { overview: existsSync(overview) ? readFileSync(overview, "utf8") : "" } : undefined;
-  return contextSection(name, readFileSync(file, "utf8"), wiki);
+  const paths = task ? entryPathsSection(readFlows(dir), task) : undefined;
+  return `${contextSection(name, readFileSync(file, "utf8"), wiki)}${paths ? `\n\n${paths}` : ""}`;
 }
 
 /** Edge: the project's MCP servers (empty without a workspace). */

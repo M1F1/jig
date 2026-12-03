@@ -120,7 +120,9 @@ Written by **context** (`jig context onboard`, `jig context refresh`); a git rep
 | `project.yaml` | `name`, `repos: [{id, path, commit}]` (the commit scanned) and `mcp: {<server>: {command, args, env}}`. `env` lists variable names, never values. A person may edit it |
 | `map.json` | `{v: 1, name, repos, sameOrigin, shared, dependsOn, mentions, scanned}`; per repo: `languages`, `manifests`, `commands` (`{name, run, kind, found}`; kind is build, test, lint, typecheck, format, arch or other), `docs`, `archRules`, `ci`, `containers`, `devEnv`, `remote` (host, path and name: `origin`, else the first) and `remotes` (all of them), `activity` (with the count of release commits, `releases`), `publishes`, `depends`. Type: `ProjectMap` in `src/context/render.ts` |
 | `insights.json` | `{v: 1, repos: [{id, commit, markers, hotspots, docHotspots, cochange, docCochange, fixes, people, stale, reviews?}]}` (`hotspots` are code; `cochange` pairs have code in them; release commits and bookkeeping files are left out of all four). Every marker and review has a `source`. People are counts only. Type: `RepoInsights` in `src/context/insights.ts` |
-| `MAP.md`, `INSIGHTS.md`, `map.mmd` | the same for people and agents; `map.mmd` is a Mermaid diagram |
+| `MAP.md`, `INSIGHTS.md`, `map.mmd` | the same for people and agents; `map.mmd` is a Mermaid diagram; `MAP.md` ends with `## Data flow` (the system diagram, links to the others and to the flow pages) |
+| `flows.json` | `{v: 1, repos: [{id, entries, sinks, settings, contracts, services, modules: {parts, edges, groups}, paths}], system: {nodes, edges}}`. Every entry, sink, setting, contract, node and edge names its sources (`repo:path:line`, or `stack:<stack>/<file>:<line>`). A path is `{entry, sink, hops, via, reach: "imports"}`, `entry` and `sink` being sources. A node is `{id, label, kind: service\|cli\|store\|broker\|external, sources}`; an edge `{from, to, kind: http\|sql\|queue\|setting\|depends, label, dashed?, contract?, sources}`. Passwords in URLs are written as `***`. Types: `Flows` in `src/context/flows.ts` |
+| `flows/system.mmd`, `flows/<repo>.mmd` | the same as Mermaid flowcharts (a repo's cut at 40 nodes), written anew by every scan and `stack init` |
 
 The workspace stays on the machine. A run's stage reads a copy of it, `context.json` in the stage's directory (the proxy serves the `context__*` tools from it, also in a container).
 
@@ -128,14 +130,16 @@ The workspace stays on the machine. A run's stage reads a copy of it, `context.j
 
 Pages written by an agent in a run of `jig context wiki` (merged into the workspace as a `wiki:` commit with a `Jig-Run: <run>` trailer) and by `jig context wiki accept`. Written and read by **context**; served by the `context_wiki` and `context_search` tools; run by **cli** with **flow**.
 
+A page `flows/<slug>.md` (kind `flow`) holds Mermaid diagrams in which each message or edge is followed by a line `%% [repo:path:line]`.
+
 | path | what |
 |---|---|
 | `index.md` | every page as a relative link; no front matter |
-| `overview.md`, `repos/<repo>.md`, `parts/<repo>/<part>.md`, `concepts/`, `decisions/`, `guides/<slug>.md` | the pages |
+| `overview.md`, `repos/<repo>.md`, `parts/<repo>/<part>.md`, `concepts/`, `decisions/`, `guides/<slug>.md`, `flows/<slug>.md` | the pages |
 | `proposals/<id>.md` | a proposal waiting for a person |
 | `.factory.yaml`, `.prose.md` | the compile's factory, written anew each time; not committed |
 
-A page starts with front matter: `title`, `kind` (overview, repo, part, concept, decision, guide), `sources` (`{repo, path, blob}` or `{repo, commit}`; `blob` is the file's git object id at the scanned commit, which is how staleness is told) and `updated`. Claims cite `[repo:path:line]`, `[repo:path:line-line]` or `[repo@commit]`.
+A page starts with front matter: `title`, `kind` (overview, repo, part, concept, decision, guide, flow), `sources` (`{repo, path, blob}` or `{repo, commit}`; `blob` is the file's git object id at the scanned commit, which is how staleness is told) and `updated`. Claims cite `[repo:path:line]`, `[repo:path:line-line]` or `[repo@commit]`.
 
 A proposal's front matter is `page`, `title`, `sources`, `run`, `stage` and `created`; its body is the text. **flow**'s proxy writes it to `proposals/` in the stage's directory, and the kernel has **context** move it here and commit it.
 

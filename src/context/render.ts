@@ -34,8 +34,11 @@ export function renderRepo(r: RepoMap): string[] {
   ];
 }
 
-/** Pure: MAP.md: the repos, then how they relate. */
-export function renderMap(m: ProjectMap): string {
+/** What MAP.md says of the data flow (docs/specs/context-flows.md): the system diagram, the repos that have one, the flow pages. */
+export type FlowSection = { system: string; repos: string[]; pages: { path: string; title: string }[] };
+
+/** Pure: MAP.md: the repos, then how they relate, then (when there is one) the data flow. */
+export function renderMap(m: ProjectMap, flow?: FlowSection): string {
   const rel = [
     ...m.sameOrigin.map(
       (s) => `- **same origin**: \`${s.a}\` and \`${s.b}\` are clones of ${s.remote}; \`${s.a}\` is ${s.aAhead} commit(s) ahead, \`${s.b}\` ${s.bAhead}; ${s.differ} file(s) differ between their HEADs${s.drifted.length ? ` (${s.drifted.map((f) => `\`${f}\``).join(", ")}${s.differ > s.drifted.length ? `, and ${s.differ - s.drifted.length} more` : ""})` : ""}`,
@@ -57,6 +60,20 @@ export function renderMap(m: ProjectMap): string {
     "",
     ...(m.stacks?.length ? ["## Stacks", "", ...m.stacks.map((s) => `- \`${m.name}/${s}\`: parts of the system that run locally (jig stack up ${m.name}/${s})`), ""] : []),
     ...m.repos.flatMap(renderRepo),
+    ...(flow
+      ? [
+          "## Data flow",
+          "",
+          "How data enters, crosses and leaves the services (dashed: only a setting or a declaration says so). The facts are in `flows.json`; `context__flows` answers questions about them.",
+          "",
+          "```mermaid",
+          flow.system.trimEnd(),
+          "```",
+          "",
+          ...(flow.repos.length ? [`Diagrams per repo: ${flow.repos.map((r) => `[${r}](flows/${r}.mmd)`).join(", ")}.`, ""] : []),
+          ...(flow.pages.length ? ["Flow pages:", ...flow.pages.map((p) => `- [${p.title}](wiki/${p.path})`), ""] : []),
+        ]
+      : []),
   ].join("\n");
 }
 

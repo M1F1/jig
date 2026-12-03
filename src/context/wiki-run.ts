@@ -9,7 +9,9 @@ import { gitOut } from "./scan-run.ts";
 import { INDEX, type Lint, type Moved, type Page, type Proposal, addProposal, lintWiki, parsePage, parseProposal, stalePages, stampPage, withIndexEntry } from "./wiki.ts";
 import { MAX_PAGES, type PlannedPage, type Target, type TreeFile, planPages, targets, wikiFactory, wikiProse, wikiTask } from "./wiki-plan.ts";
 import { type Tree, lineCount, readPages, repoFacts, treesOf, wikiDir, wikiPages } from "./wiki-read.ts";
-import { readProject, show, wsGit } from "./workspace-run.ts";
+import { readProject, show, writeMapMd, wsGit } from "./workspace-run.ts";
+import { planFlowPages } from "./flows-plan.ts";
+import { readFlows } from "./flows-run.ts";
 
 const proposalsDir = (dir: string) => join(wikiDir(dir), "proposals");
 const IGNORED = [".sources/", "wiki/.factory.yaml", "wiki/.prose.md"];
@@ -25,7 +27,8 @@ export function wikiPlan(dir: string, max = MAX_PAGES): { plan: PlannedPage[]; t
   const project = readProject(dir);
   const { stored } = show(dir);
   const trees = new Map([...treesOf(project)].map(([id, t]) => [id, t.tree.map((f) => ({ path: f.path, bytes: f.bytes }))]));
-  return { plan: planPages(stored.map, stored.insights, trees, max), trees };
+  const flows = readFlows(dir);
+  return { plan: planPages(stored.map, stored.insights, trees, max, flows ? planFlowPages(flows, trees) : []), trees };
 }
 
 /** Edge: the lint of the wiki in `wikiAt` (the workspace, or a worktree of it) against the repos of the workspace `dir`. */
@@ -169,6 +172,11 @@ export function mergeCompile(dir: string, run: string, branch: string, worktree:
   if (m.status !== 0) {
     wsGit(dir, ["merge", "--abort"]);
     throw new Error(`could not merge ${branch} into the workspace: ${(m.stderr || m.stdout).trim()}`);
+  }
+  // MAP.md links the flow pages
+  if ([...added, ...changed].some((f) => f.startsWith("flows/"))) {
+    writeMapMd(dir);
+    commit(dir, ["MAP.md"], "map: flow pages");
   }
   return { added, changed };
 }

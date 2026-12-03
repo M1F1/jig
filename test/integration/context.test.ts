@@ -162,7 +162,7 @@ describe("jig context mcp", () => {
     try {
       await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
       const tools = (await mcp.request("tools/list", {})).tools as { name: string }[];
-      expect(tools.map((t) => t.name)).toEqual(["context_overview", "context_repo", "context_insights", "context_search", "context_wiki"]);
+      expect(tools.map((t) => t.name)).toEqual(["context_overview", "context_repo", "context_insights", "context_search", "context_wiki", "context_flows"]);
       const call = async (name: string, args: object) => (await mcp.request("tools/call", { name, arguments: args })) as { content: { text: string }[]; isError: boolean };
       expect((await call("context_overview", {})).content[0].text).toContain("# Project acme");
       expect((await call("context_repo", { repo: "cli" })).content[0].text).toContain("make lint");
@@ -229,7 +229,7 @@ describe("a run with context", () => {
     expect(prompt.text).toContain("# Project acme");
     expect(prompt.text).toContain("context__overview");
     expect(prompt.text.indexOf("## Task")).toBeLessThan(prompt.text.indexOf("## Project context"));
-    expect(x.of("stage.start")[0].tools).toEqual(["context__overview", "context__repo", "context__insights", "context__search", "context__wiki", "context__wiki_propose"]);
+    expect(x.of("stage.start")[0].tools).toEqual(["context__overview", "context__repo", "context__insights", "context__search", "context__wiki", "context__flows", "context__wiki_propose"]);
     const notes = readFileSync(join(x.res.stages[0].worktree, "NOTES.md"), "utf8");
     expect(notes).toContain("TOOL context__overview: # Project acme");
     expect(notes).toContain("TOOL context__search: doc cli:AGENTS.md");

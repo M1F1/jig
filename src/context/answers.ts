@@ -1,5 +1,7 @@
 // What the context tools answer (docs/specs/context.md, section 4), and the prompt section. Pure:
 // the kernel reads the workspace's files and passes them in.
+import type { Flows } from "./flows.ts";
+import { factsLines, pathsBetween, renderRepo as renderRepoFlow, renderSystem, systemLines } from "./flows-render.ts";
 import { INSIGHT_KINDS, type RepoInsights, itemsOf } from "./insights.ts";
 import { type ProjectMap, renderRepo } from "./render.ts";
 import { INDEX, type Moved, movedText, sectionsOf, splitFront } from "./wiki.ts";
@@ -12,7 +14,7 @@ export const MAX_LIMIT = 100;
 export const OVERVIEW_PROMPT_LINES = 10;
 
 /** What the tools read: the workspace's files, the repos' agent docs and the wiki's pages with what moved under each. */
-export type ContextData = { mapMd: string; map: ProjectMap; insights: RepoInsights[]; docs: { repo: string; file: string; text: string }[]; wiki?: { path: string; text: string; moved: Moved[] }[] };
+export type ContextData = { mapMd: string; map: ProjectMap; insights: RepoInsights[]; docs: { repo: string; file: string; text: string }[]; wiki?: { path: string; text: string; moved: Moved[] }[]; flows?: Flows };
 
 const str = { type: "string" };
 const lim = { type: "integer", minimum: 1, maximum: MAX_LIMIT };
@@ -28,6 +30,11 @@ const DEFS = [
   },
   { name: "search", description: "Whole-word search over the map, the insights, the repos' agent docs and the project's wiki.", inputSchema: { type: "object", properties: { query: str, limit: lim }, required: ["query"] } },
   { name: "wiki", description: "A page of the project's wiki by its path (such as overview.md), with whether it is still fresh; without a page, the index.", inputSchema: { type: "object", properties: { page: str } } },
+  {
+    name: "flows",
+    description: "How data flows through the project: entry points (routes, commands, consumers, jobs), sinks (databases, outgoing calls, queues, files), settings and contracts, each with its source. level system or repo gives a Mermaid diagram; from and to (an entry point or sink, by name or file) give the possible paths between them (over imports, not proven calls).",
+    inputSchema: { type: "object", properties: { repo: str, level: { type: "string", enum: ["system", "repo"] }, from: str, to: str } },
+  },
 ] as const;
 
 /** A flow's agent may also file what it learned: a person decides (`jig context wiki accept`). */
@@ -116,9 +123,38 @@ export function answerContext(d: ContextData, tool: string, args: unknown): Answ
       const freshness = page.path === INDEX ? "" : page.moved.length ? `[stale: its sources moved: ${movedText(page.moved)}]\n\n` : "[fresh]\n\n";
       return { ok: true, text: `${freshness}${page.text}` };
     }
+    case "flows":
+      return answerFlows(d.flows, a);
     default:
       return bad(`unknown context tool ${tool}`);
   }
+}
+
+export const FLOWS_LIMIT = 8 * 1024; // bytes
+
+/** Pure: the answer of `context_flows` (also what `jig context flows` prints): the facts, a level's diagram, or the paths between two points. */
+export function answerFlows(flows: Flows | undefined, a: Record<string, unknown>): Answer {
+  const bad = (why: string) => ({ ok: false, text: `${why}. Call the tool again.` });
+  if (!flows) return { ok: true, text: "the project has no flow facts yet (jig context refresh)" };
+  const ids = flows.repos.map((r) => r.id);
+  if (a.repo !== undefined && !ids.includes(a.repo as string)) return bad(`repo must be one of: ${ids.join(", ")}`);
+  if (a.level !== undefined && a.level !== "system" && a.level !== "repo") return bad("level must be system or repo");
+  for (const k of ["from", "to"] as const) if (a[k] !== undefined && (typeof a[k] !== "string" || !(a[k] as string).trim())) return bad(`${k} must be the name or file of an entry point or sink`);
+  const repo = a.repo as string | undefined;
+  const from = a.from as string | undefined;
+  const to = a.to as string | undefined;
+  if (from !== undefined || to !== undefined) {
+    const lines = pathsBetween(flows, { repo, from, to });
+    return { ok: true, text: lines.length ? cut(lines.join("\n"), FLOWS_LIMIT) : "no path found between them (the extraction follows imports within 4 hops; try without from or to for the facts)" };
+  }
+  if (a.level === "system") return { ok: true, text: cut(renderSystem(flows), FLOWS_LIMIT) };
+  if (a.level === "repo") {
+    const r = flows.repos.find((x) => x.id === repo) ?? (flows.repos.length === 1 ? flows.repos[0] : undefined);
+    return r ? { ok: true, text: cut(renderRepoFlow(r), FLOWS_LIMIT) } : bad(`level repo needs repo: one of ${ids.join(", ")}`);
+  }
+  const mine = flows.repos.filter((r) => repo === undefined || r.id === repo);
+  const text = [...(repo === undefined ? ["# System", "", ...(systemLines(flows).length ? systemLines(flows) : ["no edge between services was found"]), ""] : []), ...mine.flatMap((r) => [...factsLines(r), ""])].join("\n");
+  return { ok: true, text: cut(text.trimEnd(), FLOWS_LIMIT) };
 }
 
 /** Pure: the section a stage's first prompt gets: the first 40 lines of MAP.md and a line naming the tools. */
