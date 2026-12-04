@@ -16,7 +16,7 @@ export function renderSystem(flows: Pick<Flows, "system">): string {
   const id = new Map(nodes.map((n, i) => [n.id, `n${i}`]));
   return [
     "flowchart LR",
-    ...nodes.map((n) => `  ${id.get(n.id)}${shape(n.kind, n.label)}`),
+    ...nodes.map((n) => `  ${id.get(n.id)}${shape(n.kind, n.note ? `${n.label}: ${n.note}` : n.label)}`),
     ...edges.map((e) => {
       const text = `${e.label}${e.contract ? ` (${e.contract})` : ""}`;
       return `  ${id.get(e.from)} ${e.dashed ? "-.->" : "-->"}|${label(text)}| ${id.get(e.to)}`;
@@ -72,6 +72,11 @@ export function renderRepo(r: RepoFlows): string {
       const a = keyOf(p.entry);
       const b = keyOf(p.sink);
       return a && b && ix.has(a) && ix.has(b) ? [`  ${ix.get(a)} -.->|"reach: imports"| ${ix.get(b)}`] : [];
+    }),
+    // a call without a host goes to the repo's own service: a loop, drawn here only
+    ...r.sinks.filter((s) => s.self).flatMap((s) => {
+      const n = ix.get(`s:${entryKey(s)}`);
+      return n ? [`  ${n} -.->|"own service"| ${n}`] : [];
     }),
     ...(cut > 0 ? [`  %% ${cut} more node(s) not drawn: the facts are in flows.json`] : []),
     "",

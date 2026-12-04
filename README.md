@@ -236,7 +236,12 @@ jig context flows acme --level repo --repo server # one repo's (also flows/serve
 jig context flows acme --json                     # everything (flows.json)
 ```
 
-A dashed edge rests on a setting or a declaration alone: no route matched it.
+A dashed edge is less sure: it rests on a setting, a declaration, a guess at the datastore or a path no call is seen to use.
+
+- **Databases** go by the driver a file imports: SQLite and other embedded stores are the repo's own node; SQL of an unknown driver, in a repo with no DSN, goes to `sql: unknown`.
+- **Calls without a host** (`fetch("/api/x")`) are calls to the repo's own service, drawn only on its diagram.
+- **Route literals:** a path constant in one repo that matches a route of another is an edge, even when the request goes through a transport no pattern knows.
+- **Clones** of one remote are one service.
 
 **Named flows in the wiki.** The wiki plans pages `flows/<slug>.md`: one per system edge and per kind of entry point, at most 8. Each holds a Mermaid diagram in which every message or edge is followed by `%% [repo:path:line]`; the lint refuses a diagram that does not parse, a step that cites nothing or something that is not there, and warns when the cited line no longer holds the call.
 

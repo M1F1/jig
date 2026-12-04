@@ -22,8 +22,10 @@ export function planFlowPages(flows: Flows, trees: Map<string, TreeFile[]>): Pla
       return m && has.get(m[1])?.has(m[2]) ? [`${m[1]}:${m[2]}`] : [];
     }));
   const name = new Map(flows.system.nodes.map((n) => [n.id, n.label]));
-  const edges = flows.system.edges.filter((e) => e.kind !== "depends" && e.kind !== "setting").map((e): PlannedPage => ({
-    page: `flows/${slug(`${name.get(e.from)}-to-${name.get(e.to)}${e.kind === "http" ? "" : `-${e.kind}`}`)}.md`,
+  // a page keeps its name when a clone of a repo joins the project
+  const short = (label: string | undefined) => label?.replace(/ \(\+ clones?: [^)]*\)$/, "");
+  const edges = flows.system.edges.filter((e) => e.kind !== "depends" && e.kind !== "setting" && !/^store:(embedded|unknown):/.test(e.to)).map((e): PlannedPage => ({
+    page: `flows/${slug(`${short(name.get(e.from))}-to-${short(name.get(e.to))}${e.kind === "http" ? "" : `-${e.kind}`}`)}.md`,
     kind: "flow",
     title: `${name.get(e.from)} to ${name.get(e.to)}: ${e.label}`,
     sources: cited(e.sources),
