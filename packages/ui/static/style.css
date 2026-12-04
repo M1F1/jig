@@ -161,3 +161,27 @@ dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; text-align: right; font-
   .bar { padding: 0 12px; } td.task { max-width: 200px; } .hide-s { display: none; }
 }
 marker path { fill: var(--faint); }
+
+/* project pages and flow diagrams: the same colour tokens, so dark mode follows */
+.bar nav a[aria-current="true"] { color: var(--text); }
+.tabs { display: flex; gap: 14px; } .tabs a { color: var(--muted); text-transform: capitalize; } .tabs a[aria-current="true"] { color: var(--accent); font-weight: 600; }
+.split { display: flex; gap: 14px; align-items: flex-start; } .split > .grow { min-width: 0; } .side { width: 300px; word-break: break-word; } .path { margin-top: 6px; }
+@media (max-width: 900px) { .split { flex-direction: column; } .split > .grow, .side { width: 100%; } }
+.flowbox { position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--sunk); }
+.zoom { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; } .zoom button { padding: 0 8px; }
+svg.flow { display: block; width: 100%; height: 460px; cursor: grab; touch-action: none; user-select: none; }
+.fnode, .fedge { cursor: pointer; }
+.fnode .box { fill: var(--panel); stroke: var(--line-strong); stroke-width: 1.2; }
+.fnode.external .box { stroke-dasharray: 5 3; }
+.fnode text { font-size: 12px; } .fnode .sub { fill: var(--muted); font-size: 10px; }
+.fnode.hot .box { stroke: var(--warn); stroke-width: 2.5; fill: var(--warn-soft); }
+.fedge .line { fill: none; stroke: var(--faint); stroke-width: 1.3; }
+.fedge .hit { fill: none; stroke: transparent; stroke-width: 10; }
+.fedge.dashed .line { stroke-dasharray: 5 4; } .fedge.low .line { stroke-dasharray: 2 4; opacity: 0.7; }
+.fedge text { font-size: 10px; fill: var(--muted); }
+.fedge.hot .line { stroke: var(--warn); stroke-width: 2.5; }
+.md { max-width: 90ch; overflow-x: auto; } .md pre { background: var(--sunk); padding: 8px 10px; border-radius: 6px; overflow-x: auto; }
+.md h1, .md h2, .md h3 { margin: 14px 0 6px; text-transform: none; letter-spacing: 0; color: var(--text); } .md h2 { font-size: 1.1rem; }
+.md cite { font-style: normal; color: var(--muted); border-bottom: 1px dotted var(--line-strong); cursor: help; }
+.stale { color: var(--warn); } .prewrap { white-space: pre-wrap; }
+.contextbox { display: grid; gap: 8px; }

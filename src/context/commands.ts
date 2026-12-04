@@ -1,11 +1,9 @@
 // Commands a repo offers, read from its build files (docs/specs/context.md, section 2). Pure: text in, commands out.
 import { parse as yaml } from "yaml";
+import type { Ci, Command, Kind } from "@jig/contracts/project-files.ts";
 
-export const KINDS = ["build", "test", "lint", "typecheck", "format", "arch", "other"] as const;
-export type Kind = (typeof KINDS)[number];
-
-/** `run` is what to type; `name` what the project calls it; `found` where (file, and line where cheap). */
-export type Command = { name: string; run: string; kind: Kind; found: string };
+export type { Ci, Command, Kind };
+export const KINDS = ["build", "test", "lint", "typecheck", "format", "arch", "other"] as const satisfies readonly Kind[];
 
 // first match wins: the order puts the narrow kinds before the wide ones (`ruff format` is not lint)
 const RULES: [Kind, RegExp][] = [
@@ -193,8 +191,6 @@ export function parsePyproject(t: Record<string, unknown>, files: string[] = [],
 }
 
 // ---------- CI ----------
-
-export type Ci = { file: string; triggers: string[]; jobs: string[] };
 
 const LINE_SKIP = /^(echo|cd|mkdir|export|set|exit|true|source|#)\b/;
 

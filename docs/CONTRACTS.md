@@ -19,6 +19,12 @@ jig's modules (`flow`, `context`, `trace`, `lab`, `cli`, and the UI) are joined 
 | `bench-state.ts` | the benchmarks on this machine, and which runs are theirs |
 | `rpc.ts` | JSON-RPC over lines (ACP, MCP) |
 | `util.ts` | `$JIG_HOME` and small helpers |
+| `project-files.ts` | the types of `map.json`, `insights.json`, `flows.json`, wiki front matter and `stack.yaml` as served |
+| `wiki-fresh.ts` | the wiki's page paths, front matter and freshness |
+| `flows-layout.ts`, `flows-read.ts` | laying out a flow diagram; the graphs to draw, an element's details, the flows a change touched |
+| `markdown.ts` | a safe subset of markdown as a tree of elements, never HTML |
+| `context-calls.ts` | a run's `context__*` calls and changed files, from its live log |
+| `project-api.ts` | what jig-ui's project routes answer |
 
 All paths are under `$JIG_HOME` (default `~/.jig`). A run's directory is `runs/<run>/`.
 
@@ -115,6 +121,8 @@ Read by **lab**. **trace** and **lab**'s zone report read through `bench-state.t
 
 Written by **context** (`jig context onboard`, `jig context refresh`); a git repository in which every scan is a commit. Read by **flow** (a stage with `context: <name>`: its tools, the map in its first prompt, the project's MCP servers; the commit is recorded in `run.start` as `context_commit`) and by any MCP client (`jig context mcp`).
 
+Read by **ui** too, only reading: the current workspace from disk, an older commit with `git show`. It reads `project.yaml`, `map.json`, `insights.json`, `flows.json`, `wiki/` (pages and proposals), `stacks/*/stack.yaml`, the up state `stacks/<compose project>/state.json` in `$JIG_HOME` (`id`, `project`, `stack`, `by`, `ports`, `def.services`), and the repos themselves (the tree and the cited lines at the scanned commits). It relies on the commit subjects `scan: …`, `proposals: <id>, …`, `proposal accepted: <id> …` and `proposal rejected: <id>`. A run belongs to a project by the `context` in its `factory.json` and the `context_commit` in its `run.start`.
+
 | file | what |
 |---|---|
 | `project.yaml` | `name`, `repos: [{id, path, commit}]` (the commit scanned) and `mcp: {<server>: {command, args, env}}`. `env` lists variable names, never values. A person may edit it |
@@ -166,4 +174,4 @@ An up in progress is **flow**'s own: `stacks/<compose project>/` holds `state.js
 
 ## Files one module keeps for itself
 
-`runs/<run>/diff.patch` (the run's final diff) is written and read by **context**: the kernel asks it to save the diff when a run ends.
+`runs/<run>/diff.patch` (the run's final diff) is written by **context**: the kernel asks it to save the diff when a run ends. Read by **context** and by **ui**, which takes only the file names from its `diff --git` lines.

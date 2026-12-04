@@ -1,6 +1,7 @@
 // The project wiki's pages (docs/specs/context-wiki.md): front matter, citations and links, the lint,
 // staleness from blobs, and the proposals agents file. Pure: the kernel (wiki-run.ts) reads the files and git.
 import { posix } from "node:path";
+import { INDEX, type Moved, movedSources, movedText, validPagePath } from "@jig/contracts/wiki-fresh.ts";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
 import { mermaidBlocks, parseMermaid } from "./mermaid.ts";
@@ -8,7 +9,7 @@ import { mermaidBlocks, parseMermaid } from "./mermaid.ts";
 export const KINDS_OF_PAGE = ["overview", "repo", "part", "concept", "decision", "guide", "flow"] as const;
 export type PageKind = (typeof KINDS_OF_PAGE)[number];
 export const PAGE_LIMIT = 30 * 1024; // bytes
-export const INDEX = "index.md";
+export { INDEX, type Moved, movedSources, movedText, validPagePath };
 export const PROPOSAL_LIMIT = 10 * 1024; // bytes of a proposal's text
 
 const Source = z.union([
@@ -129,20 +130,6 @@ export type RepoFacts = {
 };
 export type Repos = Map<string, RepoFacts>;
 
-export type Moved = { repo: string; path: string; why: "changed" | "gone" | "no blob" };
-
-/** Pure: which sources of a page moved: a blob that differs from the file's at the scanned commit, or a file that is gone. */
-export function movedSources(sources: Source[], repos: Repos): Moved[] {
-  return sources.flatMap((s): Moved[] => {
-    if (!("path" in s)) return [];
-    const now = repos.get(s.repo)?.files.get(s.path);
-    const why = now === undefined ? "gone" : s.blob === undefined ? "no blob" : now.startsWith(s.blob) ? undefined : "changed";
-    return why ? [{ repo: s.repo, path: s.path, why }] : [];
-  });
-}
-
-export const movedText = (m: Moved[]) => m.map((x) => `${x.repo}:${x.path} (${x.why})`).join(", ");
-
 /** Pure: the stale pages, with what moved. */
 export const stalePages = (pages: Page[], repos: Repos) =>
   pages.flatMap((p) => {
@@ -242,9 +229,6 @@ export function lintWiki(pages: Page[], repos: Repos, planned: string[] = [], sc
 export const findingText = (f: Finding) => `${f.page}: ${f.message}`;
 
 // ---------- proposals (section 5) ----------
-
-const PAGE_PATH = /^(overview\.md|(repos|concepts|decisions|guides|flows)\/[A-Za-z0-9][A-Za-z0-9._-]*\.md|parts\/[a-z][a-z0-9_-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\.md)$/;
-export const validPagePath = (path: string) => PAGE_PATH.test(path);
 
 /** Pure: the kind of a page by where it lies. */
 export function kindOfPath(path: string): PageKind {

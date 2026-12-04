@@ -2,24 +2,10 @@
 // points, sinks, settings that name another service, contracts and imports. Pattern based, over file text;
 // what it is unsure of is marked `confidence: low`. Pure.
 import { parse, parseAllDocuments } from "yaml";
-import { type Driver, driverOfLine, driversOf, storeFileOf } from "./flows-drivers.ts";
+import { driverOfLine, driversOf, storeFileOf } from "./flows-drivers.ts";
+import type { Confidence, Contract, Driver, Entry, ServiceDecl, Setting, Sink } from "@jig/contracts/project-files.ts";
 
-export type Confidence = "low";
-export type Entry = {
-  kind: "entry"; entry: "http" | "cli" | "consumer" | "schedule"; name: string; framework: string;
-  file: string; line: number; source: string; method?: string; path?: string; topic?: string; confidence?: Confidence;
-};
-export type Sink = {
-  kind: "sink"; sink: "db" | "http" | "produce" | "file" | "process"; name: string; lib?: string;
-  file: string; line: number; source: string; method?: string; path?: string; url?: string; setting?: string; topic?: string; verb?: string; confidence?: Confidence;
-  driver?: Driver /* a db sink's; absent when unknown */; self?: true /* a call without a host: to the repo's own service */;
-};
-export type Setting = { name: string; kind: "url" | "dsn"; value?: string; file: string; line: number; source: string };
-export type Contract = { file: string; kind: "jsonschema" | "openapi" | "protobuf" | "avro" | "graphql"; source: string; routes?: { method: string; path: string }[]; readers: string[] };
-export type ServiceDecl = {
-  origin: string; name: string; image?: string; kind?: "http" | "postgres" | "tcp"; build?: boolean; repo?: string;
-  env: Record<string, string>; dependsOn: string[]; mounts: string[]; source: string;
-};
+export type { Confidence, Contract, Entry, ServiceDecl, Setting, Sink };
 export type FileFacts = { entries: Entry[]; sinks: Sink[]; settings: Setting[] };
 
 export const isPython = (p: string) => p.endsWith(".py");

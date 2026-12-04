@@ -1,27 +1,13 @@
 // The insights of one repo (docs/specs/context.md, section 3): from the code and the history, each with its source. Pure.
-import { type CoChange, type Fixes, type Hotspot, type People, type StaleDoc, cochange, fixes, hotspots, lastChange, people, staleDocs } from "./analysis.ts";
+import { cochange, fixes, hotspots, lastChange, people, staleDocs } from "./analysis.ts";
+import type { CoChange, Hotspot, MarkerInsight, RepoInsights, ReviewComment } from "@jig/contracts/project-files.ts";
 import { type Facts, bookkeepingOf } from "./map.ts";
 import { markersOf } from "./markers.ts";
 
 export const MARKER_LIMIT = 500;
 const MAX_FILE_BYTES = 512 * 1024;
 
-export type MarkerInsight = { tag: string; path: string; line: number; text: string; source: string };
-export type ReviewComment = { pr: number; path?: string; line?: number; text: string; source: string };
-
-export type RepoInsights = {
-  id: string;
-  commit: string;
-  markers: MarkerInsight[];
-  hotspots: Hotspot[]; // code
-  docHotspots: Hotspot[];
-  cochange: CoChange[]; // at least one file is code
-  docCochange: CoChange[]; // two docs
-  fixes: Fixes;
-  people: People[];
-  stale: StaleDoc[];
-  reviews?: ReviewComment[]; // only with --gh
-};
+export type { MarkerInsight, RepoInsights, ReviewComment };
 
 /** Pure: the marker comments of the tracked files, the most recently changed files first (by the file's last commit), at most 500. */
 export function markerInsights(id: string, facts: Facts): MarkerInsight[] {

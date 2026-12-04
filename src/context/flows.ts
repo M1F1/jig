@@ -1,13 +1,14 @@
 // How data flows through a project (docs/specs/context-flows.md, section 1): per repo, its entry points, sinks,
 // settings, contracts and module graph with the paths from entry to sink; across repos, the system graph from the
 // stacks, the settings and the contracts. Every node and edge names its sources. Pure: the kernel passes in the files.
+import type { FlowPath, Flows, Modules, NodeKind, RepoFlows, SysEdge, SysEdgeKind, SysNode, System } from "@jig/contracts/project-files.ts";
 import { partOf } from "./wiki-plan.ts";
 import {
   type Contract, type Entry, type ServiceDecl, type Setting, type Sink,
   contractOf, extractFile, importsOf, isCodePath, isTestPath, manifestEntries, maybeContract, moduleIndex, resolveImport, schedulesOf, servicesOf, settingsOfEnvFile, settingsOfYaml,
 } from "./flows-extract.ts";
 import { type Driver, driversOf, storeFileOf } from "./flows-drivers.ts";
-import { type RouteLiteral, routeLiterals } from "./flows-literals.ts";
+import { routeLiterals } from "./flows-literals.ts";
 
 export type { Contract, Entry, ServiceDecl, Setting, Sink } from "./flows-extract.ts";
 export type { Driver } from "./flows-drivers.ts";
@@ -17,16 +18,7 @@ export const MAX_HOPS = 4;
 export const PATHS_PER_ENTRY = 10;
 export const MAX_PATHS = 500;
 
-export type FlowPath = { entry: string /* source of the entry */; sink: string /* source of the sink */; hops: number; via: string[] /* files, entry first */; reach: "imports" };
-export type Modules = { parts: { id: string; files: number }[]; edges: { from: string; to: string; count: number }[]; groups: { name: string; parts: string[] }[] };
-export type RepoFlows = { id: string; entries: Entry[]; sinks: Sink[]; settings: Setting[]; contracts: Contract[]; services: ServiceDecl[]; modules: Modules; paths: FlowPath[]; literals?: RouteLiteral[] };
-
-export type NodeKind = "service" | "cli" | "store" | "broker" | "external";
-export type SysNode = { id: string; label: string; kind: NodeKind; sources: string[]; note?: string };
-export type SysEdgeKind = "http" | "sql" | "queue" | "setting" | "depends";
-export type SysEdge = { from: string; to: string; kind: SysEdgeKind; label: string; dashed?: boolean; confidence?: "low"; contract?: string; sources: string[] };
-export type System = { nodes: SysNode[]; edges: SysEdge[] };
-export type Flows = { v: 1; repos: RepoFlows[]; system: System };
+export type { FlowPath, Flows, Modules, NodeKind, RepoFlows, SysEdge, SysEdgeKind, SysNode, System };
 
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
 const byFileLine = (a: { file: string; line: number }, b: { file: string; line: number }) => a.file.localeCompare(b.file) || a.line - b.line;

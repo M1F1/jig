@@ -1,6 +1,30 @@
 # Spec: the project's context in the UI (`ui-context`)
 
-Status: draft. It builds on `docs/specs/context.md`, `context-wiki.md`, `stacks.md`, `context-flows.md` and `context-flows-tuning.md`.
+Status: implemented. It builds on `docs/specs/context.md`, `context-wiki.md`, `stacks.md`, `context-flows.md` and `context-flows-tuning.md`.
+
+## Where the build differs from the text, or settles what it leaves open
+
+**Which runs and which repo**
+- `run.start` names no project, only `context_commit`. A run belongs to the project its `factory.json` names (`context` of the first stage that has one, else the factory's). A run that used two projects is listed under one.
+- Touched flows are matched against the one repo of the project whose path is the run's project (or its `origin`). A run elsewhere says that nothing can be matched. Sources under a clone's id are not matched.
+- Changed files come from `diff.patch`, else `run.end`'s changes (the same start-to-end diff; the branch itself is not read), else the edits so far.
+- `GET /api/runs/<run>/context` answers `null`, not 404, for a run without context or whose workspace commit is gone.
+
+**Pages**
+- The markdown renderer makes a tree of known elements, not an HTML string; the page builds them with text nodes. A relative link that is not a `.md` path inside the wiki shows as its words.
+- Hovering a `[repo:path:line]` citation shows up to 8 lines of the repo at its scanned commit; a `[repo@commit]` one shows its own text.
+- Freshness is judged against the scanned commits that the shown workspace commit names, so it needs the repos on this machine.
+- YAML is read with Bun's own parser: `packages/ui` and the contracts get no new dependency. `stack.yaml` is shown as written, without the schema's defaults or checks.
+- Ups come from the state files only; docker is not asked whether they still run.
+- The Wiki tab shows the index as its first page, with a table of all pages and their freshness below.
+
+**Diagrams**
+- A repo's diagram is built from `flows.json` as entry points, parts and sinks (up to 16 entries and 16 sinks, those with the most paths), without the paths as edges of their own, architecture groups or own-service loops. The paths are in the side panel.
+- Within a kind's layer, nodes that call each other get columns of their own. Edges are straight or one bend, and may pass behind a node.
+- A wiki flowchart ignores subgraphs and styling; one that does not parse is shown as code.
+
+**Not covered by tests**
+- Pan, zoom, clicks and the look in light and dark were not tried in a real browser: the views are tested over a stub of the DOM.
 
 ## Why
 

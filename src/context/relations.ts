@@ -1,7 +1,8 @@
 // How the repos of a project relate (docs/specs/context.md, section 2): the same origin, shared
 // directories that may have drifted, package dependencies and mentions. Pure.
+import type { Edge, NamedRemote, Remote, SameOrigin, SharedDir } from "@jig/contracts/project-files.ts";
 
-export type Remote = { host: string; path: string };
+export type { Edge, NamedRemote, Remote, SameOrigin, SharedDir };
 
 /** Pure: a remote URL → host and path, without credentials, `.git` or a trailing slash. */
 export function parseRemote(url: string): Remote | undefined {
@@ -12,8 +13,6 @@ export function parseRemote(url: string): Remote | undefined {
   if (!m) return undefined;
   return { host: m[1].toLowerCase(), path: m[2].replace(/\/+$/, "").replace(/\.git$/, "") };
 }
-
-export type NamedRemote = Remote & { name?: string };
 
 /**
  * Pure: configured remotes → the repo's remote (`origin` if it exists, else the first by name; none when that URL is
@@ -28,8 +27,6 @@ export function remotesFrom(configured: { name: string; url: string }[]): { remo
   });
   return { remote: parsed[0], remotes: parsed.flatMap((r) => r ?? []) };
 }
-
-export type SameOrigin = { a: string; b: string; remote: string; aAhead: number; bAhead: number; differ: number; drifted: string[] };
 
 const urlOf = (r: Remote) => `${r.host}/${r.path}`;
 
@@ -51,8 +48,6 @@ export function sameOrigin(repos: { id: string; remotes?: Remote[]; hashes: Read
     }),
   );
 }
-
-export type SharedDir = { a: string; b: string; dir: string; identical: number; differ: number; onlyA: number; onlyB: number; drifted: string[] };
 
 // directories every project has: reporting one of them says nothing, its subdirectories do
 const COMMON_DIRS = new Set(["src", "lib", "test", "tests", "docs", "scripts", "app", "pkg", "internal", "cmd", ".github"]);
@@ -83,8 +78,6 @@ export function sharedDirs(repos: { id: string; files: ReadonlyMap<string, strin
     }),
   );
 }
-
-export type Edge = { from: string; to: string; via: string };
 
 const normal = (s: string) => s.toLowerCase().replace(/[-_.]+/g, "-");
 

@@ -1,6 +1,7 @@
-// jig ui: three views (runs, run, compare) in plain JavaScript. Every value that comes from a run
-// is put into the page as text (textContent / text nodes), never as HTML.
+// jig ui: the views (runs, run, compare; projects and a project in project.js) in plain JavaScript. Every
+// value that comes from a run is put into the page as text (textContent / text nodes), never as HTML.
 import { createFeed } from "/feed.js";
+import { contextPanel, projectHref, projectView, projectsView } from "/project.js";
 import { ago, cell, distinct, filterRuns, k, secs, tone, toolTotals, usd, waitingFor } from "/lib.js";
 // the contracts' own pure readers, as the server serves them: the page reads a run as the terminal does
 import { age, limitText } from "/contracts/limits.ts";
@@ -40,6 +41,8 @@ const mount = (...nodes) => app.replaceChildren(...nodes);
 /** A token figure; an estimated one says so. */
 const figure = (text, estimated) => (estimated ? h("span", { title: ESTIMATE_HINT }, `≈${text}`) : text);
 const uniq = (xs) => [...new Set(xs.filter(Boolean))];
+/** What the views of another module draw with. */
+const ui = { h, s, api, mount, pill };
 
 /** The latest subscription limits, one line per harness; nothing while none was reported. */
 async function drawLimits(box) {
@@ -293,13 +296,34 @@ async function runView(id) {
   const limitsBox = h("div");
   const steerBox = h("div");
   const drawStats = () => statsBox.replaceChildren(statsPanel(detail, Date.now()));
+  // a run that read a project's context: the link to it, and what the run did with it
+  const contextBox = h("section", { class: "card contextbox" });
+  const contextLink = h("div", { class: "small" });
+  const usesContext = events.some((e) => e.e === "run.start" && e.context_commit);
+  let contextSeen = "";
+  const drawContext = async () => {
+    if (!usesContext) return;
+    try {
+      const c = await api(`/api/runs/${id}/context`);
+      if (!c) throw new Error("The project's workspace, or the commit this run read, is not on this machine.");
+      const seen = JSON.stringify(c);
+      if (seen === contextSeen) return; // redraw only on news: a diagram keeps its zoom
+      contextSeen = seen;
+      contextLink.replaceChildren(h("a", { href: projectHref(c.project, c.commit) }, `context: ${c.project} @ ${c.commit.slice(0, 7)}`));
+      contextBox.replaceChildren(...contextPanel(ui, c));
+    } catch (e) {
+      if (!contextSeen) contextBox.replaceChildren(h("h2", {}, "Context"), h("div", { class: "muted small" }, e.message));
+    }
+  };
 
   const drawDetail = () => {
+    drawContext();
     const sm = detail.summary;
     const env = detail.env;
     headBox.replaceChildren(
       h("div", { class: "chips" }, pill(sm.status), h("a", { href: "#/", class: "muted small" }, "← runs"), h("span", { class: "mono faint small" }, sm.id)),
       h("h1", {}, sm.task_id),
+      contextLink,
       h("div", { class: "task" }, sm.task.trim()),
       h("div", { class: "chips" },
         chip("factory", sm.factory), chip("topo", sm.topo), chip("fp", sm.fp), chip("variant", sm.variant),
@@ -348,6 +372,7 @@ async function runView(id) {
     headBox,
     limitsBox,
     todoBox,
+    ...(usesContext ? [contextBox] : []),
     h("section", { class: "card" }, h("h2", {}, "Graph"), graphBox),
     h("section", { class: "card" }, h("h2", {}, "Timeline"), timelineBox),
     h("div", { class: "grid2" }, h("section", { class: "card" }, h("h2", {}, "Live feed"), feed.node, steerBox), statsBox),
@@ -434,8 +459,15 @@ async function route() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const [path, query = ""] = hash.split("?");
   const m = /^\/runs\/([^/]+)$/.exec(path);
-  const view = m ? () => runView(decodeURIComponent(m[1])) : path === "/compare" ? () => compareView((new URLSearchParams(query).get("runs") ?? "").split(",").filter(Boolean)) : runsView;
-  document.querySelectorAll("[data-nav]").forEach((a) => a.setAttribute("aria-current", String(path === "/")));
+  const p = /^\/projects\/([^/@]+)(?:@([0-9a-f]{7,40}))?$/.exec(path);
+  const params = new URLSearchParams(query);
+  const view = m ? () => runView(decodeURIComponent(m[1]))
+    : p ? () => projectView(ui, p[1], p[2], Object.fromEntries(params))
+      : path === "/projects" ? () => projectsView(ui)
+        : path === "/compare" ? () => compareView((params.get("runs") ?? "").split(",").filter(Boolean))
+          : runsView;
+  const section = path.startsWith("/projects") ? "projects" : "runs";
+  document.querySelectorAll("[data-nav]").forEach((a) => a.setAttribute("aria-current", String(a.getAttribute("data-nav") === section)));
   const stop = await view();
   cleanup = stop;
   window.scrollTo(0, 0);

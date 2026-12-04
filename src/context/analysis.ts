@@ -1,5 +1,6 @@
 // Insights from git facts (docs/specs/context.md, section 3): hotspots, co-change, fixes and reverts,
 // people counts and stale docs. Pure: a list of commits in, numbers and paths out.
+import type { CoChange, Fixes, Hotspot, People, StaleDoc } from "@jig/contracts/project-files.ts";
 
 /** One commit as the scan reads it: `author` is an opaque id (never shown), `ts` in seconds. */
 export type Commit = { hash: string; ts: number; author: string; subject: string; files: string[]; versionOnly?: string[] /* files whose changed lines are all version strings */ };
@@ -15,11 +16,7 @@ export const STALE_DAYS = 90;
 
 export const topDir = (path: string) => (path.includes("/") ? path.slice(0, path.indexOf("/")) : ".");
 
-export type Hotspot = { path: string; recent: number; total: number };
-export type CoChange = { a: string; b: string; together: number; aAlone: number; bAlone: number };
-export type Fixes = { reverts: { hash: string; subject: string }[]; fixes: { dir: string; fixes: number; commits: number }[]; fixCommits: number };
-export type People = { dir: string; people: number; topShare: number };
-export type StaleDoc = { path: string; last: number; codeChanged: number };
+export type { CoChange, Fixes, Hotspot, People, StaleDoc };
 
 const count = <K>(items: K[]) => items.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map<K, number>());
 
