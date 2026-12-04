@@ -14,6 +14,8 @@ const MAX_USES = 10;
 export function routePath(content: string): string | undefined {
   const path = content.replace(/^(?:\$?\{[^{}]*\})+/, "").replace(/\$?\{[^{}]*\}/g, "{}").split(/[?#]/)[0];
   if (!/^(?:\/[A-Za-z0-9_{}:.-]+){2,}\/?$/.test(path) || FS_ROOT.test(path) || FS_EXT.test(path.replace(/\/$/, ""))) return undefined;
+  // a path of parameters only (`f"{kind}/{name}/{version}"`) says nothing of where it goes
+  if (!path.split("/").some((s) => s && !/^(\{\}|:\w+)$/.test(s))) return undefined;
   return path;
 }
 
@@ -60,11 +62,13 @@ export function routeLiterals(repo: string, files: LiteralFile[], skip: { routes
     lines.get(file)!.flatMap((l, i): RouteLiteral[] => {
       if (isComment(l) || isImport(l) || skip.routes.has(src(file, i)) || isSelf(file, i)) return [];
       const name = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+)?([A-Za-z_]\w*)\s*(?::\s*[\w.[\], |]+)?=(?!=)/.exec(l)?.[1];
+      // a module's own name may be imported elsewhere; a local one (indented) is followed in its file only
+      const local = /^\s/.test(l);
       return [...l.matchAll(/(["'`])((?:\\.|(?!\1).)*)\1/g)].flatMap((m): RouteLiteral[] => {
         const path = routePath(m[2]);
         if (!path) return [];
         const here = callAround(codeBefore(lines.get(file)!, i, m.index));
-        const followed = name && !here.call ? [...usesOf(file, name, i), ...files.filter((o) => o.file !== file && o.imports.includes(file)).flatMap((o) => usesOf(o.file, name, undefined))] : [];
+        const followed = name && !here.call ? [...usesOf(file, name, i), ...files.filter((o) => !local && o.file !== file && o.imports.includes(file)).flatMap((o) => usesOf(o.file, name, undefined))] : [];
         // used only to call the repo's own service
         if (followed.length && followed.every((u) => u.self)) return [];
         const uses = [

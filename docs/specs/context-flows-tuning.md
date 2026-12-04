@@ -27,7 +27,7 @@ Where the build differs from the text below, or settles what it leaves open:
 
 **Upgrading**
 - Facts stored before this have no drivers, self calls or literals: a repo gets them when it is scanned again.
-- Tried only on the fixtures of the tests, not again on the three real repos.
+- Tried on the three real repos after the build: a literal of parameters only (`f"{kind}/{name}/{version}"`) matched every route, and a local variable was followed into every file that imported its module. Fixed by hand: a literal needs a segment that is not a parameter and must meet a route on one (`literalMatches`), and only module-level names are followed into other files.
 
 ## Why
 

@@ -209,6 +209,14 @@ export function routeMatches(route: string, call: string): boolean {
   return r.every((s, i) => s === "*" || tail[i] === "*" || s === tail[i]);
 }
 
+/** Pure: a route a literal reaches: it matches, and on at least one segment that neither leaves to a parameter. */
+export function literalMatches(route: string, literal: string): boolean {
+  if (!routeMatches(route, literal)) return false;
+  const r = norm(route).split("/").filter(Boolean);
+  const tail = norm(literal).split("/").filter(Boolean).slice(-r.length);
+  return r.some((s, i) => s !== "*" && s === tail[i]);
+}
+
 const methodsAgree = (a?: string, b?: string) => !a || !b || a === "ANY" || b === "ANY" || a === b;
 
 /** Pure: a service's own kind: a datastore, a broker or an application. */
@@ -319,7 +327,7 @@ export function systemGraph(every: RepoFlows[], stacks: StackInput[] = [], clone
       if (ownRoutes.some((e) => routeMatches(e.path!, lit.path) || routeMatches(lit.path, e.path!))) return [];
       const methods = uniq(lit.uses.flatMap((u) => u.method ?? []));
       return repos.filter((b) => b.id !== a.id).flatMap((b) => {
-        const routes = b.entries.filter((e) => e.entry === "http" && e.path && concrete(e.path) && routeMatches(e.path, lit.path));
+        const routes = b.entries.filter((e) => e.entry === "http" && e.path && concrete(e.path) && literalMatches(e.path, lit.path));
         const agreeing = routes.filter((e) => !methods.length || methods.some((m) => methodsAgree(e.method, m)));
         return (agreeing.length ? agreeing : routes).map((e) => ({ lit, b, e }));
       });

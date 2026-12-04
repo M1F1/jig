@@ -6,7 +6,7 @@ import { extractFile, servicesOf, targetOf } from "../../src/context/flows-extra
 import { callAround, routePath } from "../../src/context/flows-literals.ts";
 import { planFlowPages } from "../../src/context/flows-plan.ts";
 import { renderRepo, renderSystem } from "../../src/context/flows-render.ts";
-import { type RepoFlows, repoFlows, systemGraph } from "../../src/context/flows.ts";
+import { literalMatches, type RepoFlows, repoFlows, systemGraph } from "../../src/context/flows.ts";
 import { parseMermaid } from "../../src/context/mermaid.ts";
 
 const flowsOf = (id: string, files: Record<string, string>) => repoFlows(id, Object.keys(files), (p) => files[p]);
@@ -112,6 +112,17 @@ describe("route literals", () => {
   test("an f-string in a call is solid; a literal no call uses is dashed", () => {
     expect(cli({ "a.py": 'self.send(f"{self.base}/api/v1/stats")\n' })).toMatchObject([{ label: "HTTP GET /api/v1/stats", sources: ["cli:a.py:1", "server:app/main.py:5"] }]);
     expect(cli(PATHS)).toMatchObject([{ dashed: true, confidence: "low" }]);
+  });
+
+  test("a path of parameters only, or a local name, reaches nothing", () => {
+    expect(routePath("{kind}/{name}/{version}")).toBeUndefined();
+    expect(routePath("/{a}/{b}")).toBeUndefined();
+    expect(literalMatches("/dashboard", "/{}/x")).toBe(false);
+    expect(literalMatches("/v1/items/{id}", "/api/v1/items/{}")).toBe(true);
+    expect(literalMatches("/api/{id}", "/api/{}")).toBe(true);
+    // found on a real repo: a local `path` built from parameters, its name used all over the importers
+    expect(cli({ "a.py": 'def f(k, n):\n    path = f"{k}/{n}/x"\n    return path\n', "b.py": "from a import f\nself.post(path=path)\n" })).toEqual([]);
+    expect(cli({ "a.py": 'def f(self):\n    p = "/api/v1/stats"\n    self.get(p)\n' })).toMatchObject([{ label: "HTTP GET /api/v1/stats" }]);
   });
 
   test("left out: tests, file paths and the repo's own routes", () => {
