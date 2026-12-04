@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { type Flows, type RepoFlows, type StackInput, repoFlows, systemGraph } from "./flows.ts";
 import { servicesOf } from "./flows-extract.ts";
 import { renderRepo, renderSystem } from "./flows-render.ts";
+import { remotesFrom, sameOrigin } from "./relations.ts";
 import type { FlowSection } from "./render.ts";
-import { readText, trackedFiles } from "./scan-run.ts";
+import { readText, remotesOf, trackedFiles } from "./scan-run.ts";
 import { parseStack } from "./stack.ts";
 import { parsePage } from "./wiki.ts";
 
@@ -42,6 +43,12 @@ export function stackInputs(dir: string, repos: { id: string; path: string }[]):
   });
 }
 
+/** Edge: the pairs of repos that are clones of one remote, as the scan's map finds them. */
+export function clonesOf(repos: { id: string; path: string }[]): [string, string][] {
+  const remotes = repos.map((r) => ({ id: r.id, remotes: remotesFrom(remotesOf(r.path)).remotes, hashes: new Set<string>() }));
+  return sameOrigin(remotes).map((s) => [s.a, s.b]);
+}
+
 /** Edge: the flow pages of the wiki (flows/*.md): path and title. */
 export function flowPages(dir: string): { path: string; title: string }[] {
   const root = join(dir, "wiki", "flows");
@@ -57,7 +64,7 @@ export function flowSection(dir: string, flows: Flows | undefined): FlowSection 
 
 /** Edge: the system graph from the repos' flows and the stacks, written with the diagrams (flows.json, flows/system.mmd, flows/<repo>.mmd). */
 export function writeFlows(dir: string, repos: { id: string; path: string }[], flows: RepoFlows[]): Flows {
-  const all: Flows = { v: 1, repos: flows, system: systemGraph(flows, stackInputs(dir, repos)) };
+  const all: Flows = { v: 1, repos: flows, system: systemGraph(flows, stackInputs(dir, repos), clonesOf(repos)) };
   writeFileSync(join(dir, FLOWS_FILE), `${JSON.stringify(all, null, 2)}\n`);
   const out = join(dir, "flows");
   rmSync(out, { recursive: true, force: true });

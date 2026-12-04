@@ -1,6 +1,33 @@
 # Spec: data flow diagrams that hold on a real system (`context-flows-tuning`)
 
-Status: draft. It changes `docs/specs/context-flows.md` (implemented).
+Status: implemented. It changes `docs/specs/context-flows.md` (implemented).
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Drivers**
+- An unknown driver goes to `sql: unknown` only where the repo has no DSN that could take it. A DSN of the repo is evidence enough, as in `context-flows.md`. A `sqlite:` DSN makes such sinks the repo's embedded store.
+- A server-side driver with no DSN goes to the only datastore **of its own kind** (`pymysql` never to a Postgres).
+- The one import hop looks at all the repo files the sink's file imports, not at the module of the called function; they must agree on one driver. `redis` and `mongo` libraries are not read as SQL drivers.
+- An embedded store's name is the only `*.sqlite`, `*.sqlite3`, `*.db`, `*.duckdb` or `*.lmdb` literal of the sink's file, else of the files it imports. LevelDB and LMDB have no SQL, so they get no sink and no node.
+- There is one `sql: unknown` node per repo. Neither it nor an embedded store gets a flow page.
+
+**Calls without a host, and clones**
+- The rule is applied as written to every recognised HTTP call, so a client with a base URL (`client.get("/users")`) is read as a self call too, and gives no system edge. Its path gives no route literal either.
+- A frontend file needs no rule of its own: it is in the repo, so it belongs to the repo's service.
+- Clones are repos that share a remote. The node takes the id listed first in the project. Flow page names leave the clone suffix out.
+
+**Route literals**
+- A constant is followed to the lines that name it in its own file and in the files that import its module. A second assignment is not followed.
+- "Call-like" is read from the 3 lines before the use at most. When a use names its method (`.post`), only routes of that method are taken, if there are any.
+- Route definitions are not literals. A route needs one segment that is not a parameter to be matched. A literal edge is left out where a read call already joins the same repos by the same route.
+- A repo with no entry point and no sink gets a node when one of its literals reaches another repo.
+
+**Contracts**
+- Only the files at the ends of an edge are checked for reading a contract (the call or literal, its uses, the route's file), not what the handler imports further.
+
+**Upgrading**
+- Facts stored before this have no drivers, self calls or literals: a repo gets them when it is scanned again.
+- Tried only on the fixtures of the tests, not again on the three real repos.
 
 ## Why
 

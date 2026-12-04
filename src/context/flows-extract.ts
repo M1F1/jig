@@ -2,6 +2,7 @@
 // points, sinks, settings that name another service, contracts and imports. Pattern based, over file text;
 // what it is unsure of is marked `confidence: low`. Pure.
 import { parse, parseAllDocuments } from "yaml";
+import { type Driver, driverOfLine, driversOf, storeFileOf } from "./flows-drivers.ts";
 
 export type Confidence = "low";
 export type Entry = {
@@ -11,6 +12,7 @@ export type Entry = {
 export type Sink = {
   kind: "sink"; sink: "db" | "http" | "produce" | "file" | "process"; name: string; lib?: string;
   file: string; line: number; source: string; method?: string; path?: string; url?: string; setting?: string; topic?: string; verb?: string; confidence?: Confidence;
+  driver?: Driver /* a db sink's; absent when unknown */; self?: true /* a call without a host: to the repo's own service */;
 };
 export type Setting = { name: string; kind: "url" | "dsn"; value?: string; file: string; line: number; source: string };
 export type Contract = { file: string; kind: "jsonschema" | "openapi" | "protobuf" | "avro" | "graphql"; source: string; routes?: { method: string; path: string }[]; readers: string[] };
@@ -111,10 +113,23 @@ export function settingOf(expr: string): string | undefined {
   return attr ? attr[1].toUpperCase() : undefined;
 }
 
-export type Target = { url?: string; path?: string; setting?: string };
+export type Target = { url?: string; path?: string; setting?: string; self?: true };
+
+/** What a browser builds the page's own address from. */
+const LOCATION = /(?<![\w.])(?:window\.location|document\.location|document\.baseURI|location\.(?:origin|protocol|host|hostname|port|href|pathname))\b/;
+
+/** Pure: an expression built from the page's address → the repo's own service, with the path if a string holds one. */
+function ownTarget(expr: string): Target {
+  const path = [...expr.matchAll(/(["'`])((?:\\.|(?!\1).)*)\1/g)]
+    .map((m) => m[2].replace(/^(?:\$\{[^{}]*\})+/, "").replace(/\$\{[^{}]*\}/g, "{}").split(/[?#]/)[0])
+    .find((s) => /^\/?[\w{}.:-]*\/[\w{}./:-]*$/.test(s) && s.length > 1);
+  return { self: true, ...(path ? { path: path.startsWith("/") ? path : `/${path}` } : {}) };
+}
 
 /** Pure: the address a call goes to: a literal URL, a path, a setting (with the path after it). `vars` are the file's assignments. */
 export function targetOf(expr: string, vars: Map<string, string>): Target {
+  const expanded = expr.replace(/(?<![\w.])[A-Za-z_]\w*/g, (name) => (LOCATION.test(vars.get(name) ?? "") ? vars.get(name)! : name));
+  if (LOCATION.test(expanded)) return ownTarget(expanded);
   // a variable is replaced by what it was assigned, when that says more than its name: a string or a setting
   const resolve = (parts: Part[], depth: number): Part[] =>
     parts.flatMap((p): Part[] => {
@@ -136,7 +151,13 @@ export function targetOf(expr: string, vars: Map<string, string>): Target {
     const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)/i.exec(text);
     return { url: `${m?.[1]}://${m?.[2]}`, ...(m?.[3] ? { path: m[3] } : {}) };
   }
-  return text.startsWith("/") ? { path: text.split(/[?#]/)[0] } : {};
+  const path = text.split(/[?#]/)[0];
+  if (path.startsWith("//")) {
+    const m = /^\/\/([^/]+)(.*)$/.exec(path);
+    return m ? { url: `https://${m[1]}`, ...(m[2] ? { path: m[2] } : {}) } : {};
+  }
+  if (path.startsWith("/")) return { path, self: true };
+  return /^[\w.-]+\/[\w{}./:-]*$/.test(path) ? { path: `/${path}`, self: true } : {};
 }
 
 /** Pure: a URL or DSN with the password removed. */
@@ -155,9 +176,11 @@ const DB_PY: Lib[] = [
   { lib: "sqlalchemy", imports: /\b(sqlalchemy|sqlmodel)\b/, calls: [/\b\w*[sS]ession\.(?:execute|add|add_all|commit|query|merge|delete|scalars?|get)\(/, /\bengine\.(?:execute|connect|begin)\(/] },
   { lib: "psycopg", imports: /\bpsycopg2?\b/, calls: [/\b(?:cur|cursor|conn|connection)\.(?:execute|executemany|copy)\(/, /\bpsycopg2?\.connect\(/] },
   { lib: "sqlite3", imports: /\bsqlite3\b/, calls: [/\b(?:cur|cursor|conn|connection|db)\.(?:execute|executemany|executescript)\(/, /\bsqlite3\.connect\(/] },
+  { lib: "duckdb", imports: /\bduckdb\b/, calls: [/\bduckdb\.(?:connect|sql|execute)\(/] },
   { lib: "asyncpg", imports: /\basyncpg\b/, calls: [/\b(?:conn|connection|pool)\.(?:execute|executemany|fetch|fetchrow|fetchval)\(/, /\basyncpg\.(?:connect|create_pool)\(/] },
 ];
 const DB_JS: Lib[] = [
+  { lib: "better-sqlite3", imports: /["'](?:better-sqlite3|bun:sqlite|node:sqlite)["']/, calls: [/\bnew (?:Database|DatabaseSync)\(/, /\b(?:db|database)\.(?:prepare|exec|run|query)\(/] },
   { lib: "prisma", imports: /\bprisma\b/i, calls: [/\bprisma\.\w+\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany|findMany|findFirst|findUnique)\(/] },
   { lib: "drizzle", imports: /drizzle-orm/, calls: [/\b(?:db|tx)\.(?:insert|update|delete|select)\(/] },
   { lib: "pg", imports: /["']pg["']|postgres["']/, calls: [/\b(?:pool|client|db)\.query\(/] },
@@ -233,6 +256,12 @@ export function extractFile(repo: string, file: string, text: string): FileFacts
   const prefix = py ? (/(?:APIRouter|Blueprint)\([^)]*(?:prefix|url_prefix)\s*=\s*["']([^"']+)["']/.exec(text)?.[1] ?? "") : "";
   const dbLibs = (py ? DB_PY : DB_JS).filter((l) => l.imports.test(text));
   const bus = BUSES.find((b) => b.imports.test(text));
+  const drivers = driversOf(importsOf(file, text), text);
+  const storeFile = storeFileOf(text);
+  const driverAt = (line: string): { driver?: Driver } => {
+    const d = driverOfLine(drivers, line);
+    return d ? { driver: { ...d, ...(d.embedded && storeFile ? { name: storeFile } : {}) } } : {};
+  };
   const framework = (names: string[], fallback: string) => names.find((n) => new RegExp(`\\b${n}\\b`, "i").test(text)) ?? fallback;
   const hasSqlalchemy = /\b(sqlalchemy|sqlmodel)\b/.test(text);
   const bun = /\bBun\.serve\(/.test(text);
@@ -317,10 +346,10 @@ export function extractFile(repo: string, file: string, text: string): FileFacts
 
     // ----- sinks -----
     const dbCalled = dbLibs.find((l) => l.calls.some((re) => re.test(line)));
-    if (dbCalled) sink({ sink: "db", name: verbOf(line) ? `SQL ${verbOf(line)} (${dbCalled.lib})` : `${dbCalled.lib} ${/\.(\w+)\(/.exec(line)?.[1] ?? "call"}`, lib: dbCalled.lib, ...(verbOf(line) ? { verb: verbOf(line) } : {}) }, n);
+    if (dbCalled) sink({ sink: "db", name: verbOf(line) ? `SQL ${verbOf(line)} (${dbCalled.lib})` : `${dbCalled.lib} ${/\.(\w+)\(/.exec(line)?.[1] ?? "call"}`, lib: dbCalled.lib, ...(verbOf(line) ? { verb: verbOf(line) } : {}), ...driverAt(line) }, n);
     else if (SQL_STRING.test(line)) {
       const verb = verbOf(SQL_STRING.exec(line)![1]);
-      sink({ sink: "db", name: `SQL ${verb}`, lib: "sql", ...(verb ? { verb } : {}) }, n);
+      sink({ sink: "db", name: `SQL ${verb}`, lib: "sql", ...(verb ? { verb } : {}), ...driverAt(line) }, n);
     }
 
     const httpPy = py ? HTTP_PY.exec(line) : undefined;
@@ -336,10 +365,10 @@ export function extractFile(repo: string, file: string, text: string): FileFacts
       const t = targetOf(fn === "request" ? firstArg(after(open + 1 + arg.length + 1)) : arg, vars);
       const lib = py ? (call[1] === "requests" || call[1] === "httpx" || call[1] === "aiohttp" ? call[1] : /\bhttpx\b/.test(text) ? "httpx" : /\baiohttp\b/.test(text) ? "aiohttp" : "requests") : fn === "fetch" ? "fetch" : (/^(axios|got|ky)$/.test(call[1] ?? "") ? call[1] : /\bgot\b/.test(text) ? "got" : "axios");
       const where = t.url ?? (t.setting ? `{${t.setting}}` : "") ;
-      sink({ sink: "http", name: `${method} ${where}${t.path ?? ""}`.trim(), lib, method, ...(t.path ? { path: t.path } : {}), ...(t.url ? { url: t.url } : {}), ...(t.setting ? { setting: t.setting } : {}), ...(!t.url && !t.setting && !t.path ? { confidence: "low" as const } : {}) }, n);
+      sink({ sink: "http", name: `${method} ${where}${t.path ?? ""}`.trim(), lib, method, ...(t.path ? { path: t.path } : {}), ...(t.url ? { url: t.url } : {}), ...(t.setting ? { setting: t.setting } : {}), ...(t.self ? { self: t.self } : {}), ...(!t.url && !t.setting && !t.path && !t.self ? { confidence: "low" as const } : {}) }, n);
     } else if (py && /\burlopen\(/.test(line)) {
       const t = targetOf(firstArg(after(line.indexOf("urlopen(") + 8)), vars);
-      sink({ sink: "http", name: `GET ${t.url ?? (t.setting ? `{${t.setting}}` : "")}${t.path ?? ""}`.trim(), lib: "urllib", method: "GET", ...(t.path ? { path: t.path } : {}), ...(t.url ? { url: t.url } : {}), ...(t.setting ? { setting: t.setting } : {}), ...(!t.url && !t.setting && !t.path ? { confidence: "low" as const } : {}) }, n);
+      sink({ sink: "http", name: `GET ${t.url ?? (t.setting ? `{${t.setting}}` : "")}${t.path ?? ""}`.trim(), lib: "urllib", method: "GET", ...(t.self ? { self: t.self } : {}), ...(t.path ? { path: t.path } : {}), ...(t.url ? { url: t.url } : {}), ...(t.setting ? { setting: t.setting } : {}), ...(!t.url && !t.setting && !t.path ? { confidence: "low" as const } : {}) }, n);
     }
 
     if ((py ? FILE_PY : FILE_JS).test(line)) sink({ sink: "file", name: "file write" }, n);
