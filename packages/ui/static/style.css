@@ -147,6 +147,18 @@ dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; text-align: right; font-
 .todos li.in_progress { background: var(--live-soft); color: var(--live); border-radius: 4px; font-weight: 600; }
 .todotimes { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); }
 
+/* subagents */
+.node.opens { cursor: pointer; }
+.subtree, .subtree ul { list-style: none; margin: 6px 0; padding: 0; display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.subtree ul { padding-left: 14px; border-left: 1px solid var(--line-strong); }
+.subnode { display: flex; flex-direction: column; gap: 2px; text-align: left; max-width: 280px; }
+.subnode.live { border-color: var(--live); background: var(--live-soft); } .subnode.bad { border-color: var(--bad); } .subnode.ok { border-color: var(--ok); }
+.subrow { display: grid; grid-template-columns: 150px 1fr; gap: 8px; align-items: center; }
+.subtrack { position: relative; height: 10px; background: var(--sunk); border-radius: 3px; }
+.subtrack i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--faint); }
+.subtrack i.ok { background: var(--ok); } .subtrack i.bad { background: var(--bad); } .subtrack i.live { background: var(--live); }
+.sublink { display: block; font: inherit; color: var(--accent); background: none; border: 0; padding: 0 0 0 16px; }
+
 /* compare */
 .cmp th, .cmp td { padding: 6px 12px; }
 .cmp td.lab { color: var(--muted); white-space: nowrap; position: sticky; left: 0; background: var(--panel); }

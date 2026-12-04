@@ -13,6 +13,7 @@ jig's modules (`flow`, `context`, `trace`, `lab`, `cli`, and the UI) are joined 
 | `machine.ts` | the machine's settings, and deleting old traces |
 | `usage.ts` | live tokens: Claude Code's transcript lines into totals, the estimate without one, drift and formatting |
 | `todos.ts` | the agent's todo list: reading plan updates and todo tools, the lists of a run, formatting |
+| `subagents.ts` | the harness's subagents: Claude Code's meta files and transcript lines as updates, following their calls, the tree and formatting |
 | `summary.ts` | the run summary: one run as a row of a history table |
 | `run-files.ts` | `factory.json`, `graph.json`, `run.json` |
 | `telemetry.ts` | the telemetry schema, sink and reader |
@@ -41,7 +42,11 @@ The events of a run, and the commands that steer it. The format and its versioni
 | `live.ndjson` | flow (the kernel and the MCP proxy) | flow, context (lessons), trace (outcomes), lab (benchmarks and their limit stop, recommendations, mining), cli (`watch`, `steer`, `stats`, `show`, `limits`, `acp`), ui |
 | `inbox.ndjson` | cli (`watch`, `steer`), ui | flow |
 
-**A file jig only reads.** Where the harness is Claude Code, **flow** tails its session transcript, `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<cwd with / and . as ->/<sessionId>.jsonl`, while a visit runs. It takes only the usage numbers, message ids and model ids, copies none of the text and never writes to the file. The format is Claude Code's, not a jig contract.
+**A file jig only reads.** Where the harness is Claude Code, **flow** tails its session transcript, `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<cwd with / and . as ->/<sessionId>.jsonl`, while a visit runs. From this file it takes only the usage numbers, message ids and model ids, and copies none of the text.
+
+It also reads the session's subagents, `<the same path without .jsonl>/subagents/agent-<id>.meta.json` and `agent-<id>.jsonl`. From these it takes the type, description, model, tool call id, depth and usage, **and copies the conversation** (text, thinking, tool inputs and results) into the run's own log, as the main agent's already is. jig never writes to any of these files. Their formats are Claude Code's, not jig contracts.
+
+In telemetry, `stage.end` has the optional `subagents` (their count), `subagent_tokens` and `subagent_types` (the count per type name, an identifier of at most 40 characters, at most 16 of them): never a description or any text.
 
 In telemetry, `stage.end` has the optional `todos_total` and `todos_done` (numbers only) of the visit's last todo list.
 

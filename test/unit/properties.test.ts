@@ -22,6 +22,39 @@ import { statsOf, totals } from "@jig/contracts/stats.ts";
 import { parseSubtasks, pool, swarmStatus } from "../../src/flow/swarm.ts";
 import { type Team, messageRule } from "../../src/flow/team.ts";
 import { canonical, satisfies } from "@jig/contracts/util.ts";
+import { foundMeta, noSubagents, readSubagent, subagentCalls, subagentRecords, subagentTree } from "@jig/contracts/subagents.ts";
+import { emptyTranscript, transcriptUsage, withSubagents } from "@jig/contracts/usage.ts";
+
+describe("subagents", () => {
+  const usage = { input_tokens: 1, output_tokens: 2 };
+  const say = (id: string, content: unknown[] = []) => `${JSON.stringify({ type: "assistant", message: { id, content, usage } })}\n`;
+  const files: Record<string, string> = {
+    a: say("a1", [{ type: "tool_use", id: "b", name: "Agent", input: {} }]) + say("a2"),
+    b: say("b1") + say("b1") + say("a2"),
+    c: say("c1"),
+  };
+
+  test("the tree and the totals do not depend on the order in which the files' bytes are read", () => {
+    const run = (order: string[], size: number) => {
+      const at = new Map<string, number>();
+      let s = Object.keys(files).reduce((x, id) => foundMeta(x, id, { toolUseId: id }, 0), noSubagents());
+      // the given order first, then enough rounds to read every file to its end
+      for (const id of [...order, ...Object.keys(files).flatMap((f) => Array<string>(files[f].length).fill(f))]) {
+        const from = at.get(id) ?? 0;
+        at.set(id, from + size);
+        [s] = readSubagent(s, id, new TextEncoder().encode(files[id].slice(from, from + size)), 0);
+      }
+      return { tree: subagentTree(subagentRecords(s)), total: transcriptUsage(withSubagents(emptyTranscript(), subagentCalls(s))) };
+    };
+    const whole = run([], 10_000);
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom("a", "b", "c"), { maxLength: 40 }), fc.integer({ min: 1, max: 60 }), (order, size) => {
+        expect(run(order, size)).toEqual(whole);
+      }),
+      { numRuns: 50 },
+    );
+  });
+});
 
 const word = fc.stringMatching(/^[a-z][a-z0-9]{0,5}$/);
 const reversedKeys = (v: unknown): unknown =>

@@ -10,6 +10,7 @@ import { modelNote } from "@jig/contracts/models.ts";
 import { COMMANDS, type Command, type LiveEvent, type LiveState, followRun, handoffLine, judgeLine, messageLine, parseInput, reduceState, statusLine, verdictLine } from "@jig/contracts/live.ts";
 import { type RunStats, contextCell, emptyStats, isEstimate, k, reduceStats, renderStats, secs, sessionEnds, toolsLine, totals, withClock } from "@jig/contracts/stats.ts";
 import { type Level, NOT_KEPT, type PlanStep, type Step, type TextStep, type ToolStep, type Trace, addEvent, atLeast, cutLines, emptyTrace, isDone, isSettled, shows, stepsOf, toolEnd, toolInput, toolOutput, toolTitle } from "@jig/contracts/trace.ts";
+import { type Subagent, addSubagent, renderSubagents, subConversation, subagentCount, subagentEndLine, subagentStartLine, subagentsOf } from "@jig/contracts/subagents.ts";
 import { changedTodos, renderTodos, todoLine, todoLists, todoRatio } from "@jig/contracts/todos.ts";
 import { tokenAmount, usageLine, usageTotal, worthSaying } from "@jig/contracts/usage.ts";
 
@@ -33,10 +34,12 @@ export type View = {
   lastKey?: string; // the step the last printed lines belong to
   noted: boolean; // said that the full trace was not kept
   readings: Reading[]; // the limits this run has reported
+  subagents: Subagent[];
+  announced: string[]; // the subagents whose start line was printed
   swarm?: string; // a swarm is running: lines are labelled with the agent they come from
   focus?: string; // the stage the last printed line came from
 };
-export const emptyView = (level: Level = "steps"): View => ({ live: { stages: {} }, stats: emptyStats(), inText: false, said: {}, jigTools: [], level, trace: emptyTrace(), shown: {}, noted: false, readings: [] });
+export const emptyView = (level: Level = "steps"): View => ({ live: { stages: {} }, stats: emptyStats(), inText: false, said: {}, jigTools: [], level, trace: emptyTrace(), shown: {}, noted: false, readings: [], subagents: [], announced: [] });
 
 /** The lines of a call's input and output a terminal shows. */
 export const CUT = 20;
@@ -121,12 +124,14 @@ function renderOne(v: View, e: LiveEvent, st: Style): [View, string] {
 function renderBody(v: View, e: LiveEvent, st: Style): [View, string] {
   const [trace, index] = addEvent(v.trace, e);
   const step = trace.steps[index];
-  const base: View = { ...v, trace, live: reduceState(v.live, e), stats: reduceStats(v.stats, e), readings: readingsAfter({ ...v, trace }, e) };
+  const subagents = e.e === "subagent" ? addSubagent(v.subagents, e) : v.subagents;
+  const base: View = { ...v, subagents, trace, live: reduceState(v.live, e), stats: reduceStats(v.stats, e), readings: readingsAfter({ ...v, trace }, e) };
   const quiet: Quiet = (more = {}) => [{ ...base, ...more }, ""];
   // leaving streamed text: end the line first
   const out: Out = (s, more = {}) => [{ ...base, inText: false, lastKey: step.key, ...more }, `${v.inText ? "\n" : ""}${s}`];
   if (v.level === "raw") return out(`${JSON.stringify(e)}\n`);
-  if (!shows(v.level, step)) return quiet();
+  // a subagent's conversation is read with `jig trace show --sub`
+  if (step.sub || !shows(v.level, step)) return quiet();
   const [next, text] = step.type === "jig" ? renderEvent(base, e, st, out, quiet) : renderAgent(base, v, step, e, st, out, quiet);
   if (!text || !step.condensed || v.noted || !atLeast(v.level, "steps")) return [next, text];
   return [{ ...next, noted: true }, `${v.inText ? "\n" : ""}${st.yellow(`  ${NOT_KEPT}`)}\n${v.inText ? text.slice(1) : text}`];
@@ -211,6 +216,15 @@ function renderEvent(v: View, e: LiveEvent, st: Style, out: Out, quiet: Quiet): 
       if (!worthSaying(v.said[key], e.ts ?? 0, total)) return note ? out(note) : quiet();
       return out(`${note}${st.dim(`  ${usageLine(e)}`)}\n`, { said: { ...v.said, [key]: { ts: e.ts ?? 0, total } } });
     }
+    case "subagent": {
+      const id = `${e.stage}.${e.visit}/${e.id}`;
+      const over = e.status !== "running";
+      // the start line waits for a name: a harness may say what the subagent is after its call
+      const start = !v.announced.includes(id) && (over || !!e.type || !!e.description);
+      const end = over && !v.announced.includes(`${id} end`);
+      const lines = [start ? subagentStartLine(e) : "", end ? subagentEndLine(e) : ""].filter(Boolean).map((l) => `  ${st.cyan(l)}\n`).join("");
+      return lines ? out(lines, { announced: [...v.announced, ...(start ? [id] : []), ...(end ? [`${id} end`] : [])] }) : quiet();
+    }
     case "todos": {
       // against the visit's list before this event
       const before = v.trace.steps.slice(0, -1).flatMap((s) => (s.type === "jig" && s.event.e === "todos" && s.event.stage === e.stage && s.event.visit === e.visit ? [s.event.items] : [])).at(-1) ?? [];
@@ -273,7 +287,7 @@ function inProgress(v: View): Step | undefined {
   const running = new Set(v.stats.stages.filter((x) => x.status === "running").map((x) => x.key));
   return v.trace.steps.filter((s, i) => {
     const visit = `${s.stage}.${s.visit}`;
-    if (!running.has(visit)) return false;
+    if (s.sub || !running.has(visit)) return false;
     if (s.type === "tool") return !isDone(s);
     return (s.type === "message" || s.type === "thought") && v.trace.open[`${visit}/latest`] === i;
   }).at(-1);
@@ -298,6 +312,15 @@ export function setDetail(v: View, level: Level, st: Style): [View, string] {
   ];
 }
 
+/** Pure: one subagent's conversation at a level, printed as a stage's own is. */
+export function renderSubagentTrace(events: LiveEvent[], id: string, level: Level, st: Style): string {
+  const subs = subagentsOf(events);
+  const found = subs.find((x) => x.id === id);
+  if (!found) return `no subagent ${id}\n${renderSubagents(subs)}`;
+  const end = found.status === "running" ? "" : `${st.cyan(subagentEndLine(found))}\n`;
+  return `${st.cyan(subagentStartLine(found))}\n${renderTrace(subConversation(events, id), level, st)}${end}`;
+}
+
 /** Pure: a finished or half-finished run's trace at a level, each step once, as merged as it gets. */
 export function renderTrace(events: LiveEvent[], level: Level, st: Style): string {
   if (level === "raw") return events.map((e) => `${JSON.stringify(e)}\n`).join("");
@@ -315,7 +338,7 @@ export function renderTrace(events: LiveEvent[], level: Level, st: Style): strin
       }
       // the stats read the agent's updates too
       const seen = { ...view, stats: step.events.reduce(reduceStats, view.stats) };
-      const hidden = !shows(level, step) || (step.type === "plan" && listed) || (step.type === "tool" && level === "steps" && view.jigTools.some((t) => toolTitle(step).includes(t)));
+      const hidden = !!step.sub || !shows(level, step) || (step.type === "plan" && listed) || (step.type === "tool" && level === "steps" && view.jigTools.some((t) => toolTitle(step).includes(t)));
       return { view: seen, text: text + (hidden ? "" : renderStep(step, level, st, run)) };
     },
     { view: emptyView(level), text: note },
@@ -338,10 +361,12 @@ export function liveStatus(v: View, readings: Reading[], now: number): string {
   const limits = latestReadings([...readings, ...v.readings]).filter((r) => !harnesses.size || harnesses.has(r.harness));
   const tokens = totals(stats).tokens.total;
   const lists = running.filter((s) => s.todos?.length);
+  const side = running.flatMap((s) => s.subagents ?? []).filter((s) => s.status === "running").length;
   return [
     who,
     tokens ? `tokens ${stats.stages.some(isEstimate) ? "≈" : ""}${tokenAmount(tokens)}` : "",
     ...lists.map((s) => `${lists.length > 1 ? `${s.stage} ` : ""}todo ${todoRatio(s.todos!)}`),
+    side ? `${subagentCount(side)} running` : "",
     context ? `context ${contextCell(context)}` : "",
     costs.length ? `$${costs.reduce((a, b) => a + b, 0).toFixed(2)}` : "",
     ...limits.map((r) => `${limits.length > 1 ? `${r.harness} ` : ""}${limitText(r, now)}`),
@@ -453,6 +478,7 @@ export function watch(p: { runDir: string; send?: (c: Command) => void; input: b
       if (i.c === "status") return answer(`  ${statusLine(view.live)}\n  ${liveStatus(view, latestLimits(dirname(p.runDir)), Date.now())}\n`);
       if (i.c === "stats") return answer(renderStats(withClock(view.stats, Date.now())).replace(/^/gm, "  "));
       if (i.c === "todos") return answer(renderTodos(todoLists(view.trace.steps.flatMap((s) => (s.type === "jig" ? [s.event] : [])))).replace(/^(?=.)/gm, "  "));
+      if (i.c === "subagents") return answer(renderSubagents(view.subagents).replace(/^(?=.)/gm, "  "));
       if (i.c === "detail") {
         const [next, text] = setDetail({ ...view, inText: view.inText && !atLineStart }, i.level, st);
         answer(st.dim(`  detail: ${i.level}\n`));

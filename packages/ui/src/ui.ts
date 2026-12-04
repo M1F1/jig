@@ -10,6 +10,7 @@ import { sweepTraces } from "@jig/contracts/machine.ts";
 import type { FactoryJson, GraphJson } from "@jig/contracts/run-files.ts";
 import { modelsOf } from "@jig/contracts/models.ts";
 import { statsOf } from "@jig/contracts/stats.ts";
+import { subagentsOf } from "@jig/contracts/subagents.ts";
 import { todoLists } from "@jig/contracts/todos.ts";
 import { type RunSummary, runSummary } from "@jig/contracts/summary.ts";
 import { commits, pageView, projectRows, projectView, runContext, workspace } from "./projects.ts";
@@ -54,7 +55,7 @@ export const sameOrigin = (host: string | null, origin: string | null, port: num
 };
 
 /** The pure contracts the page runs too, so that it reads a run as the terminal does. */
-export const SHARED = ["flows-layout.ts", "flows-read.ts", "markdown.ts", "wiki-fresh.ts", "stats.ts","trace.ts", "trace-format.ts", "limits.ts", "models.ts", "todos.ts", "usage.ts"];
+export const SHARED = ["flows-layout.ts", "flows-read.ts", "markdown.ts", "wiki-fresh.ts", "stats.ts","trace.ts", "trace-format.ts", "limits.ts", "models.ts", "todos.ts", "usage.ts", "subagents.ts"];
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 /** Edge: a shared contract as the browser runs it: its types stripped, its relative imports as they are. */
 const browserModule = (name: string) => transpiler.transformSync(readFileSync(Bun.resolveSync(`@jig/contracts/${name}`, import.meta.dir), "utf8"));
@@ -122,7 +123,7 @@ export function startUi(o: UiOptions) {
           const factory = factoryOf(dir);
           const graph = graphOf(dir);
           return json({
-            summary: runSummary(id, events, factory, Date.now()), stats: statsOf(events, Date.now()), models: modelsOf(events), todos: todoLists(events), factory, env: readJson(join(dir, "env.json")), timeline: timelineOf(events),
+            summary: runSummary(id, events, factory, Date.now()), stats: statsOf(events, Date.now()), models: modelsOf(events), todos: todoLists(events), subagents: subagentsOf(events), factory, env: readJson(join(dir, "env.json")), timeline: timelineOf(events),
             ...(graph ? { graph: graphLayout(graph, swarmAgents(events)) } : { graph_missing: NO_GRAPH }),
           });
         }
@@ -216,7 +217,7 @@ function inbox(dir: string, id: string, raw: string) {
   if (events.some((e) => e.e === "run.end")) return fail(409, `run ${id} has ended`);
   const i = parseInput(text);
   if (i.c === "error") return fail(400, i.message);
-  if (i.c === "help" || i.c === "status" || i.c === "stats" || i.c === "todos" || i.c === "detail") return fail(400, `/${i.c} is answered by the page itself`);
+  if (i.c === "help" || i.c === "status" || i.c === "stats" || i.c === "todos" || i.c === "subagents" || i.c === "detail") return fail(400, `/${i.c} is answered by the page itself`);
   sendCommand(dir, i as Command);
   return json({ ok: true, command: i }, 202);
 }

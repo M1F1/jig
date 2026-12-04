@@ -7,6 +7,7 @@
 // interventions. Commands from other processes arrive through an append-only inbox file.
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { SubagentRecord } from "./subagents.ts";
 import type { Todo } from "./todos.ts";
 import { type Level, type TraceMode, condense, goesToTrace, isCondensed, isLevel, mergeTrace } from "./trace-format.ts";
 
@@ -44,7 +45,10 @@ export type LiveEvent = { ts?: number; v?: number } & (
   | { e: "swarm.end"; stage: string; visit: number; merged: string[]; conflicts: string[]; failed: string[]; branch: string }
   | { e: "upstream"; src: "proxy"; stage: string; visit: number; server: string; status: string; tools_exposed: number; tools_total: number; ms: number }
   // n: the update's number in the run, the same in live.ndjson (condensed) and trace.ndjson (full)
-  | { e: "agent"; stage: string; visit: number; update: any; n?: number }
+  // sub: a subagent's update (docs/specs/subagents.md), by its id; via "acp": from the harness's updates, not its transcript
+  | { e: "agent"; stage: string; visit: number; update: any; n?: number; sub?: string; via?: "acp" }
+  // an agent the harness started inside a stage: when it starts and changes. `description` is content: local only
+  | ({ e: "subagent"; stage: string; visit: number } & SubagentRecord)
   | { e: "prompt"; stage: string; visit: number; round: number; text: string; why: "task" | "gates" | "notes" | "message" }
   | { e: "gate"; stage: string; visit: number; round: number; slot: string; plugin: string; visibility: string; role?: string; status: string; findings: number; text?: string; metrics?: Record<string, number> }
   // one sample of a judge check: its scores (1..5) and reasons. The reasons are content: local only
@@ -90,10 +94,11 @@ export const COMMANDS: { name: string; hint?: string; description: string }[] = 
   { name: "status", description: "Where the run is now" },
   { name: "stats", description: "Tokens, tools and files per stage so far" },
   { name: "todos", description: "The agents' todo lists" },
+  { name: "subagents", description: "The agents the harness started inside a stage" },
   { name: "help", description: "List the commands" },
 ];
 
-export type Input = Command | { c: "detail"; level: Level } | { c: "status" } | { c: "stats" } | { c: "todos" } | { c: "help" } | { c: "error"; message: string };
+export type Input = Command | { c: "detail"; level: Level } | { c: "status" } | { c: "stats" } | { c: "todos" } | { c: "subagents" } | { c: "help" } | { c: "error"; message: string };
 
 /** Pure: what a line typed by a person means. Plain text is a message for the agent. */
 export function parseInput(line: string): Input {
@@ -111,6 +116,7 @@ export function parseInput(line: string): Input {
     case "status":
     case "stats":
     case "todos":
+    case "subagents":
     case "help":
       return { c: name };
     case "detail": // the viewer's own command (`jig watch`): never sent to the agent

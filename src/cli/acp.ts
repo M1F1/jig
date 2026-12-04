@@ -15,6 +15,7 @@ import { runWorkflow } from "../flow/run.ts";
 import { policyRunFor } from "../lab/policy-run.ts";
 import { type RunStats, emptyStats, reduceStats, statsMarkdown, toolsLine, withClock } from "@jig/contracts/stats.ts";
 import { renderTodos } from "@jig/contracts/todos.ts";
+import { renderSubagents } from "@jig/contracts/subagents.ts";
 import { helpText } from "./watch.ts";
 
 type PlanEntry = { content: string; priority: "high" | "medium" | "low"; status: "pending" | "in_progress" | "completed" };
@@ -71,7 +72,8 @@ export function toUpdates(m0: MapState, e: LiveEvent): [MapState, unknown[]] {
     }
     case "agent": {
       const u = e.update ?? {};
-      if (!u.sessionUpdate || DROPPED.has(u.sessionUpdate)) return [m, []];
+      // a subagent's transcript is not the editor's conversation (what the harness sends itself still is)
+      if (!u.sessionUpdate || DROPPED.has(u.sessionUpdate) || (e.sub && !e.via)) return [m, []];
       if (u.sessionUpdate === "plan") {
         const next = { ...m, agentPlan: (u.entries ?? []) as PlanEntry[] };
         return [next, [planUpdate(next)]];
@@ -228,6 +230,7 @@ export function serveAcp(p: { factory: string; variant: string; version: string 
     if (input.c === "error") return sayDone(s, input.message);
     if (input.c === "stats") return sayDone(s, `\n${statsMarkdown(withClock(s.map.stats, Date.now()))}`);
     if (input.c === "detail") return sayDone(s, "/detail changes what jig watch shows; the editor shows everything.");
+    if (input.c === "subagents") return sayDone(s, `\n${renderSubagents(s.map.stats.stages.flatMap((x) => x.subagents ?? []))}`);
     if (input.c === "todos") return sayDone(s, `\n${renderTodos(s.map.stats.stages.flatMap((x) => (x.todos ? [{ key: x.key, items: x.todos }] : [])))}`);
     if (!s.live) {
       if (input.c !== "steer") return sayDone(s, "No run is active: write the task to start one.");

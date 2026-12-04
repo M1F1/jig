@@ -1,6 +1,36 @@
 # Spec: the harness's subagents, counted and shown (`subagents`)
 
-Status: draft. It builds on `docs/specs/live-progress.md` and `docs/specs/ui-context.md`.
+Status: implemented. It builds on `docs/specs/live-progress.md` and `docs/specs/ui-context.md`.
+
+Where the build differs from the text below, or settles what it leaves open:
+
+**Placement**
+- The pure functions are `packages/contracts/subagents.ts`; adding the subagents' transcripts to the totals is in `usage.ts`. The tailing and emitting is in `src/flow/usage-run.ts`.
+
+**Finding them**
+- A subagent's `id` is the id of the tool call that started it (`meta.toolUseId`), so the call and the files are one record. A meta file without it is named by its agent id and has no `tool_call`.
+- The files are read on the same timer as the session's transcript, not watched. Subagent files that were there when a visit started are left out unless their transcript grows.
+- A subagent ends with its call's result (the ACP update, or the parent's transcript) or with `finished: true` in its meta file. One still running when the visit ends is `failed`. A background subagent whose call returns at once is said to be `done` then.
+
+**Harnesses that name a parent** (read from the adapters' code, not checked against real runs)
+- Claude Code's ACP adapter marks a subagent's updates with `_meta.claudeCode.parentToolUseId`, and sends its tool calls but not its text or thoughts. jig writes those as `agent` events with `sub` and `via: "acp"`. A reader shows them only for a subagent that has no transcript. They no longer appear in the stage's own feed, and are not read for its todo list or token estimate.
+- No parent is read from any other harness. For them a subagent is its tool call: no conversation, no tokens. Codex's adapter has child sessions of its own, which jig does not read.
+
+**Tokens**
+- Claude Code's reported turn total covers the main agent's loop only (its adapter says so). So `usage.drift` compares the session's transcript alone with it, not the transcripts together.
+- So once a turn has ended, a visit's `tokens` leave the subagents out, as the harness reports them. Their tokens are shown beside: `subagent_tokens`, the stats line and the UI's panel. The live figure, while a turn runs, includes them.
+
+**Records**
+- `subagent` has the visit's fields and the record; `ms` only once it has ended.
+- A type that is not an identifier has its other characters replaced by `_` in `subagent_types`.
+- The metrics computed after a run leave the transcripts' updates out, so that no call counts twice.
+
+**Showing it**
+- The stage tile shortens a long stage name to fit the count. A swarm agent's subagents are not on its swarm's tile; they are in the feed's selector.
+- `jig watch` prints the start line once the type or description is known.
+- `/subagents` also works in `jig steer` and in editors. Editors are not sent the transcripts' updates.
+- A containerised stage's files are inside the container, so only the calls are seen.
+- Nothing here was checked against a real Claude Code session, and the UI's tree, timeline and selector were not tried in a browser.
 
 ## Why
 

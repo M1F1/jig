@@ -17,6 +17,8 @@
 // MODEL_REPORT=<id> sends a usage_update naming that model (`_meta["_claude/model"]`); MODEL_REPORT_THEN=<id> a second one.
 // TRANSCRIPT=1 writes a Claude-style transcript under CLAUDE_CONFIG_DIR, call by call; PLAN=<n> sends
 // `plan` updates for n items, completing one at a time. PACE=<ms> waits between those steps.
+// SUBAGENTS=<n> sends an `Agent` tool call per subagent, the second one made by the first, and writes
+// each one's transcript and meta.json under CLAUDE_CONFIG_DIR (NOFILES: only the calls).
 // These markers are read from the agent's own part of the prompt, not from the other agents' tasks.
 // NOTE=<text, URI-encoded> calls handoff__note with it (several markers: several calls);
 // VERDICT=<arguments, URI-encoded JSON> calls review__verdict with them (several markers: several
@@ -182,6 +184,28 @@ async function compileWiki() {
   }
 }
 
+/** SUBAGENTS: Claude-style subagents, as calls and (without NOFILES) as files. */
+async function subagents(text: string, sessionId: string) {
+  const n = Number(/SUBAGENTS=(\d+)/.exec(text)?.[1] ?? 0);
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  const dir = n && config && !text.includes("NOFILES") ? join(config, "projects", process.cwd().replace(/[/.]/g, "-"), sessionId, "subagents") : "";
+  if (dir) mkdirSync(dir, { recursive: true });
+  const send = (u: unknown) => peer.notify("session/update", { sessionId, update: u });
+  const id = (i: number) => `toolu_${prompts}_${i}`;
+  const input = (i: number) => ({ subagent_type: "Explore", description: `SECRETDESCRIPTION ${i}`, prompt: "look" });
+  const parent = (i: number) => (i === 1 ? { parentToolUseId: id(0) } : {});
+  for (let i = 0; i < n; i++) {
+    send({ sessionUpdate: "tool_call", toolCallId: id(i), kind: "think", title: `Find ${i}`, status: "pending", rawInput: input(i), _meta: { claudeCode: { toolName: "Agent", ...parent(i) } } });
+    if (!dir) continue;
+    writeFileSync(join(dir, `agent-a${prompts}${i}.meta.json`), JSON.stringify({ agentType: "Explore", description: `SECRETDESCRIPTION ${i}`, toolUseId: id(i), spawnDepth: i === 1 ? 2 : 1, model: "claude-haiku-5-5", extra: true }));
+    const usage = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 };
+    const content = [{ type: "text", text: "SECRETSUBTEXT" }, ...(i === 0 && n > 1 ? [{ type: "tool_use", id: id(1), name: "Agent", input: input(1) }] : [])];
+    writeFileSync(join(dir, `agent-a${prompts}${i}.jsonl`), `${JSON.stringify({ type: "assistant", isSidechain: true, message: { id: `sub_${prompts}_${i}`, model: "claude-haiku-5-5", content, usage } })}\n`);
+  }
+  if (n) await Bun.sleep(Number(/PACE=(\d+)/.exec(text)?.[1] ?? 0));
+  for (let i = n - 1; i >= 0; i--) send({ sessionUpdate: "tool_call_update", toolCallId: id(i), status: "completed", content: [{ type: "content", content: { type: "text", text: "found" } }], _meta: { claudeCode: parent(i) } });
+}
+
 /** TRANSCRIPT and PLAN: three model calls into the transcript, and a plan completed item by item. */
 async function progress(text: string, sessionId: string) {
   const pace = Number(/PACE=(\d+)/.exec(text)?.[1] ?? 0);
@@ -313,6 +337,7 @@ const peer = createPeer((l) => process.stdout.write(l), {
         if (id) peer.notify("session/update", { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 400, size: 200000, _meta: { "_claude/model": id } } });
       }
       await progress(text, params.sessionId);
+      await subagents(text, params.sessionId);
       const broken = /AGENT_ERROR=(\S+)/.exec(text)?.[1];
       if (broken && existsSync(broken)) throw new Error("the agent crashed");
       const file = /FILE=(\S+)/.exec(text)?.[1];

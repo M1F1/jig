@@ -20,7 +20,7 @@ const isEmptyObject = (v: unknown) => {
   return !!r && Object.keys(r).length === 0;
 };
 
-type Base = { key: string; stage?: string; visit?: number; ts?: number; condensed: boolean; events: LiveEvent[] };
+type Base = { key: string; stage?: string; visit?: number; ts?: number; condensed: boolean; events: LiveEvent[]; sub?: string; via?: "acp" };
 /** One tool call, merged from all its updates by `toolCallId`. `inputSize` is the length of its raw input. */
 export type ToolStep = Base & { type: "tool"; id: string; kind?: string; title?: string; status?: string; end?: number; input?: unknown; inputSize?: number; content?: unknown[]; output?: unknown };
 /** A message or a thought of an agent, its chunks joined by `messageId`. `omitted` is the length of text not kept. */
@@ -79,10 +79,11 @@ const put = (t: Trace, index: number, step: Step, keys: string[]): [Trace, numbe
 
 function addAgent(t: Trace, e: AgentEvent): [Trace, number] {
   const u: Update = e.update ?? {};
-  const visit = `${e.stage}.${e.visit}`;
+  // a subagent's conversation never joins the stage's own, nor its two sources each other
+  const visit = `${e.stage}.${e.visit}${e.sub ? `~${e.sub}${e.via ? `~${e.via}` : ""}` : ""}`;
   const at = t.steps.length;
   const condensed = typeof u.omitted === "object";
-  const base = { key: `${visit}/${at}`, stage: e.stage, visit: e.visit, ...(e.ts !== undefined ? { ts: e.ts } : {}) };
+  const base = { key: `${visit}/${at}`, stage: e.stage, visit: e.visit, ...(e.sub ? { sub: e.sub } : {}), ...(e.via ? { via: e.via } : {}),...(e.ts !== undefined ? { ts: e.ts } : {}) };
   const latest = `${visit}/latest`;
 
   if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {

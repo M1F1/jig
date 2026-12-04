@@ -7,8 +7,9 @@ import { ago, cell, distinct, filterRuns, k, secs, tone, toolTotals, usd, waitin
 import { age, limitText } from "/contracts/limits.ts";
 import { agentModelsLine, modelCell, modelsLabel } from "/contracts/models.ts";
 import { contextCell, isEstimate, tokensOf, tokensPending, withClock } from "/contracts/stats.ts";
+import { shortModel, subagentCount, subagentName, subagentSummary, subagentTree } from "/contracts/subagents.ts";
 import { todoMark, todoRatio } from "/contracts/todos.ts";
-import { ESTIMATE_HINT } from "/contracts/usage.ts";
+import { ESTIMATE_HINT, tokenAmount, usageTotal } from "/contracts/usage.ts";
 
 const app = document.getElementById("app");
 let cleanup = () => {};
@@ -131,7 +132,7 @@ async function runsView() {
 
 // ---------- run ----------
 
-function graphSvg(d) {
+function graphSvg(d, openStage) {
   const g = d.graph;
   if (!g) return h("div", { class: "muted" }, d.graph_missing);
   const byStage = new Map();
@@ -154,11 +155,15 @@ function graphSvg(d) {
     const st = statusOf(n.id);
     const rounds = vs.reduce((a, x) => a + x.rounds, 0);
     const model = vs.find((x) => x.model)?.model;
-    const group = s("g", { class: `node ${tone(st)}${st === "pending" && d.summary.live ? "" : ""}` },
+    const side = (d.subagents ?? []).filter((x) => x.stage === n.id).length;
+    const title = n.id.length > 22 ? `${n.id.slice(0, 21)}…` : n.id;
+    // a stage with subagents opens into their tree
+    const opens = side ? { onclick: () => openStage(n.id), onkeydown: (e) => e.key === "Enter" && openStage(n.id), tabindex: 0, role: "button" } : {};
+    const group = s("g", { class: `node ${tone(st)}${side ? " opens" : ""}`, ...opens },
       s("title", {}, `${n.id} · ${st}`),
       s("rect", { class: "box", x: n.x, y: n.y, rx: 8, width: n.w, height: n.h }),
       s("path", { class: "band", d: `M${n.x + 1} ${n.y + 6} a7 7 0 0 1 7 -6 h${n.w - 16} a7 7 0 0 1 7 6 z` }),
-      s("text", { x: n.x + 12, y: n.y + 24, "font-weight": 600, "font-size": 13 }, n.id.length > 22 ? `${n.id.slice(0, 21)}…` : n.id),
+      s("text", { x: n.x + 12, y: n.y + 24, "font-weight": 600, "font-size": 13 }, side ? `${n.id.length > 10 ? `${n.id.slice(0, 9)}…` : n.id} · ${subagentCount(side)}` : title),
       s("text", { x: n.x + 12, y: n.y + 40, class: "sub" }, `${n.harness ?? ""}${model ? ` · ${model}` : ""}`.slice(0, 30)),
       s("text", { x: n.x + 12, y: n.y + 55, class: "sub" }, vs.length ? `${vs.length} visit${vs.length > 1 ? "s" : ""} · ${rounds} round${rounds === 1 ? "" : "s"} · ${st}` : "not reached"),
     );
@@ -184,6 +189,42 @@ function graphSvg(d) {
     svg.append(s("path", { class: "msgline", d: `M${x} ${y1} C${x + 10} ${y1} ${x + 10} ${y2} ${x} ${y2}`, "stroke-width": Math.min(1 + n * 0.4, 3.5), "marker-end": "url(#ah)" }, s("title", {}, `${key.replace(">", " → ")}: ${n} message(s)`)));
   });
   return h("div", { class: "svgbox" }, svg);
+}
+
+/** The subagents of one stage: a tree per visit, siblings side by side, and under it when each ran. */
+function subagentPanel(d, stage, show, close) {
+  const all = (d.subagents ?? []).filter((x) => x.stage === stage);
+  if (!all.length) return [];
+  const colour = (x) => tone(x.status === "done" ? "pass" : x.status);
+  const node = (x) =>
+    h("li", {},
+      h("button", { type: "button", class: `subnode ${colour(x)}`, title: x.description ?? x.id, onclick: () => show(x.key, x.id) },
+        h("b", {}, subagentName(x)),
+        x.description ? h("span", {}, x.description) : undefined,
+        h("span", { class: "small muted" }, [x.model ? shortModel(x.model) : "", x.status, secs(x.ms ?? Math.max(0, Date.now() - (x.started ?? Date.now()))), `${tokenAmount(usageTotal(x))} tokens`].filter(Boolean).join(" · "))),
+      x.children.length ? h("ul", {}, x.children.map(node)) : undefined);
+  const visits = uniq(all.map((x) => x.key)).map((key) => {
+    const mine = all.filter((x) => x.key === key);
+    const t0 = Math.min(...mine.map((x) => x.started ?? Date.now()));
+    const t1 = Math.max(t0 + 1, ...mine.map((x) => x.ended ?? Date.now()));
+    const rows = mine.map((x) => {
+      const bar = h("i", { class: colour(x), title: `${subagentName(x)} · ${x.status}` });
+      const from = (((x.started ?? t0) - t0) / (t1 - t0)) * 100;
+      bar.style.left = `${from}%`; // CSSOM: allowed by the CSP
+      bar.style.width = `${Math.max(0.5, (((x.ended ?? t1) - t0) / (t1 - t0)) * 100 - from)}%`;
+      return h("div", { class: "subrow" }, h("span", { class: "small muted" }, subagentName(x)), h("div", { class: "subtrack" }, bar));
+    });
+    return h("div", {}, h("div", { class: "small mono" }, key), h("ul", { class: "subtree" }, subagentTree(mine).map(node)), rows);
+  });
+  return [h("section", { class: "card" }, h("h2", {}, `Subagents of ${stage}`), h("button", { type: "button", onclick: close }, "close"), visits)];
+}
+
+/** The subagents' count, tokens, share of the run's tokens and types. */
+function subagentRows(d, stats) {
+  const sum = subagentSummary(d.subagents);
+  // while a turn runs the live figure holds the subagents'; the harness's reported totals do not
+  const whole = stats.stages.reduce((a, x) => a + (x.live ? usageTotal(x.live) : x.tokens.total + subagentSummary(x.subagents ?? []).tokens), 0);
+  return [["count", sum.count], ["tokens", tokenAmount(sum.tokens)], ["share of all tokens", whole ? `${Math.min(100, (sum.tokens / whole) * 100).toFixed(0)}%` : "–"], ...Object.entries(sum.types)];
 }
 
 function timelineSvg(d) {
@@ -273,6 +314,7 @@ function statsPanel(d, now) {
     Object.keys(t.kinds).length ? section("Tools", kv(Object.entries(t.kinds).sort((a, b) => b[1] - a[1]).map(([name, n]) => [name, n]))) : undefined,
     Object.keys(t.jig).length ? section("jig tools", kv(Object.entries(t.jig).map(([name, j]) => [name.replace(/^check__/, "check:"), `${j.calls}${j.budget !== undefined ? ` / ${j.budget}` : ""}${j.failed ? ` · ${j.failed} failed` : ""}${j.denied ? ` · ${j.denied} denied` : ""}${j.findings ? ` · ${j.findings} findings` : ""}`]))) : undefined,
     files.size ? section(`Files (${files.size})`, h("table", { class: "files" }, h("tbody", {}, [...files].sort().map(([p, f]) => h("tr", {}, h("td", {}, f.status), h("td", { class: "mono" }, p), h("td", { class: "num add" }, `+${f.added}`), h("td", { class: "num del" }, `−${f.deleted}`)))))) : undefined,
+    d.subagents?.length ? section("Subagents", kv(subagentRows(d, stats))) : undefined,
     stats.branch ? section("Result", h("div", { class: "mono small" }, stats.branch)) : undefined,
   );
 }
@@ -293,6 +335,17 @@ async function runView(id) {
   const statsBox = h("div");
   const todoBox = h("div", { class: "todobox" });
   const feed = createFeed(h);
+  const subBox = h("div");
+  let opened; // the stage whose subagents are shown
+  const openStage = (stage) => {
+    opened = opened === stage ? undefined : stage;
+    drawSubagents();
+  };
+  const showSub = (key, sub) => {
+    feed.show(key, sub);
+    feed.node.scrollIntoView({ block: "start" });
+  };
+  const drawSubagents = () => subBox.replaceChildren(...(opened ? subagentPanel(detail, opened, showSub, () => openStage(opened)) : []));
   const limitsBox = h("div");
   const steerBox = h("div");
   const drawStats = () => statsBox.replaceChildren(statsPanel(detail, Date.now()));
@@ -331,7 +384,8 @@ async function runView(id) {
         chip("billing", uniq(sm.stages.map((x) => x.billing)).join(", ") || undefined),
         env ? chip("env", `${env.os ?? "?"} ${env.arch ?? ""}${env.container && env.container !== "none" ? ` · ${env.container}` : ""} · jig ${env.jig ?? "?"}`) : undefined),
     );
-    graphBox.replaceChildren(graphSvg(detail));
+    graphBox.replaceChildren(graphSvg(detail, openStage));
+    drawSubagents();
     timelineBox.replaceChildren(timelineSvg(detail));
     drawStats();
     todoBox.replaceChildren(...todoPanels(detail));
@@ -344,8 +398,8 @@ async function runView(id) {
   const input = h("input", { type: "text", placeholder: "message the agent, or /pause /stop /interrupt <message> …", "aria-label": "steer", autocomplete: "off" });
   const send = async (line) => {
     err.textContent = "";
-    if (/^\/(help|status|stats|todos|detail)\b/.test(line.trim())) {
-      err.textContent = line.trim().startsWith("/detail") ? "Use the level switch above the feed." : line.trim().startsWith("/help") ? "Commands: a message · !message or /interrupt <message> · /pause · /approve [note] · /reject <what should change> · /stop" : line.trim().startsWith("/todos") ? "The todo lists are in the Todo panels above." : `status: ${detail.summary.status}; ${events.length} events`;
+    if (/^\/(help|status|stats|todos|subagents|detail)\b/.test(line.trim())) {
+      err.textContent = line.trim().startsWith("/detail") ? "Use the level switch above the feed." : line.trim().startsWith("/help") ? "Commands: a message · !message or /interrupt <message> · /pause · /approve [note] · /reject <what should change> · /stop" : line.trim().startsWith("/todos") ? "The todo lists are in the Todo panels above." : line.trim().startsWith("/subagents") ? "Open a stage in the graph to see its subagents." : `status: ${detail.summary.status}; ${events.length} events`;
       return;
     }
     try {
@@ -374,6 +428,7 @@ async function runView(id) {
     todoBox,
     ...(usesContext ? [contextBox] : []),
     h("section", { class: "card" }, h("h2", {}, "Graph"), graphBox),
+    subBox,
     h("section", { class: "card" }, h("h2", {}, "Timeline"), timelineBox),
     h("div", { class: "grid2" }, h("section", { class: "card" }, h("h2", {}, "Live feed"), feed.node, steerBox), statsBox),
   );
@@ -397,7 +452,11 @@ async function runView(id) {
   const later = () => {
     timer ??= setTimeout(refresh, Math.max(0, 2000 - (Date.now() - refreshed)));
   };
-  const tick = setInterval(() => detail.summary.live && drawStats(), 1000);
+  const tick = setInterval(() => {
+    if (!detail.summary.live) return;
+    drawStats();
+    drawSubagents(); // running ones tick
+  }, 1000);
   const follow = () => {
     if (closed || !detail.summary.live) return;
     source = new EventSource(`/api/runs/${id}/stream?after=${events.length}`);

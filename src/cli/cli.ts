@@ -48,7 +48,8 @@ import { LEVELS, type Level, type Step, TRACE_MODES, addEvent, emptyTrace, isLev
 import { JIG_HOME } from "@jig/contracts/util.ts";
 import { JIG_ROOT } from "../flow/root.ts";
 import { renderStats, statsMarkdown, statsOf } from "@jig/contracts/stats.ts";
-import { helpText, ofStage, renderTrace, styles, watch } from "./watch.ts";
+import { renderSubagents, subConversation, subagentsOf } from "@jig/contracts/subagents.ts";
+import { helpText, ofStage, renderSubagentTrace, renderTrace, styles, watch } from "./watch.ts";
 
 const HELP = `jig — software factory for CLI coding agents (ACP + MCP), tuned like an ML experiment
 
@@ -104,6 +105,7 @@ trace — what happened and what became of it
   jig trace stats [run | last] [--json | --md]                  tokens, time, tools and files per agent (stage visit)
   jig trace show <run | last> [--stage s] [--follow] [--detail status|steps|full|raw] [--json]
                                                                 [--todos]: the agents' todo lists instead
+                                                                [--subagents]: the subagents' tree; [--sub <id>]: one's conversation
                                                                 a run's trace: its steps, and with the full trace its
                                                                 thoughts, tool inputs and outputs
   jig trace limits [--json]                                     the latest subscription limits each harness reported
@@ -263,6 +265,8 @@ const { values: o, positionals: pos } = parseArgs({
     detail: { type: "string" },
     follow: { type: "boolean", default: false },
     todos: { type: "boolean", default: false },
+    subagents: { type: "boolean", default: false },
+    sub: { type: "string" },
     stage: { type: "string" },
     trace: { type: "string" },
     "limit-stop": { type: "string" },
@@ -870,6 +874,7 @@ function steer(run: string, line: string) {
   if (i.c === "status") return console.log(statusLine(state));
   if (i.c === "stats") return process.stdout.write(renderStats(statsOf(readLive(dir), Date.now())));
   if (i.c === "todos") return process.stdout.write(renderTodos(todoLists(readLive(dir))));
+  if (i.c === "subagents") return process.stdout.write(renderSubagents(subagentsOf(readLive(dir))));
   if (i.c === "detail") return fail("/detail changes what a viewer shows: type it in jig watch, or use jig trace show --detail");
   if (i.c === "error") fail(i.message);
   if (state.ended) fail(`run ${run} ended (${state.ended})`);
@@ -904,6 +909,15 @@ async function show(run: string) {
   const of = (e: Parameters<typeof ofStage>[0]) => stage === undefined || ofStage(e, stage);
   const color = !!process.stdout.isTTY;
   if (o.todos) return showTodos(dir, of);
+  if (o.subagents) {
+    const subs = subagentsOf(readLive(dir).filter(of));
+    return void process.stdout.write(o.json ? `${JSON.stringify(subs)}\n` : renderSubagents(subs));
+  }
+  if (o.sub !== undefined) {
+    const events = readRun(dir).filter(of);
+    if (!o.json) return void process.stdout.write(renderSubagentTrace(events, o.sub, level ?? "steps", styles(color)));
+    return void process.stdout.write(stepsOf(subConversation(events, o.sub)).map(({ events: _, ...step }) => `${JSON.stringify(step)}\n`).join(""));
+  }
   if (!o.json) {
     if (o.follow) return void (await watch({ runDir: dir, input: false, color, level, stage }));
     return void process.stdout.write(renderTrace(readRun(dir).filter(of), level ?? "steps", styles(color)));

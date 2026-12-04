@@ -108,7 +108,8 @@ function callsOf(events: LiveEvent[]): Call[] {
   const calls: Call[] = [];
   const open = new Map<string, number>(); // the latest call of each id
   events.forEach((e, at) => {
-    if (e.e !== "agent") return;
+    // a subagent's transcript is left out: what the harness reports of a subagent counts, as before
+    if (e.e !== "agent" || (e.sub && !e.via)) return;
     const u = e.update ?? {};
     if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return;
     const id = `${visitKey(e)} ${u.toolCallId}`;

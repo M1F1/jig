@@ -73,6 +73,9 @@ export const TelemetryEvent = z.discriminatedUnion("span", [
       models: z.array(Id).optional(), // the model ids the harness reported for this visit
       todos_total: N.optional(), // the items of the visit's last todo list, and how many were done: never their texts
       todos_done: N.optional(),
+      subagents: N.optional(), // the agents the harness started inside the visit, their tokens, and the count per type
+      subagent_tokens: N.optional(),
+      subagent_types: Counts.optional(),
       stack_up_ms: N.optional(), // a stage with a stack: how long up took
       stack_ok: z.boolean().optional(), // and whether it came up
       agents: N.optional(), // a swarm stage: how many agents ran

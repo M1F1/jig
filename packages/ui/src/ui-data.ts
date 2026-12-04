@@ -142,7 +142,7 @@ export function timelineOf(events: LiveEvent[]): Timeline {
       case "tool":
         return known.has(lane(e)) ? [{ lane: lane(e), t, kind: "tool", label: `${e.server}__${e.tool}`, ok: e.status === "ok" && !(e.findings ?? 0), ms: e.ms }] : [];
       case "agent":
-        return e.update?.sessionUpdate === "tool_call" && known.has(lane(e)) ? [{ lane: lane(e), t, kind: "tool", label: titles.get(`${lane(e)}/${e.update.toolCallId}`) ?? String(e.update.title ?? e.update.kind ?? "tool"), ok: true }] : [];
+        return !e.sub && e.update?.sessionUpdate === "tool_call" && known.has(lane(e)) ? [{ lane: lane(e), t, kind: "tool", label: titles.get(`${lane(e)}/${e.update.toolCallId}`) ?? String(e.update.title ?? e.update.kind ?? "tool"), ok: true }] : [];
       case "permission":
         return !e.allow && known.has(lane(e)) ? [{ lane: lane(e), t, kind: "permission", label: e.key, ok: false }] : [];
       default:

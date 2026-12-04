@@ -2,6 +2,7 @@
 // levels are the contracts' (@jig/contracts/trace.ts), the same as `jig watch` uses. Every value that
 // comes from a run is put into the page as text, never as HTML.
 import { limitText } from "/contracts/limits.ts";
+import { addSubagent, subagentFigures, subagentName } from "/contracts/subagents.ts";
 import { CATEGORIES, LEVELS, NOT_KEPT, addEvent, atLeast, categoryOf, cutLines, emptyTrace, isDone, isLevel, shows, toolEnd, toolInput, toolOutput, toolTitle } from "/contracts/trace.ts";
 import { ICON, feedLine, first } from "/lib.js";
 
@@ -33,6 +34,14 @@ export function createFeed(h) {
   const folds = new Map(); // calls a person opened or closed, by step
   const whole = new Set(); // blocks shown in full
   const nodes = new Map(); // the line of each step on the page (not at `raw`)
+  let subs = []; // the run's subagents, at their latest
+  let chosen; // the subagent whose conversation is shown; undefined: the stages' own
+  const read = new Set(); // the subagents with a transcript: its updates stand for them
+  const keyOf = (x) => `${x.key}/${x.id}`;
+  const mine = (step) => {
+    if (!chosen) return !step.sub;
+    return step.sub === chosen.id && `${step.stage}.${step.visit}` === chosen.key && !(step.via && read.has(keyOf(chosen)));
+  };
 
   const list = h("div", { class: "feed", role: "log" });
   const newer = h("button", { type: "button", class: "newer primary", onclick: () => toEnd() }, "new activity ↓");
@@ -66,6 +75,11 @@ export function createFeed(h) {
     );
   };
 
+  /** The subagent a call started, if any. */
+  const startedBy = (step) => subs.find((x) => x.id === step.id && x.key === `${step.stage}.${step.visit}`);
+  const subLink = (x) =>
+    x ? h("button", { type: "button", class: "sublink", onclick: () => choose(x) }, `⤷ ${subagentName(x)} · ${[x.status, subagentFigures(x)].filter(Boolean).join(" ")}`) : undefined;
+
   const callLine = (step, index) => {
     const open = folds.get(step.key) ?? level === "full";
     const toggle = () => {
@@ -76,9 +90,13 @@ export function createFeed(h) {
     };
     const end = isDone(step) ? toolEnd(step) : "running…";
     const diff = Array.isArray(step.content) && step.content.some((c) => c?.type === "diff");
+    const started = startedBy(step);
+    const result = started && isDone(step) && !open ? first(toolOutput(step), 200) : "";
     return line(
       index, `tool${step.status === "failed" ? " bad" : ""}`,
       h("button", { type: "button", class: "callhead", "aria-expanded": String(open), onclick: toggle }, `${ICON[step.kind ?? "other"] ?? "•"} ${open ? toolTitle(step) : first(toolTitle(step), 160)}`, h("span", { class: "end" }, end)),
+      subLink(started),
+      result ? h("span", { class: "detail" }, result) : undefined,
       open && step.condensed ? h("span", { class: "detail" }, NOT_KEPT) : undefined,
       open ? block(`${step.key} in`, toolInput(step), diff) : undefined,
       open ? block(`${step.key} out`, toolOutput(step)) : undefined,
@@ -96,7 +114,7 @@ export function createFeed(h) {
 
   const stepLine = (index) => {
     const step = trace.steps[index];
-    if (!shows(level, step) || !on.has(categoryOf(step))) return undefined;
+    if (!mine(step) || !shows(level, step) || !on.has(categoryOf(step))) return undefined;
     switch (step.type) {
       case "tool":
         return callLine(step, index);
@@ -116,7 +134,7 @@ export function createFeed(h) {
     }
   };
 
-  const rawLine = ([e, index]) => (on.has(categoryOf(trace.steps[index])) ? line(index, "raw", JSON.stringify(e)) : undefined);
+  const rawLine = ([e, index]) => (mine(trace.steps[index]) && on.has(categoryOf(trace.steps[index])) ? line(index, "raw", JSON.stringify(e)) : undefined);
 
   const drawNotice = () => {
     const missing = atLeast(level, "steps") && trace.steps.some((s) => s.condensed);
@@ -145,7 +163,27 @@ export function createFeed(h) {
     if (same) list.scrollTop = same.offsetTop - (Number(same.dataset.i) === anchor.index ? anchor.above : 0);
   }
 
+  // ----- the subagents -----
+  const selector = h("select", { "aria-label": "conversation", onchange: (e) => choose(subs.find((x) => keyOf(x) === e.target.value)) });
+  selector.hidden = true;
+  const drawSelector = () => {
+    selector.hidden = !subs.length;
+    selector.replaceChildren(
+      h("option", { value: "" }, "main agent"),
+      ...subs.map((x) => h("option", { value: keyOf(x) }, `${x.key} · ${subagentName(x)}${x.description ? ` "${first(x.description, 60)}"` : ""} · ${x.status}`)),
+    );
+    selector.value = chosen ? keyOf(chosen) : "";
+  };
+  function choose(x) {
+    chosen = x;
+    selector.value = x ? keyOf(x) : "";
+    draw();
+    toEnd();
+  }
+
   const take = (e) => {
+    if (e.e === "subagent") subs = addSubagent(subs, e);
+    if (e.e === "agent" && e.sub && !e.via) read.add(`${e.stage}.${e.visit}/${e.sub}`);
     const [next, index] = addEvent(trace, e);
     trace = next;
     events.push([e, index]);
@@ -155,6 +193,10 @@ export function createFeed(h) {
   const add = (e) => {
     const stick = atEnd();
     const index = take(e);
+    if (e.e === "subagent") {
+      drawSelector();
+      return draw(); // the call that started it says its status
+    }
     const key = trace.steps[index].key;
     const old = level === "raw" ? undefined : nodes.get(key);
     const node = level === "raw" ? rawLine([e, index]) : stepLine(index);
@@ -170,6 +212,7 @@ export function createFeed(h) {
 
   const load = (all) => {
     all.forEach(take);
+    drawSelector();
     draw();
     // the page is not laid out yet when this runs
     requestAnimationFrame(toEnd);
@@ -188,9 +231,11 @@ export function createFeed(h) {
     h("label", {}, h("input", { type: "checkbox", checked: true, onchange: (e) => { e.target.checked ? on.add(name) : on.delete(name); draw(); } }), LABELS[name]));
 
   const node = h("div", {},
-    h("div", { class: "controls" }, h("div", { class: "levels", role: "group", "aria-label": "detail level" }, buttons), h("div", { class: "kinds small muted" }, filters)),
+    h("div", { class: "controls" }, h("div", { class: "levels", role: "group", "aria-label": "detail level" }, buttons), h("div", { class: "kinds small muted" }, filters), selector),
     notice,
     h("div", { class: "feedbox" }, list, newer),
   );
-  return { node, load, add };
+  /** Show one subagent's conversation, by its visit and id. */
+  const show = (key, id) => choose(subs.find((x) => x.key === key && x.id === id));
+  return { node, load, add, show };
 }

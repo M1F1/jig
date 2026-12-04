@@ -42,17 +42,35 @@ export function callOfLine(line: string): [string, Call] | undefined {
 
 /** Pure: the transcript after more of the file's bytes, split anywhere. The last line of a message id wins. */
 export function readTranscript(t: Transcript, bytes: Uint8Array): Transcript {
-  const all = new Uint8Array(t.pending.length + bytes.length);
-  all.set(t.pending);
-  all.set(bytes, t.pending.length);
+  const { lines, pending } = completeLines(t.pending, bytes);
+  return { pending, calls: addCalls(t.calls, lines) };
+}
+
+/** Pure: the complete lines of a file read in pieces, and the bytes of the line that is not complete yet. */
+export function completeLines(before: Uint8Array, bytes: Uint8Array): { lines: string[]; pending: Uint8Array } {
+  const all = new Uint8Array(before.length + bytes.length);
+  all.set(before);
+  all.set(bytes, before.length);
   const end = all.lastIndexOf(10) + 1;
-  if (!end) return { pending: all, calls: t.calls };
-  const calls = new Map(t.calls);
-  for (const line of new TextDecoder().decode(all.subarray(0, end)).split("\n")) {
-    const call = line ? callOfLine(line) : undefined;
-    if (call) calls.set(call[0], call[1]);
+  if (!end) return { lines: [], pending: all };
+  return { lines: new TextDecoder().decode(all.subarray(0, end)).split("\n").filter(Boolean), pending: all.slice(end) };
+}
+
+/** Pure: the calls after more lines. The last line of a message id wins. */
+export function addCalls(calls: Map<string, Call>, lines: string[]): Map<string, Call> {
+  const next = new Map(calls);
+  for (const line of lines) {
+    const call = callOfLine(line);
+    if (call) next.set(call[0], call[1]);
   }
-  return { pending: all.slice(end), calls };
+  return next;
+}
+
+/** Pure: the session's transcript and its subagents' together: each message id once, a subagent's calls as sidechain ones. */
+export function withSubagents(session: Transcript, subs: Map<string, Call>[]): Transcript {
+  const calls = new Map<string, Call>(subs.flatMap((m) => [...m].map(([id, c]): [string, Call] => [id, { ...c, side: true }])));
+  for (const [id, c] of session.calls) calls.set(id, c);
+  return { pending: session.pending, calls };
 }
 
 export function transcriptUsage(t: Transcript): Usage {

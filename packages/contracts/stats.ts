@@ -3,6 +3,7 @@
 // adapter. It reads the local live log, so it can name files; telemetry keeps only the numbers.
 import type { FileChange, LiveEvent } from "./live.ts";
 import { type ReportedModel, modelCell, modelOfUpdate, tally } from "./models.ts";
+import { type Subagent, addSubagent, subagentsCell } from "./subagents.ts";
 import { type Todo, todoRatio } from "./todos.ts";
 import { type Usage, usageTotal } from "./usage.ts";
 
@@ -32,6 +33,7 @@ export type StageStats = {
   tokens: Tokens; // what the turns reported
   live?: Usage; // the latest live reading, until the visit's own totals arrive: it stands for `tokens`
   todos?: Todo[]; // the agent's latest list
+  subagents?: Subagent[]; // the agents the harness started inside the visit, at their latest
   cost?: number; // USD, as the harness reports it (cumulative per session)
   context?: { used: number; size?: number };
   kinds: Record<string, number>; // the harness's own tool calls, by kind
@@ -78,6 +80,8 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
       const { in: input, out, cache_read, cache_write, calls, subagent_calls, exact } = e;
       return onStage(s, e.stage, e.visit, (x) => ({ ...x, live: { in: input, out, cache_read, cache_write, calls, ...(subagent_calls ? { subagent_calls } : {}), exact } }));
     }
+    case "subagent":
+      return onStage(s, e.stage, e.visit, (x) => ({ ...x, subagents: addSubagent(x.subagents ?? [], e) }));
     case "todos":
       return onStage(s, e.stage, e.visit, (x) => ({ ...x, todos: e.items }));
     case "turn":
@@ -101,7 +105,7 @@ export function reduceStats(s: RunStats, e: LiveEvent): RunStats {
         const id = modelOfUpdate(u);
         return onStage(s, e.stage, e.visit, (x) => ({ ...x, ...usageOf(u), ...(id ? { reported: tally(x.reported, id) } : {}) }));
       }
-      if (u.sessionUpdate !== "tool_call") return s;
+      if (u.sessionUpdate !== "tool_call" || e.sub) return s;
       return onStage(s, e.stage, e.visit, (x) => ({ ...x, kinds: bump(x.kinds, u.kind ?? "other") }));
     }
     case "message": {
@@ -260,6 +264,7 @@ export function renderStats(s: RunStats): string {
     const tools = toolsLine(x);
     const extra = [
       x.todos?.length ? `todo ${todoRatio(x.todos)}` : "",
+      x.subagents?.length ? subagentsCell(x.subagents) : "",
       x.gates.pass + x.gates.fail ? `gates ${x.gates.pass} pass / ${x.gates.fail} fail` : "",
       x.rejected ? `${x.rejected} rejected by rules` : "",
       x.messages ? `${x.messages} message(s) from you` : "",
@@ -285,7 +290,7 @@ export function statsMarkdown(s: RunStats): string {
   const table = [
     row(["stage", "harness", "model", "status", "rounds", "time", "tokens", "context", "tools", "cost at API prices"]),
     row(["---", "---", "---", "---", "---:", "---:", "---:", "---:", "---", "---:"]),
-    ...s.stages.map((x) => row([x.key, x.harness, modelCell(x), x.todos?.length ? `${x.status} · todo ${todoRatio(x.todos)}` : x.status, String(x.rounds), stageTime(x), stageTokens(x), x.context ? contextCell(x.context) : "-", toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
+    ...s.stages.map((x) => row([x.key, x.harness, modelCell(x), [x.status, x.todos?.length ? `todo ${todoRatio(x.todos)}` : "", x.subagents?.length ? subagentsCell(x.subagents) : ""].filter(Boolean).join(" · "), String(x.rounds), stageTime(x), stageTokens(x), x.context ? contextCell(x.context) : "-", toolsLine(x) || "-", x.cost ? `$${x.cost.toFixed(4)}` : "-"])),
     row(["**total**", "", "", s.status ?? "running", String(t.rounds), totalTime(s, t.ms), totalTokens(s, t.tokens), "", "", ""]),
   ];
   const files = artifacts(s).map((f) => `- \`${f.status}\` \`${f.path}\` +${f.added} −${f.deleted} _(${f.stages.join(", ")})_`);

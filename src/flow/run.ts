@@ -12,6 +12,7 @@ import { type Loaded, type Stage, type Swarm, billingFor, isHumanStage, isIdenti
 import { type McpCall, adapter } from "./harness.ts";
 import { trackProgress } from "./usage-run.ts";
 import { todoCount } from "@jig/contracts/todos.ts";
+import { subagentSummary } from "@jig/contracts/subagents.ts";
 import { runJudge } from "./judge-run.ts";
 import { type PoolContext, type PoolEntry, lessonsSection } from "../context/lessons.ts";
 import { committedAt, lessonPool, saveDiff } from "../context/lessons-run.ts";
@@ -563,7 +564,7 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
       if (model) reported = tally(reported, model);
       const limit = adapter(harness).limitsOf?.(update)?.status;
       if (limit) log.push({ t: "limit", status: limit });
-      live.emit({ e: "agent", ...at, update });
+      live.emit({ e: "agent", ...at, ...progress.tag(update), update });
       progress.update(update);
     },
     request: (method, params) => {
@@ -833,10 +834,12 @@ async function visitStage(p: StageInput, opened: (close: () => Promise<void>) =>
   const head = git(wt, ["rev-parse", "HEAD"]);
   const d = diffStats(git(wt, ["diff", "--numstat", p.base, head]));
   const ms = Date.now() - t0;
+  const side = subagentSummary(progress.finish());
   progress.stop();
   const todos = progress.todos();
   sink.emit(ctx, {
     ...(todos ? { todos_total: todos.length, todos_done: todoCount(todos).done } : {}),
+    ...(side.count ? { subagents: side.count, subagent_tokens: side.tokens, subagent_types: side.types } : {}),
     span: "stage.end", status, rounds: g.rounds, ms, tokens_total: g.tokens, files_changed: d.files, lines_added: d.added, lines_deleted: d.deleted, context, next,
     ...(human.stage ? { interventions: human.stage } : {}),
     ...(reported.length ? { models: reported.map((m) => m.id) } : {}),
