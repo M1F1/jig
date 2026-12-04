@@ -867,12 +867,16 @@ The events and commands are a versioned contract ([docs/LIVE.md](docs/LIVE.md)),
 ## Browser UI
 
 ```sh
-jig ui [--port 4600] [--open] [--home dir]    # starts jig-ui (packages/ui)
+jig ui [--port 4600] [--open] [--home dir] [--allow-host host[:port]]    # starts jig-ui (packages/ui)
 ```
+
+`--allow-host` lets a further host reach the page, such as the name `tailscale serve` gives this machine. Everyone who can reach that host sees all the page shows: the runs' content and the project workspaces (map, flows, wiki, cited lines of your repos, task texts).
 
 A local page over `$JIG_HOME/runs` (or `--home`), with no build step. It reads only the contracts, as any other UI would. The graph of a run comes from its `graph.json`; a run recorded before jig wrote that file shows no graph and says so.
 - **Runs:** the history, with filters (factory, topo, variant, model, status, task). A live run is marked and first. Select 2 to 6 runs and press Compare.
 - **Run:** the workflow graph (a swarm shows its agents and their messages), a timeline with a lane per stage visit and agent, the live feed, and the stats (elapsed time, context, cost and your plan's limits, ticking while the run is live). The feed has a switch for the detail level and filters for thoughts, tool calls, messages and jig events; a call can be opened or folded on its own. It follows the end until you scroll up, then marks new activity. While the run is live, a box steers it with the same commands as `jig watch` (`/approve` and `/reject` buttons appear at a human gate).
+- **Projects** (`#/projects`): the workspaces under `$JIG_HOME/projects/`, each with its repos, last scan, wiki pages (and stale ones), stacks and the runs that used it. A project's page has the tabs **Map** (repos with their commands, hotspots and markers, and how they relate), **Flows** (the system diagram and one per repo; click a node or an edge for its sources, contract and paths; diagrams pan and zoom), **Wiki** (pages with their freshness, citations that show their lines on hover, the proposals waiting), **Stacks** (services, builds, smoke commands and the ups running now, from jig's state files; docker is not asked) and **Runs**. It shows the workspace as it is now, or at any of its commits (`#/projects/<name>@<commit>`). The UI only reads: it never scans, compiles or runs a stack.
+- **A run's context:** a run that read a project's context links to the project at the commit its agents read, and has a **Context** panel: the `context__*` calls of each stage, the proposals the run filed and what became of them, and the flow elements that cite a file the run changed, highlighted on the system diagram.
 - **Compare:** one column per run; differing values are highlighted and the best number per row is marked. It warns when the runs are not the same task.
 
 It serves on `127.0.0.1` only, because the live log holds content (agent text, diffs, your messages). Commands from the page need the `x-jig-ui` header and the server's own `Origin`, so other web pages cannot steer a run. The page puts every value from a run in as text, never as HTML, under `content-security-policy: default-src 'self'`.

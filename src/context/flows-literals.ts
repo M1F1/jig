@@ -1,9 +1,9 @@
 // Route literals (docs/specs/context-flows-tuning.md): a string in source that looks like a URL path, followed
 // through one assignment and through an import of that constant, with whether it is used in a call. They find the
 // requests that go through a transport no pattern knows. Pure.
+import type { LiteralUse, RouteLiteral } from "@jig/contracts/project-files.ts";
 
-export type LiteralUse = { source: string; call?: true; method?: string };
-export type RouteLiteral = { path: string; file: string; line: number; source: string; uses: LiteralUse[] };
+export type { LiteralUse, RouteLiteral };
 
 const FS_ROOT = /^\/(usr|etc|tmp|var|home|Users|opt|bin|sbin|dev|proc|sys|root|private|mnt)(\/|$)/;
 const FS_EXT = /\.(json|py|ya?ml|toml|ini|cfg|conf|txt|log|csv|md|m?[jt]sx?|css|html?|sh|db|sqlite3?|env|lock|png|jpe?g|svg|ico|gif|pem|key|crt|sock|pid)$/i;

@@ -1,7 +1,8 @@
 // Which database a SQL sink writes to, by the driver its file imports (docs/specs/context-flows-tuning.md,
 // "Datastores by driver"). An embedded store is the repo's own; a server-side one is shared. Pure.
+import type { Driver } from "@jig/contracts/project-files.ts";
 
-export type Driver = { store: "sqlite" | "duckdb" | "leveldb" | "lmdb" | "postgres" | "mysql"; embedded?: true; name?: string /* the embedded store's file */ };
+export type { Driver };
 
 const embedded = (store: Driver["store"]): Driver => ({ store, embedded: true });
 const server = (store: Driver["store"]): Driver => ({ store });

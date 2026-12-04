@@ -1,10 +1,10 @@
 // MAP.md, INSIGHTS.md and the Mermaid diagram (docs/specs/context.md). Pure: the same data gives the same text.
-import type { Edge, SameOrigin, SharedDir } from "./relations.ts";
 import { type InsightKind, type RepoInsights, itemsOf } from "./insights.ts";
 import { KINDS } from "./commands.ts";
 import type { RepoMap } from "./map.ts";
+import type { ProjectMap } from "@jig/contracts/project-files.ts";
 
-export type ProjectMap = { name: string; repos: RepoMap[]; sameOrigin: SameOrigin[]; shared: SharedDir[]; dependsOn: Edge[]; mentions: Edge[]; scanned?: Record<string, string> /* repo id → when it was scanned (ISO time) */; stacks?: string[] /* docs/specs/stacks.md */ };
+export type { ProjectMap };
 
 const list = (xs: string[], none = "none") => (xs.length ? xs.map((x) => `\`${x}\``).join(", ") : none);
 

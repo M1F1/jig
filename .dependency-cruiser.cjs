@@ -19,7 +19,7 @@
 const files = (dir, ...names) => `^${dir}/(${names.join("|")})\\.ts$`;
 const any = (...paths) => paths.join("|");
 const UI = "packages/ui/src";
-const ADAPTERS = any(files("src/cli", "cli", "acp", "watch", "wiki", "stack"), files("src/trace", "report", "push"), files("src/lab", "report"), files(UI, "cli", "ui"));
+const ADAPTERS = any(files("src/cli", "cli", "acp", "watch", "wiki", "stack"), files("src/trace", "report", "push"), files("src/lab", "report"), files(UI, "cli", "ui", "projects"));
 const KERNEL = any(
   files("src/flow", "run", "check", "session", "proxy", "env", "subtasks-check", "snapshot", "judge-run", "lock-run", "stack-run", "usage-run"),
   files("src/lab", "bench-run", "bench-mine", "policy-run"),
@@ -42,7 +42,7 @@ const PURE = any(
   files("src/lab", "objective", "mine", "policy"),
   files("src/cli", "names"),
   files(UI, "ui-data", "options"),
-  files("packages/contracts", "live", "telemetry", "stats", "summary", "run-files", "bench-state", "trace", "trace-format", "limits", "limit-readings", "machine", "models", "todos", "usage"),
+  files("packages/contracts", "live", "telemetry", "stats", "summary", "run-files", "bench-state", "trace", "trace-format", "limits", "limit-readings", "machine", "models", "todos", "usage", "project-files", "project-api", "wiki-fresh", "flows-layout", "flows-read", "context-calls", "markdown"),
 );
 const SHIPPED = "^(src|plugins|packages/contracts|packages/ui/src)/";
 const value = { dependencyTypesNot: ["type-only"] };
@@ -80,7 +80,7 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: "node_modules" },
-    exclude: { path: "^packages/ui/static/(app|feed)\\.js$" }, // the browser's own scripts: they import by URL
+    exclude: { path: "^packages/ui/static/(app|feed|diagram|project)\\.js$" }, // the browser's own scripts: they import by URL
     tsPreCompilationDeps: true,
     tsConfig: { fileName: "tsconfig.json" },
     enhancedResolveOptions: { extensions: [".ts", ".js"] },

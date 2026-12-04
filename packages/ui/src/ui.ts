@@ -12,6 +12,7 @@ import { modelsOf } from "@jig/contracts/models.ts";
 import { statsOf } from "@jig/contracts/stats.ts";
 import { todoLists } from "@jig/contracts/todos.ts";
 import { type RunSummary, runSummary } from "@jig/contracts/summary.ts";
+import { commits, pageView, projectRows, projectView, runContext, workspace } from "./projects.ts";
 import { NO_GRAPH, compareRuns, graphLayout, timelineOf } from "./ui-data.ts";
 
 /** Run ids are what the kernel makes: `r` and base-36 characters. Never build a path from anything else. */
@@ -53,7 +54,7 @@ export const sameOrigin = (host: string | null, origin: string | null, port: num
 };
 
 /** The pure contracts the page runs too, so that it reads a run as the terminal does. */
-export const SHARED = ["stats.ts", "trace.ts", "trace-format.ts", "limits.ts", "models.ts", "todos.ts", "usage.ts"];
+export const SHARED = ["flows-layout.ts", "flows-read.ts", "markdown.ts", "wiki-fresh.ts", "stats.ts","trace.ts", "trace-format.ts", "limits.ts", "models.ts", "todos.ts", "usage.ts"];
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 /** Edge: a shared contract as the browser runs it: its types stripped, its relative imports as they are. */
 const browserModule = (name: string) => transpiler.transformSync(readFileSync(Bun.resolveSync(`@jig/contracts/${name}`, import.meta.dir), "utf8"));
@@ -65,9 +66,10 @@ export function startUi(o: UiOptions) {
   const dirOf = (id: string) => join(o.runsDir, id);
   const ids = () => (existsSync(o.runsDir) ? readdirSync(o.runsDir).filter((r) => RUN_ID.test(r) && existsSync(liveFile(dirOf(r)))) : []);
   const summary = (id: string): RunSummary => runSummary(id, readLive(dirOf(id)), factoryOf(dirOf(id)), Date.now());
-  // listing runs also deletes the kept traces that are too old (the jig home holds the runs)
+  const home = dirname(o.runsDir); // the jig home: the workspaces and the ups are beside the runs
+  // listing runs also deletes the kept traces that are too old
   const sweep = () => {
-    const said = sweepTraces(dirname(o.runsDir));
+    const said = sweepTraces(home);
     if (said) console.log(`jig ui: ${said}`);
   };
 
@@ -98,7 +100,12 @@ export function startUi(o: UiOptions) {
         const runs = wanted.map(summary);
         return json({ runs, ...compareRuns(runs) });
       }
-      const m = /^\/api\/runs(?:\/([^/]+)(?:\/(events|stream|inbox))?)?$/.exec(url.pathname);
+      if (url.pathname === "/api/projects" || url.pathname.startsWith("/api/projects/")) {
+        if (post) return fail(405, "method not allowed");
+        return projects(home, url);
+      }
+
+      const m = /^\/api\/runs(?:\/([^/]+)(?:\/(events|stream|inbox|context))?)?$/.exec(url.pathname);
       if (url.pathname.startsWith("/api/") && !m) return fail(404, "no such route");
       if (m) {
         const [, id, part] = m;
@@ -119,6 +126,7 @@ export function startUi(o: UiOptions) {
             ...(graph ? { graph: graphLayout(graph, swarmAgents(events)) } : { graph_missing: NO_GRAPH }),
           });
         }
+        if (part === "context") return json(runContext(home, dir, id) ?? null); // null: the run has none, or its workspace commit is gone
         if (part === "events") {
           const after = Math.max(0, Number(url.searchParams.get("after") ?? 0) || 0);
           const events = readRun(dir); // with the full updates, where the trace is there
@@ -141,6 +149,29 @@ export function startUi(o: UiOptions) {
   });
 
   return { url: `http://127.0.0.1:${server.port}`, port: server.port as number, stop: () => server.stop(true) };
+}
+
+const decoded = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return undefined;
+  }
+};
+
+/** Edge: the read-only project routes. Anything that is not a listed workspace, one of its commits or a page of its wiki is a 404. */
+function projects(home: string, url: URL) {
+  if (url.pathname === "/api/projects") return json(projectRows(home));
+  const m = /^\/api\/projects\/([^/]+)(?:\/(commits)|\/wiki\/(.+))?$/.exec(url.pathname);
+  if (!m) return fail(404, "no such route");
+  const [, name, history, page] = m;
+  const w = workspace(home, name, url.searchParams.get("at") ?? undefined);
+  if (!w) return fail(404, "no such project or commit");
+  if (history) return json(commits(w));
+  if (page === undefined) return json(projectView(home, w));
+  const path = decoded(page);
+  const view = path === undefined ? undefined : pageView(w, path);
+  return view ? json(view) : fail(404, "no such page");
 }
 
 /** Edge: the run's events as server-sent events, by tailing its files. It ends after `run.end`. */

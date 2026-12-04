@@ -1,8 +1,9 @@
 // The map of one repo (docs/specs/context.md, section 2), built from facts the kernel read: tracked
 // files, a way to read one, the remote and the commits. Pure: the same facts give the same map.
-import { type Ci, type Command, type Kind, nodeManager, parseGitlabCi, parseJustfile, parseMakefile, parsePackageJson, parsePyproject, parseWorkflow } from "./commands.ts";
+import { type Command,type Kind, nodeManager, parseGitlabCi, parseJustfile, parseMakefile, parsePackageJson, parsePyproject, parseWorkflow } from "./commands.ts";
 import { type Bookkeeping, type Commit, activity, isBookkeepingPath, isGeneratedText, isReleaseCommit } from "./analysis.ts";
-import { type NamedRemote, remotesFrom } from "./relations.ts";
+import { remotesFrom } from "./relations.ts";
+import type { RepoMap } from "@jig/contracts/project-files.ts";
 
 export type Facts = {
   head: string;
@@ -14,25 +15,7 @@ export type Facts = {
   commits: Commit[];
 };
 
-export type RepoMap = {
-  id: string;
-  path: string;
-  commit: string;
-  branch?: string;
-  languages: { language: string; files: number }[];
-  manifests: { file: string; manager: string }[];
-  commands: Command[];
-  docs: string[];
-  archRules: string[];
-  ci: Ci[];
-  containers: string[];
-  devEnv: string[];
-  remote?: NamedRemote; // origin, else the first by name
-  remotes?: NamedRemote[]; // all of them, origin first
-  activity: { commits: number; releases?: number; first?: string; last?: string; active90: boolean };
-  publishes: string[];
-  depends: string[];
-};
+export type { RepoMap };
 
 const LANGS: Record<string, string> = {
   py: "Python", ts: "TypeScript", tsx: "TypeScript", js: "JavaScript", jsx: "JavaScript", mjs: "JavaScript", cjs: "JavaScript", go: "Go", rs: "Rust",
