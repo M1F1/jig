@@ -54,6 +54,19 @@ describe("layoutFlows", () => {
     );
   });
 
+  test("a store only a CLI reaches sits next to the services, not past them", () => {
+    const g: DrawGraph = { nodes: [node("cli", "cli"), node("api"), node("local", "store"), node("db", "store")], edges: [{ from: "cli", to: "api" }, { from: "cli", to: "local" }, { from: "api", to: "db" }] };
+    expect(at(g, "local").x).toBe(at(g, "api").x);
+    expect(at(g, "db").x).toBeGreaterThan(at(g, "api").x);
+  });
+
+  test("parallel edges lie apart", () => {
+    const g: DrawGraph = { nodes: [node("cli", "cli"), node("api")], edges: [{ from: "cli", to: "api", label: "GET" }, { from: "cli", to: "api", label: "POST" }] };
+    const [a, b] = layoutFlows(g).edges;
+    expect(a.points[0][1]).not.toBe(b.points[0][1]);
+    expect(a.points[0][1] + b.points[0][1]).toBe(2 * (at(g, "cli").y + at(g, "cli").h / 2));
+  });
+
   test("property: every edge ends at its nodes", () => {
     fc.assert(
       fc.property(graphs, (g) => {

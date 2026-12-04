@@ -20,6 +20,7 @@ Status: implemented. It builds on `docs/specs/context.md`, `context-wiki.md`, `s
 
 **Diagrams**
 - A repo's diagram is built from `flows.json` as entry points, parts and sinks (up to 16 entries and 16 sinks, those with the most paths), without the paths as edges of their own, architecture groups or own-service loops. The paths are in the side panel.
+- A store, broker or external system that only entry points and CLIs reach is drawn in the services' column (added by hand after the first look at a real project). Edges that join the same two nodes are drawn apart, and the gap after a column fits the labels of the edges that leave it.
 - Within a kind's layer, nodes that call each other get columns of their own. Edges are straight or one bend, and may pass behind a node.
 - A wiki flowchart ignores subgraphs and styling; one that does not parse is shown as code.
 

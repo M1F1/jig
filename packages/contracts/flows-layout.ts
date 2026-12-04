@@ -43,6 +43,13 @@ function forwardEdges(ids: string[], edges: DrawEdge[]): DrawEdge[] {
 /** Pure: each node's column: its kind's band, and within a band after the nodes that lead to it. */
 function columnsOf(nodes: DrawNode[], edges: DrawEdge[]): Map<string, number> {
   const band = new Map(nodes.map((n) => [n.id, BAND[n.kind] ?? 1]));
+  // a store, broker or external system that only entry points and CLIs reach sits next to them, not past the
+  // services (a CLI's own sqlite would otherwise be drawn behind the server it talks to)
+  for (const n of nodes) {
+    if (band.get(n.id) !== 2) continue;
+    const from = edges.filter((e) => e.to === n.id && e.from !== n.id).map((e) => band.get(e.from)!);
+    if (from.length && Math.max(...from) === 0) band.set(n.id, 1);
+  }
   const forward = forwardEdges(nodes.map((n) => n.id), edges).filter((e) => band.get(e.from) === band.get(e.to));
   const depth = new Map(nodes.map((n) => [n.id, 0]));
   // longest path: the edges are acyclic, so it settles within as many rounds as there are nodes
@@ -97,6 +104,22 @@ function route(a: Placed, b: Placed): [number, number][] {
   return [[a.x + a.w, ay], [x, ay], [x, by], [b.x + b.w, by]];
 }
 
+const SPREAD = 14;
+
+/** Pure: the edge's place among the edges that join the same two nodes (either way): its index and their count. */
+function parallel(edges: DrawEdge[], i: number): [number, number] {
+  const pair = (e: DrawEdge) => [e.from, e.to].sort().join("\u0000");
+  const same = edges.flatMap((e, j) => (pair(e) === pair(edges[i]) ? [j] : []));
+  return [same.indexOf(i), same.length];
+}
+
+/** Pure: parallel edges moved apart, so that their lines and labels do not lie on each other. */
+function spread(points: [number, number][], [k, n]: [number, number]): [number, number][] {
+  if (n < 2 || points.length !== 2) return points; // a loop or a bend stays as it is
+  const dy = Math.max(-NODE_H / 2 + 4, Math.min(NODE_H / 2 - 4, (k - (n - 1) / 2) * SPREAD));
+  return points.map(([x, y]) => [x, y + dy]);
+}
+
 /** Pure: where to draw each node and edge. The same graph gives the same picture. */
 export function layoutFlows(graph: DrawGraph): Layout {
   const nodes = [...new Map(graph.nodes.map((n) => [n.id, n])).values()];
@@ -108,17 +131,20 @@ export function layoutFlows(graph: DrawGraph): Layout {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const tallest = Math.max(0, ...columns.map((c) => c.length));
   const placed = new Map<string, Placed>();
+  // room between two columns for the labels of the edges that leave the first (the UI cuts a label at 28 characters)
+  const gapAfter = (i: number) =>
+    Math.max(GAP_X, ...edges.filter((e) => e.label && column.get(e.from) === i && column.get(e.to) !== i).map((e) => Math.min(28, e.label!.length) * 6.5 + 40));
   let x = PAD;
   for (const col of columns) {
     const w = Math.max(...col.map((id) => widthOf(byId.get(id)!)));
     const top = PAD + ((tallest - col.length) * (NODE_H + GAP_Y)) / 2;
     col.forEach((id, i) => placed.set(id, { id, x, y: top + i * (NODE_H + GAP_Y), w, h: NODE_H }));
-    x += w + GAP_X;
+    x += w + gapAfter(columns.indexOf(col));
   }
   return {
     nodes: nodes.map((n) => placed.get(n.id)!),
-    edges: edges.map((e) => ({ from: e.from, to: e.to, points: route(placed.get(e.from)!, placed.get(e.to)!) })),
-    width: Math.max(0, x - GAP_X) + PAD + 40,
+    edges: edges.map((e, i) => ({ from: e.from, to: e.to, points: spread(route(placed.get(e.from)!, placed.get(e.to)!), parallel(edges, i)) })),
+    width: Math.max(0, x - (columns.length ? gapAfter(columns.length - 1) : GAP_X)) + PAD + 40,
     height: tallest ? PAD * 2 + tallest * (NODE_H + GAP_Y) - GAP_Y : PAD * 2,
   };
 }
